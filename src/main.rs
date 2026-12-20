@@ -40,11 +40,18 @@ async fn main() -> Result<()> {
     result
 }
 
+/// Logs go to `~/.config/spotui/spotui.log`, never stderr: anything printed to
+/// the terminal paints over the TUI. No log file means no logging.
 fn init_tracing() {
+    let Ok(dir) = adapters::paths::config_dir() else { return };
+    let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("spotui.log")) else {
+        return;
+    };
     let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "spotui=info".into());
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_writer(std::sync::Mutex::new(file))
         .try_init();
 }
 

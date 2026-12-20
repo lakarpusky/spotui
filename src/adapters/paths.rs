@@ -1,4 +1,4 @@
-//! Where spotui keeps cached credentials.
+//! Where spotui keeps cached credentials and its log.
 
 use std::path::PathBuf;
 

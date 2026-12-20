@@ -4,7 +4,6 @@
 pub mod api;
 #[cfg(feature = "live")]
 pub mod auth;
-#[cfg(feature = "live")]
 pub mod paths;
 #[cfg(feature = "live")]
 pub mod player;

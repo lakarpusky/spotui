@@ -150,6 +150,9 @@ impl Runtime {
                     backoff *= 2;
                     continue;
                 }
+                if let Some(Action::PortFailed(msg)) = &action {
+                    tracing::warn!(?effect, %msg, "port call failed");
+                }
                 if let Some(action) = action {
                     let _ = tx.send(action);
                 }
