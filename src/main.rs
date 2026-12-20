@@ -54,9 +54,11 @@ async fn build_backend(tx: mpsc::UnboundedSender<app::Action>) -> Result<Backend
     use adapters::{auth, player};
     use app::model::LIKED_URI;
 
-    let client_id = std::env::var("SPOTUI_CLIENT_ID").map_err(|_| {
-        anyhow::anyhow!("set SPOTUI_CLIENT_ID to your Spotify app client id (Web API quota)")
-    })?;
+    // spotui's own Spotify app (PKCE, so the id isn't a secret). Override with
+    // SPOTUI_CLIENT_ID to use a different app's rate quota.
+    const DEFAULT_CLIENT_ID: &str = "ddae3dc1e70542adbdc6f54354c07132";
+    let client_id =
+        std::env::var("SPOTUI_CLIENT_ID").unwrap_or_else(|_| DEFAULT_CLIENT_ID.to_string());
 
     let web = auth::login(&client_id).await?;
     // Own the playback: drive librespot's player directly and advance on its

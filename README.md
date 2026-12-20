@@ -15,21 +15,21 @@ reducer, lazy paging, hexagonal ports so the backend is swappable.
   - macOS: nothing extra (CoreAudio).
   - Linux: `libasound2-dev` and `pkg-config` (ALSA, for the rodio backend).
   - Windows: nothing extra (WASAPI).
-- **Your own Spotify app** for the Web API (so its calls use a dedicated rate
-  quota — the shared one returns `429 Too Many Requests`):
+- The Web API uses spotui's built-in Spotify app id. To use your own app
+  instead (its own rate quota):
   1. Create an app at <https://developer.spotify.com/dashboard>.
   2. Add this redirect URI exactly: `http://127.0.0.1:8889/login`.
-  3. Copy its **Client ID** into `SPOTUI_CLIENT_ID`.
+  3. Export its **Client ID** as `SPOTUI_CLIENT_ID`.
 
 Auth is split, the way spotify-player does it: the **streaming session** uses
 librespot's keymaster id (the only id Spotify's access point accepts — no
 registration, loopback on port 8888), and the **Web API** uses your app id
-(your own quota). That means **two browser logins on first run**, one per id.
+(spotui's app, or yours via `SPOTUI_CLIENT_ID`). That means **two browser
+logins on first run**, one per id.
 
 ## Run (live — the real thing)
 
 ```sh
-export SPOTUI_CLIENT_ID=<your app's client id>
 cargo run --release
 ```
 
