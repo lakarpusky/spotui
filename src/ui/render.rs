@@ -160,9 +160,8 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState) {
             let mut lines = Vec::new();
             for (i, p) in state.playlists.items.iter().enumerate().skip(start).take(visible_rows) {
                 let style = if focused && i == selected { theme::selected() } else { theme::green() };
-                let owner = if p.owner.is_empty() { "—".to_string() } else { p.owner.clone() };
                 lines.push(Line::from(Span::styled(p.name.clone(), style)));
-                lines.push(Line::from(Span::styled(owner, theme::dim())));
+                lines.push(Line::from(Span::styled(playlist_info(p), theme::dim())));
                 lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::dim())));
             }
             if state.playlists.loading { lines.push(Line::from(Span::styled("loading…", theme::dim()))); }
@@ -549,6 +548,29 @@ fn split_at_width(s: &str, w: usize) -> (String, String) {
     (s.to_string(), String::new())
 }
 
+/// "42 tracks · 2h 41m"; the length appears once it's known.
+fn playlist_info(p: &crate::app::model::Playlist) -> String {
+    let count = match (p.track_count, p.duration) {
+        (0, None) => return "…".into(),
+        (1, _) => "1 track".to_string(),
+        (n, _) => format!("{n} tracks"),
+    };
+    match p.duration {
+        Some(d) if !d.is_zero() => format!("{count} · {}", fmt_length(d)),
+        _ => count,
+    }
+}
+
+/// A long span in words-ish form: "2h 41m", "45m", "<1m".
+fn fmt_length(d: Duration) -> String {
+    let mins = d.as_secs() / 60;
+    match (mins / 60, mins % 60) {
+        (0, 0) => "<1m".into(),
+        (0, m) => format!("{m}m"),
+        (h, m) => format!("{h}h {m}m"),
+    }
+}
+
 fn fmt_duration(d: Duration) -> String {
     let s = d.as_secs();
     let h = s / 3600;
@@ -608,6 +630,13 @@ mod tests {
         let lines = wrap(msg, 20);
         assert!(lines.iter().all(|l| l.width() <= 20));
         assert_eq!(lines.join(" "), msg);
+    }
+
+    #[test]
+    fn fmt_length_reads_naturally() {
+        assert_eq!(fmt_length(Duration::from_secs(30)), "<1m");
+        assert_eq!(fmt_length(Duration::from_secs(45 * 60)), "45m");
+        assert_eq!(fmt_length(Duration::from_secs(9670)), "2h 41m");
     }
 
     #[test]

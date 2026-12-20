@@ -54,8 +54,10 @@ pub struct Album {
 pub struct Playlist {
     pub uri: Uri,
     pub name: String,
-    pub owner: String,
     pub track_count: u32,
+    /// Total length. Spotify doesn't report it, so it's summed in the
+    /// background; `None` until then. Zero means it couldn't be worked out.
+    pub duration: Option<Duration>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -38,6 +38,8 @@ pub enum Action {
     LoadedArtists(Page<Artist>),
     LoadedAlbums(Page<Album>),
     LoadedTracks(Uri, Page<Track>),
+    /// `None` when the stats couldn't be fetched (logged, not shown).
+    LoadedPlaylistStats { uri: Uri, stats: Option<(u32, std::time::Duration)> },
     LoadedCover(Uri, Cover),
     LoadedSearch { query: String, cat: SearchCategory, offset: u32, page: SearchPage },
     /// The librespot player finished the current track → advance.
@@ -64,6 +66,7 @@ pub enum Effect {
     FetchArtists { after: Option<Uri> },
     FetchAlbums { offset: u32 },
     FetchTracks { context: Uri, offset: u32 },
+    FetchPlaylistStats { uri: Uri },
     FetchCover { url: Uri },
     Search { query: String, cat: SearchCategory, offset: u32 },
     CreatePlaylist { name: String },

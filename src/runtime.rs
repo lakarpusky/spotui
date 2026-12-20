@@ -180,6 +180,13 @@ async fn dispatch(
                 Err(e) => Some(Action::PortFailed(e.to_string())),
             }
         }
+        FetchPlaylistStats { uri } => {
+            let stats = api.playlist_stats(uri).await;
+            if let Err(e) = &stats {
+                tracing::warn!(%uri, %e, "playlist stats failed");
+            }
+            Some(Action::LoadedPlaylistStats { uri: uri.clone(), stats: stats.ok() })
+        }
         FetchCover { url } => Some(match api.cover(url).await {
             Ok(cover) => Action::LoadedCover(url.clone(), cover),
             Err(e) => Action::PortFailed(e.to_string()),

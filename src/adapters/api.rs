@@ -27,6 +27,8 @@ const SEARCH_PAGE: u32 = 10;
 const ARTIST_TRACKS: u32 = 30;
 /// Stop listing the user's playlists after this many (a safety cap).
 const PLAYLISTS_MAX: u32 = 1000;
+/// Above this many tracks a playlist's length isn't summed (too many calls).
+const STATS_MAX: u32 = 2000;
 
 use super::auth::WebAuth;
 
@@ -278,12 +280,7 @@ impl SpotifyApi for LiveApi {
     /// offset paging, so the whole (small) list is returned as one page.
     async fn playlists(&self, _offset: u32, limit: u32) -> PortResult<Page<Playlist>> {
         let me = self.me_id().await?.to_string();
-        let mut items = vec![Playlist {
-            uri: LIKED_URI.into(),
-            name: "Liked Songs".into(),
-            owner: String::new(),
-            track_count: 0,
-        }];
+        let mut items = vec![Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), track_count: 0, duration: None }];
         let mut api_offset = 0;
         loop {
             let page: Paging<WirePlaylist> = self.auth.get_json("/me/playlists", &page_query(api_offset, limit)).await?;
@@ -295,8 +292,8 @@ impl SpotifyApi for LiveApi {
                     .map(|p| Playlist {
                         uri: format!("spotify:playlist:{}", p.id),
                         name: p.name,
-                        owner: p.owner.name,
                         track_count: p.items.total.max(p.tracks.total),
+                        duration: None,
                     }),
             );
             api_offset += got;
@@ -452,7 +449,35 @@ impl SpotifyApi for LiveApi {
     async fn create_playlist(&self, name: &str) -> PortResult<Playlist> {
         let body = serde_json::json!({ "name": name, "public": false });
         self.auth.send(Method::POST, "/me/playlists", &[], Some(body)).await?;
-        Ok(Playlist { uri: String::new(), name: name.into(), owner: String::new(), track_count: 0 })
+        Ok(Playlist { uri: String::new(), name: name.into(), track_count: 0, duration: None })
+    }
+
+    async fn playlist_stats(&self, playlist: &Uri) -> PortResult<(u32, Duration)> {
+        let mut total_ms: u64 = 0;
+        let mut offset = 0u32;
+        loop {
+            let (page_ms, got, total) = if playlist == LIKED_URI {
+                let page: Paging<SavedTrack> = self.auth.get_json("/me/tracks", &page_query(offset, 50)).await?;
+                let ms = page.items.iter().map(|s| s.track.duration_ms).sum::<u64>();
+                (ms, page.items.len() as u32, page.total)
+            } else {
+                let path = format!("/playlists/{}/items", id_of(playlist));
+                let mut q = page_query(offset, 100);
+                q.push(("fields", "total,items(item(duration_ms))".to_string()));
+                let page: Paging<PlaylistItem> = self.auth.get_json(&path, &q).await?;
+                let ms = page.items.iter().filter_map(|i| i.item.as_ref()).map(|t| t.duration_ms).sum::<u64>();
+                (ms, page.items.len() as u32, page.total)
+            };
+            // Very long lists: report the count, skip the (slow) length.
+            if total > STATS_MAX {
+                return Ok((total, Duration::ZERO));
+            }
+            total_ms += page_ms;
+            offset += got;
+            if got == 0 || offset >= total {
+                return Ok((total, Duration::from_millis(total_ms)));
+            }
+        }
     }
 
     async fn add_to_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()> {

@@ -171,7 +171,19 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
 
         LoadedPlaylists(p) => {
             state.playlists.absorb(p);
-            vec![]
+            next_playlist_stats(state)
+        }
+        LoadedPlaylistStats { uri, stats } => {
+            if let Some(p) = state.playlists.items.iter_mut().find(|p| p.uri == uri) {
+                match stats {
+                    Some((count, duration)) => {
+                        p.track_count = count;
+                        p.duration = Some(duration);
+                    }
+                    None => p.duration = Some(Duration::ZERO),
+                }
+            }
+            next_playlist_stats(state)
         }
         LoadedArtists(p) => {
             state.artists.absorb(p);
@@ -194,6 +206,13 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             let was_pending = state.pending_advance;
             state.tracks.absorb(p);
             state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
+            // A fully loaded playlist gives its exact stats for free.
+            if !state.tracks.has_more() {
+                if let Some(pl) = state.playlists.items.iter_mut().find(|pl| pl.uri == ctx) {
+                    pl.track_count = state.tracks.items.len() as u32;
+                    pl.duration = Some(state.tracks_duration);
+                }
+            }
             state.last_error = None;
             if state.playback.shuffle {
                 rebuild_shuffle_order(state);
@@ -282,6 +301,18 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
     }
+}
+
+/// Stats are fetched one playlist at a time, so this background work never
+/// queues ahead of what the user is doing in the rate gate.
+fn next_playlist_stats(state: &AppState) -> Vec<Effect> {
+    state
+        .playlists
+        .items
+        .iter()
+        .find(|p| p.duration.is_none())
+        .map(|p| vec![Effect::FetchPlaylistStats { uri: p.uri.clone() }])
+        .unwrap_or_default()
 }
 
 /// A fetch for `url` if it's present and not already cached.
@@ -977,11 +1008,42 @@ mod tests {
         assert!(matches!(fx.as_slice(), [Effect::FetchArtists { after: Some(a) }] if a == "spotify:artist:a49"));
     }
 
+    fn playlist(uri: &str) -> Playlist {
+        Playlist { uri: uri.into(), name: String::new(), track_count: 0, duration: None }
+    }
+
+    #[test]
+    fn playlist_stats_load_one_at_a_time() {
+        let mut s = AppState::new();
+        let fx = reduce(&mut s, Action::LoadedPlaylists(page(vec![playlist("a"), playlist("b")], 2)));
+        assert!(matches!(fx.as_slice(), [Effect::FetchPlaylistStats { uri }] if uri == "a"));
+
+        let stats = Some((12, Duration::from_secs(3000)));
+        let fx = reduce(&mut s, Action::LoadedPlaylistStats { uri: "a".into(), stats });
+        assert_eq!(s.playlists.items[0].track_count, 12);
+        assert!(matches!(fx.as_slice(), [Effect::FetchPlaylistStats { uri }] if uri == "b"));
+
+        // A failure is recorded and doesn't retry forever.
+        let fx = reduce(&mut s, Action::LoadedPlaylistStats { uri: "b".into(), stats: None });
+        assert_eq!(s.playlists.items[1].duration, Some(Duration::ZERO));
+        assert!(fx.is_empty());
+    }
+
+    #[test]
+    fn opening_a_playlist_fills_its_stats() {
+        let mut s = AppState::new();
+        s.playlists.absorb(page(vec![playlist(CTX)], 1));
+        s.active_context = Some(CTX.into());
+        reduce(&mut s, Action::LoadedTracks(CTX.into(), page((0..3).map(track).collect(), 3)));
+        assert_eq!(s.playlists.items[0].track_count, 3);
+        assert_eq!(s.playlists.items[0].duration, Some(Duration::from_secs(540)));
+    }
+
     #[test]
     fn playlists_page_in_near_end() {
         let mut s = AppState::new();
         let items = (0..50)
-            .map(|i| Playlist { uri: format!("p{i}"), name: String::new(), owner: String::new(), track_count: 0 })
+            .map(|i| Playlist { uri: format!("p{i}"), name: String::new(), track_count: 0, duration: None })
             .collect();
         s.playlists.absorb(page(items, 120));
         s.focus = Pane::Library;

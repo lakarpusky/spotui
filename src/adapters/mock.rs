@@ -50,7 +50,11 @@ impl SpotifyApi for MockApi {
         })
     }
     async fn create_playlist(&self, name: &str) -> PortResult<Playlist> {
-        Ok(Playlist { uri: format!("spotify:playlist:{name}"), name: name.into(), owner: "lakarpusky".into(), track_count: 0 })
+        Ok(Playlist { uri: format!("spotify:playlist:{name}"), name: name.into(), track_count: 0, duration: None })
+    }
+    async fn playlist_stats(&self, playlist: &Uri) -> PortResult<(u32, std::time::Duration)> {
+        let tracks = sample::tracks(playlist);
+        Ok((tracks.len() as u32, tracks.iter().map(|t| t.duration).sum()))
     }
     async fn add_to_playlist(&self, _p: &Uri, _t: &Uri) -> PortResult<()> {
         Ok(())
