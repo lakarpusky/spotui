@@ -308,7 +308,8 @@ impl SpotifyApi for LiveApi {
         let q = vec![
             ("q", query.to_string()),
             ("type", type_.to_string()),
-            ("limit", "50".to_string()),
+            // Development-mode apps are capped at 10 (400 "Invalid limit" above).
+            ("limit", "10".to_string()),
         ];
         let res: serde_json::Value = self.auth.get_json("/search", &q).await?;
         let items = res.get(match cat {

@@ -137,6 +137,8 @@ cargo update -p vergen --precise 9.0.6
 - Built on **librespot 0.8**.
 - On macOS the volume is the system output volume, kept in sync both ways.
   Elsewhere it's spotui's own software volume.
+- Search returns at most 10 results per category (Spotify's cap for
+  development-mode apps).
 - No user queue yet, and adding a track to a playlist isn't bound to a key or
   command (the effect exists).
 - "About the artist" uses follower count + genres (the Web API exposes no
