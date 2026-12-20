@@ -136,6 +136,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         CloseSearch | CloseOverlay => {
+            // A search error belongs to the search; don't carry it back to the list.
+            if let Overlay::Search { results: Loadable::Failed(_), .. } = &state.overlay {
+                state.last_error = None;
+            }
             state.overlay = Overlay::None;
             vec![]
         }
