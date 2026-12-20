@@ -130,6 +130,9 @@ struct WirePlaylist {
     name: String,
     #[serde(default)]
     owner: Named,
+    /// Track count. Spotify renamed `tracks` to `items` (Feb 2026); read both.
+    #[serde(default)]
+    items: Total,
     #[serde(default)]
     tracks: Total,
 }
@@ -179,18 +182,14 @@ struct SavedTrack {
 }
 #[derive(Deserialize)]
 struct PlaylistItem {
+    /// Null when the item is unavailable. (The deprecated `track` twin is ignored.)
     #[serde(default)]
-    track: Option<WireTrack>,
+    item: Option<WireTrack>,
 }
 
 #[derive(Deserialize)]
 struct Followed {
     artists: Paging<Named>,
-}
-
-#[derive(Deserialize)]
-struct Me {
-    id: String,
 }
 
 /// Decode JPEG bytes and downscale to a square RGB grid for half-block render.
@@ -264,7 +263,7 @@ impl SpotifyApi for LiveApi {
                 uri: format!("spotify:playlist:{}", p.id),
                 name: p.name,
                 owner: p.owner.name,
-                track_count: p.tracks.total,
+                track_count: p.items.total.max(p.tracks.total),
             })
             .collect();
         if offset == 0 {
@@ -335,17 +334,22 @@ impl SpotifyApi for LiveApi {
                 .collect();
             return Ok(Page { items, offset, total: page.total });
         }
-        let path = format!("/playlists/{}/tracks", id_of(context));
+        let path = format!("/playlists/{}/items", id_of(context));
         let mut q = page_query(offset, limit);
         // Ask only for the fields we use — smaller payloads for large playlists.
-        q.push(("fields", "total,items(track(uri,name,duration_ms,artists(name,id),album(name,images)))".to_string()));
+        q.push(("fields", "total,items(item(uri,name,duration_ms,artists(name,id),album(name,images)))".to_string()));
+        // Development-mode apps may only read playlists the user owns or
+        // collaborates on (403), and never Spotify's editorial ones (404).
         let page: Paging<PlaylistItem> = self.auth.get_json(&path, &q).await.map_err(|e| match e {
-            PortError::Http { status: 403, .. } => {
-                PortError::Other("editorial/algorithmic playlist — not available to development-mode apps".into())
+            PortError::Http { status: 403, .. } => PortError::Other(
+                "Spotify only lets this app open playlists you own or collaborate on.".into(),
+            ),
+            PortError::Http { status: 404, .. } => {
+                PortError::Other("Spotify doesn't let this app open its own editorial playlists.".into())
             }
             e => e,
         })?;
-        let items = page.items.into_iter().filter_map(|i| i.track).map(to_track).collect();
+        let items = page.items.into_iter().filter_map(|i| i.item).map(to_track).collect();
         Ok(Page { items, offset, total: page.total })
     }
 
@@ -407,7 +411,8 @@ impl SpotifyApi for LiveApi {
                     let name = v.get("name")?.as_str()?.to_string();
                     let id = v.get("id")?.as_str()?;
                     let owner = v.get("owner").and_then(|o| o.get("display_name")).and_then(|n| n.as_str()).unwrap_or("").to_string();
-                    let track_count = v.get("tracks").and_then(|t| t.get("total")).and_then(|n| n.as_u64()).unwrap_or(0) as u32;
+                    let count = |key: &str| v.get(key).and_then(|t| t.get("total")).and_then(|n| n.as_u64()).unwrap_or(0);
+                    let track_count = count("items").max(count("tracks")) as u32;
                     Some(Playlist { uri: format!("spotify:playlist:{id}"), name, owner, track_count })
                 }).collect();
                 SearchResults::Playlists(playlists)
@@ -417,16 +422,13 @@ impl SpotifyApi for LiveApi {
     }
 
     async fn create_playlist(&self, name: &str) -> PortResult<Playlist> {
-        let me: Me = self.auth.get_json("/me", &[]).await?;
-        let path = format!("/users/{}/playlists", me.id);
         let body = serde_json::json!({ "name": name, "public": false });
-        // The create response carries the new playlist; re-read not needed for our fields.
-        self.auth.send(Method::POST, &path, &[], Some(body)).await?;
+        self.auth.send(Method::POST, "/me/playlists", &[], Some(body)).await?;
         Ok(Playlist { uri: String::new(), name: name.into(), owner: String::new(), track_count: 0 })
     }
 
     async fn add_to_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()> {
-        let path = format!("/playlists/{}/tracks", id_of(playlist));
+        let path = format!("/playlists/{}/items", id_of(playlist));
         let body = serde_json::json!({ "uris": [track] });
         self.auth.send(Method::POST, &path, &[], Some(body)).await
     }

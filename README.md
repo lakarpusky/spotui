@@ -137,6 +137,9 @@ cargo update -p vergen --precise 9.0.6
 - Built on **librespot 0.8**.
 - On macOS the volume is the system output volume, kept in sync both ways.
   Elsewhere it's spotui's own software volume.
+- Spotify limits development-mode apps (like this one) to opening the tracks
+  of playlists you own or collaborate on. Other users' playlists and
+  Spotify's editorial playlists show up in search but won't open.
 - Search fetches 10 results at a time (Spotify's cap for development-mode
   apps); scrolling near the end loads the next 10, up to 1000.
 - No user queue yet, and adding a track to a playlist isn't bound to a key or
