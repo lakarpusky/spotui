@@ -39,6 +39,12 @@ struct Paging<T> {
     total: u32,
 }
 
+impl<T> Default for Paging<T> {
+    fn default() -> Self {
+        Self { items: Vec::new(), total: 0 }
+    }
+}
+
 #[derive(Deserialize, Default)]
 struct Named {
     #[serde(default)]
@@ -134,6 +140,18 @@ struct WireAlbum {
     artists: Vec<Named>,
     #[serde(default)]
     images: Vec<WireImage>,
+}
+
+/// `GET /albums/{id}`: the album's own name and art, plus its first page of
+/// tracks (which, being simplified, carry no album object).
+#[derive(Deserialize)]
+struct WireFullAlbum {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    images: Vec<WireImage>,
+    #[serde(default)]
+    tracks: Paging<WireTrack>,
 }
 
 #[derive(Deserialize)]
@@ -251,9 +269,18 @@ impl SpotifyApi for LiveApi {
             return Ok(Page { items, offset: 0, total });
         }
         if let Some(id) = context.strip_prefix("spotify:album:") {
-            let path = format!("/albums/{id}/tracks");
-            let page: Paging<WireTrack> = self.auth.get_json(&path, &page_query(offset, limit)).await?;
-            let items = page.items.into_iter().map(to_track).collect();
+            let album: WireFullAlbum = self.auth.get_json(&format!("/albums/{id}"), &[]).await?;
+            let page = if offset == 0 {
+                album.tracks
+            } else {
+                self.auth.get_json(&format!("/albums/{id}/tracks"), &page_query(offset, limit)).await?
+            };
+            let cover_url = smallest_cover(&album.images);
+            let items = page
+                .items
+                .into_iter()
+                .map(|t| Track { album: album.name.clone(), cover_url: cover_url.clone(), ..to_track(t) })
+                .collect();
             return Ok(Page { items, offset, total: page.total });
         }
         let path = format!("/playlists/{}/tracks", id_of(context));
