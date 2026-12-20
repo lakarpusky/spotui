@@ -363,10 +363,19 @@ fn next_track(state: &AppState, delta: i32) -> Option<Track> {
 }
 
 /// Manual skip (n / p keys).
-/// Previous restarts the current track if more than 3s in, otherwise goes to the prior track.
+/// Previous does nothing on the list's first track; otherwise it restarts the
+/// current track if 3s or more in, else goes to the prior track.
 /// May request more tracks when crossing a page boundary.
 fn skip(state: &mut AppState, delta: i32) -> Vec<Effect> {
     if delta < 0 {
+        let on_first = state
+            .playback
+            .track
+            .as_ref()
+            .is_some_and(|cur| state.tracks.items.first().is_some_and(|t| t.uri == cur.uri));
+        if on_first {
+            return vec![];
+        }
         let progress = state.display_progress();
         if progress.as_secs() >= 3 {
             state.playback.progress = Duration::ZERO;
@@ -736,6 +745,38 @@ mod tests {
         let fx = reduce(&mut s, Action::Previous);
         assert!(matches!(fx.as_slice(), [Effect::Seek { position_ms: 0 }]));
         assert_eq!(s.playback.progress, Duration::ZERO);
+    }
+
+    #[test]
+    fn previous_on_first_track_does_nothing() {
+        let mut s = state_with(3, 3, 0);
+        s.playback.progress = Duration::from_secs(30);
+        let fx = reduce(&mut s, Action::Previous);
+        assert!(fx.is_empty());
+        assert_eq!(s.playback.progress, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn closing_a_failed_search_clears_its_error() {
+        let mut s = AppState::new();
+        reduce(&mut s, Action::OpenSearch);
+        reduce(&mut s, Action::SearchInput('a'));
+        reduce(&mut s, Action::SearchInput('b'));
+        reduce(&mut s, Action::PortFailed("Invalid limit".into()));
+        assert!(s.last_error.is_some());
+        reduce(&mut s, Action::CloseSearch);
+        assert!(s.last_error.is_none());
+    }
+
+    #[test]
+    fn errors_expire_on_tick() {
+        let mut s = AppState::new();
+        reduce(&mut s, Action::PortFailed("boom".into()));
+        reduce(&mut s, Action::Tick);
+        assert!(s.last_error.is_some());
+        s.error_at = Instant::now() - ERROR_TTL;
+        reduce(&mut s, Action::Tick);
+        assert!(s.last_error.is_none());
     }
 
     #[test]
