@@ -360,10 +360,12 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
     f.render_widget(Paragraph::new(lines), right);
 }
 
+/// A key binding as it's shown everywhere: the key stands out, its description is dimmed.
+fn key_hint(key: &'static str, desc: &'static str) -> [Span<'static>; 4] {
+    [Span::styled(key, theme::amber()), Span::raw(" "), Span::styled(desc, theme::dim()), Span::raw("  ")]
+}
+
 fn legend(f: &mut Frame, area: Rect) {
-    let kv = |k: &'static str, v: &'static str| {
-        vec![Span::styled(k, theme::amber()), Span::raw(" "), Span::styled(v, theme::dim()), Span::raw("  ")]
-    };
     let mut l = Vec::new();
     for (k, v) in [
         ("↑/↓", "Move"),
@@ -376,7 +378,7 @@ fn legend(f: &mut Frame, area: Rect) {
         ("/", "Search"),
         (":", "Commands"),
     ] {
-        l.extend(kv(k, v));
+        l.extend(key_hint(k, v));
     }
     f.render_widget(Paragraph::new(Line::from(l)).alignment(Alignment::Center), area);
 }
@@ -397,22 +399,23 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState) {
             Span::styled(query.clone(), theme::white()),
             Span::styled("▊", theme::green()),
             Span::raw("    "),
-            Span::styled(format!("[Tab] {}", category_label(*category)), theme::dim()),
-        ]),
+        ]
+        .into_iter()
+        .chain(key_hint("Tab", category_label(*category)))
+        .collect::<Vec<_>>()),
         Line::from(""),
     ];
 
     match results {
         Loadable::Loaded(res) if !res.is_empty() => {
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "{}  ·  {} of {}  ·  ↑/↓ select  ⏎ open  Esc close",
-                    category_label(*category).to_uppercase(),
-                    res.len(),
-                    total,
-                ),
-                theme::cyan(),
-            )));
+            let mut header = vec![
+                Span::styled(category_label(*category).to_uppercase(), theme::cyan()),
+                Span::styled(format!("  ·  {} of {}  ·  ", res.len(), total), theme::dim()),
+            ];
+            for (k, v) in [("↑/↓", "Select"), ("⏎", "Open"), ("Esc", "Close")] {
+                header.extend(key_hint(k, v));
+            }
+            lines.push(Line::from(header));
             let max = inner.height.saturating_sub(4) as usize;
             let start = selected.saturating_sub(max / 2);
             let rows: Vec<(usize, String)> = match res {
