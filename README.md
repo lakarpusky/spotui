@@ -2,8 +2,8 @@
 
 A commander-style terminal Spotify client — three keybind-driven panes
 (library / tracks / now-playing), a search overlay, and a WinAmp-green bottom
-bar. Rust + ratatui, with in-process librespot for audio and the Spotify Web
-API (rspotify) for metadata and control.
+bar. Rust + ratatui, with in-process librespot for audio and a small
+hand-rolled reqwest client for the Spotify Web API (metadata and library).
 
 Core goals: **simple, light, efficient.** Single loop-owned state, a pure
 reducer, lazy paging, hexagonal ports so the backend is swappable.
@@ -34,24 +34,40 @@ cargo run --release
 ```
 
 First launch opens the browser twice (session login on :8888, Web API login on
-:8889) — approve both. The app registers itself as a Spotify Connect device
-named **spotui** and plays through it.
+:8889) — approve both. Later runs reuse the cached credentials (librespot's in
+`~/.config/spotui/librespot/`, the Web API refresh token in the system keyring).
+
+spotui plays audio itself, in-process. It is not a Spotify Connect device and
+doesn't control other devices.
 
 ## Keys
 
 ```
-1 / 2 / 3   focus library / tracks / now-playing
-Tab         cycle panes
+1           library: playlists
+2           focus tracks
+3 / 4       library: artists / albums
+Tab         cycle panes (library → tracks → now-playing)
 ↑ ↓ (k j)   move selection
-Enter       play track / open playlist
+Enter       play track / open playlist, artist or album
+< > (, .)   shrink / grow the focused side pane
 Space       play / pause
-n / p       next / previous
+n / p       next / previous (p restarts the track if ≥3s in)
 ← → (h l)   seek ∓5s
-+ / -       volume
-s / r       shuffle / repeat
++ / -       volume ±5
+s / r       shuffle / repeat (off → context → track)
 /           search      (Tab switches category, Esc closes)
-:           command     (e.g. `new <name>` creates a playlist)
-q           quit
+:           command     (see below)
+Ctrl-C      quit
+```
+
+Commands (`:`):
+
+```
+new <name>      create a playlist
+vol <0-100>     set volume
+play / pause
+shuffle / repeat
+q / quit
 ```
 
 ## Architecture
@@ -65,21 +81,31 @@ src/
     action.rs     Action (mutates) + Effect (I/O to run)
     reducer.rs    reduce(): (state, action) -> Vec<Effect>, pure & sync
   adapters/
-    api.rs        live Web API (rspotify)              [feature: live]
-    player.rs     in-process librespot Connect device  [feature: live]
-    auth.rs       OAuth PKCE, one login, shared token   [feature: live]
-    mock.rs       in-memory backend (compile-check/dev) [feature: mock]
+    api.rs        Web API calls, minimal Wire* structs   [feature: live]
+    auth.rs       Web API OAuth + authed HTTP (reqwest)  [feature: live]
+    player.rs     in-process librespot player            [feature: live]
+    mock.rs       in-memory backend (dev/CI)             [feature: mock]
   ui/             ratatui rendering + key mapping (pure)
   runtime.rs      owns AppState, drains one action channel, dispatches effects
   main.rs         terminal setup/teardown, wiring
 ```
 
-**Flow is unidirectional:** keys, the 250ms render tick, and the 1s playback
-poll all become `Action`s on one channel. The reducer mutates `AppState` and
-returns `Effect`s; the runtime runs each effect on a task and feeds the result
-back as another `Action`. Spawned tasks never touch state — that keeps the
-single-owner invariant without locking the domain. Progress is extrapolated
-between polls so the bar moves smoothly.
+**Flow is unidirectional:** keys, the 250ms render tick, and librespot player
+events all become `Action`s. The reducer mutates `AppState` and returns
+`Effect`s; the runtime runs each effect on a task and feeds the result back as
+another `Action`. Spawned tasks never touch state — that keeps the single-owner
+invariant without locking the domain.
+
+**The reducer owns playback order.** Next/previous, shuffle and repeat are
+decided in the reducer and the chosen track is loaded straight into librespot.
+A track finishing (librespot's `EndOfTrack`) advances to the next one. The Web
+API is never polled for playback state; progress is extrapolated locally.
+
+**Rate limiting:** effects pass through one shared gate (300ms spacing). A 429
+backs everything off exponentially (2s → 32s).
+
+**No typed Web API SDK.** Responses are parsed into small `Wire*` structs that
+hold only the fields used, so Spotify dropping a field doesn't break us.
 
 **Swapping the backend** is implementing two traits (`SpotifyApi`, `Player`);
 nothing in `app/` changes.
@@ -96,24 +122,20 @@ cargo run --no-default-features --features mock
 
 ## Build pin (important)
 
-`Cargo.lock` is committed on purpose. librespot's build script breaks against
-the latest `vergen` (a transitive dep), so the lock pins `vergen = 9.0.6`, the
-last version compatible with librespot 0.8's build script. Don't run
-`cargo update` — it will un-pin `vergen` and the build will fail with a
-`vergen_lib::entries::Add` trait error. If that ever happens, restore it with:
+librespot's build script breaks against the latest `vergen` (a transitive dep),
+so `Cargo.toml` pins `vergen = "=9.0.6"`, the last version compatible with
+librespot 0.8. `Cargo.lock` is not tracked. Don't run `cargo update` — if the
+pin is lost, the build fails with a `vergen_lib::entries::Add` trait error.
+Restore it with:
 
 ```sh
 cargo update -p vergen --precise 9.0.6
 ```
 
-## Notes / honest edges in this first version
+## Limitations
 
-- The live adapters target **rspotify 0.13** and **librespot 0.8**. The core,
-  UI, mock build, *and the full live build* are compile-verified (type-checked
-  against both crates); only the native-audio link step runs on your machine.
-- Search queries Songs (tracks) for now; category tabs are wired, other
-  categories return empty until mapped.
+- Built on **librespot 0.8**.
+- No user queue yet, and adding a track to a playlist isn't bound to a key or
+  command (the effect exists).
 - "About the artist" uses follower count + genres (the Web API exposes no
   monthly-listener/bio field).
-- `a` (add to queue) and playlist-add are wired as effects but not yet bound to
-  keys — next small step.

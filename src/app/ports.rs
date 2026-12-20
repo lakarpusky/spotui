@@ -2,8 +2,8 @@
 //!
 //! The reducer never calls these; it emits `Effect`s. The runtime holds the
 //! adapters and executes effects off the render path, feeding results back as
-//! `Action`s. The live build wires these to rspotify + librespot; nothing in
-//! `app/` knows that.
+//! `Action`s. The live build wires these to the Web API (reqwest) and an
+//! in-process librespot player; nothing in `app/` knows that.
 
 use async_trait::async_trait;
 
@@ -52,8 +52,8 @@ pub trait SpotifyApi: Send + Sync {
 /// shuffle, repeat) is owned by the reducer, so it isn't part of this port.
 #[async_trait]
 pub trait Player: Send + Sync {
-    /// Start playback of `track` within `context`. For the contextless Liked
-    /// Songs list the reducer queues one track ahead to keep it advancing.
+    /// Start playback of `track`. `context` is informational; the reducer
+    /// picks every next track itself.
     async fn play(&self, context: &Uri, track: &Uri) -> PortResult<()>;
     async fn pause(&self) -> PortResult<()>;
     async fn resume(&self) -> PortResult<()>;

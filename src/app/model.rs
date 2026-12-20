@@ -118,7 +118,7 @@ pub enum Loadable<T> {
     Failed(String),
 }
 
-/// Authoritative playback snapshot. Also the wire type for `PlaybackUpdated`.
+/// Authoritative playback snapshot, owned by the reducer.
 #[derive(Clone, Debug, Default)]
 pub struct Playback {
     pub track: Option<Track>,
