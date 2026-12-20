@@ -53,6 +53,8 @@ pub trait SpotifyApi: Send + Sync {
     async fn albums(&self, offset: u32, limit: u32) -> PortResult<Page<Album>>;
     async fn tracks(&self, context: &Uri, offset: u32, limit: u32) -> PortResult<Page<Track>>;
     async fn search(&self, query: &str, cat: SearchCategory, offset: u32) -> PortResult<SearchPage>;
+    /// Number of (albums, singles and EPs) an artist has released.
+    async fn artist_discography(&self, artist: &Uri) -> PortResult<(u32, u32)>;
     /// Track count and total length of a playlist (or Liked Songs).
     async fn playlist_stats(&self, playlist: &Uri) -> PortResult<(u32, std::time::Duration)>;
     async fn create_playlist(&self, name: &str) -> PortResult<Playlist>;

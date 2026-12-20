@@ -116,6 +116,8 @@ pub struct AppState {
 
     pub playlists: Paged<Playlist>,
     pub artists: Paged<Artist>,
+    /// A discography count is in flight (they run one at a time).
+    pub discography_busy: bool,
     pub albums: Paged<Album>,
 
     pub active_context: Option<Uri>,
@@ -157,6 +159,7 @@ impl AppState {
             np_width: 36,
             playlists: Paged::default(),
             artists: Paged::default(),
+            discography_busy: false,
             albums: Paged::default(),
             active_context: None,
             tracks: Paged::default(),

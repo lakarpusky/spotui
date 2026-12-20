@@ -38,6 +38,8 @@ pub enum Action {
     LoadedArtists(Page<Artist>),
     LoadedAlbums(Page<Album>),
     LoadedTracks(Uri, Page<Track>),
+    /// (albums, singles); `None` when it couldn't be fetched (logged, not shown).
+    LoadedArtistDiscography { uri: Uri, counts: Option<(u32, u32)> },
     /// `None` when the stats couldn't be fetched (logged, not shown).
     LoadedPlaylistStats { uri: Uri, stats: Option<(u32, std::time::Duration)> },
     LoadedCover(Uri, Cover),
@@ -67,6 +69,7 @@ pub enum Effect {
     FetchAlbums { offset: u32 },
     FetchTracks { context: Uri, offset: u32 },
     FetchPlaylistStats { uri: Uri },
+    FetchArtistDiscography { uri: Uri },
     FetchCover { url: Uri },
     Search { query: String, cat: SearchCategory, offset: u32 },
     CreatePlaylist { name: String },

@@ -180,6 +180,13 @@ async fn dispatch(
                 Err(e) => Some(Action::PortFailed(e.to_string())),
             }
         }
+        FetchArtistDiscography { uri } => {
+            let counts = api.artist_discography(uri).await;
+            if let Err(e) = &counts {
+                tracing::warn!(%uri, %e, "artist discography failed");
+            }
+            Some(Action::LoadedArtistDiscography { uri: uri.clone(), counts: counts.ok() })
+        }
         FetchPlaylistStats { uri } => {
             let stats = api.playlist_stats(uri).await;
             if let Err(e) = &stats {

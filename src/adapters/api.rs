@@ -11,7 +11,7 @@ use reqwest::Method;
 use serde::Deserialize;
 
 use crate::app::model::{
-    Album, Artist, Cover, Playlist, SearchCategory, Track, Uri, LIKED_URI,
+    Album, Artist, Cover, Discography, Playlist, SearchCategory, Track, Uri, LIKED_URI,
 };
 
 /// Album art is downscaled to this square size on decode; the UI renders it as
@@ -320,6 +320,7 @@ impl SpotifyApi for LiveApi {
                 uri: format!("spotify:artist:{id}"),
                 name: a.name,
                 genres: a.genres,
+                discography: Discography::Unknown,
             }))
             .collect();
         Ok(Page { items, offset: 0, total })
@@ -427,7 +428,7 @@ impl SpotifyApi for LiveApi {
                         .and_then(|g| g.as_array())
                         .map(|g| g.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
                         .unwrap_or_default();
-                    Some(Artist { uri: format!("spotify:artist:{id}"), name, genres })
+                    Some(Artist { uri: format!("spotify:artist:{id}"), name, genres, discography: Discography::Unknown })
                 }).collect();
                 SearchResults::Artists(artists)
             }
@@ -450,6 +451,18 @@ impl SpotifyApi for LiveApi {
         let body = serde_json::json!({ "name": name, "public": false });
         self.auth.send(Method::POST, "/me/playlists", &[], Some(body)).await?;
         Ok(Playlist { uri: String::new(), name: name.into(), track_count: 0, duration: None })
+    }
+
+    async fn artist_discography(&self, artist: &Uri) -> PortResult<(u32, u32)> {
+        // Only `total` is needed, so ask for a single item per group.
+        let path = format!("/artists/{}/albums", id_of(artist));
+        let mut counts = [0u32; 2];
+        for (count, group) in counts.iter_mut().zip(["album", "single"]) {
+            let q = vec![("include_groups", group.to_string()), ("limit", "1".to_string())];
+            let page: Paging<serde::de::IgnoredAny> = self.auth.get_json(&path, &q).await?;
+            *count = page.total;
+        }
+        Ok((counts[0], counts[1]))
     }
 
     async fn playlist_stats(&self, playlist: &Uri) -> PortResult<(u32, Duration)> {

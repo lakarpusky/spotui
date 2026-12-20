@@ -40,6 +40,16 @@ pub struct Artist {
     pub uri: Uri,
     pub name: String,
     pub genres: Vec<String>,
+    pub discography: Discography,
+}
+
+/// How many releases an artist has, counted in the background.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Discography {
+    #[default]
+    Unknown,
+    Counted { albums: u32, singles: u32 },
+    Unavailable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -187,7 +187,19 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         LoadedArtists(p) => {
             state.artists.absorb(p);
-            vec![]
+            if state.discography_busy {
+                return vec![];
+            }
+            next_artist_discography(state)
+        }
+        LoadedArtistDiscography { uri, counts } => {
+            if let Some(a) = state.artists.items.iter_mut().find(|a| a.uri == uri) {
+                a.discography = match counts {
+                    Some((albums, singles)) => model::Discography::Counted { albums, singles },
+                    None => model::Discography::Unavailable,
+                };
+            }
+            next_artist_discography(state)
         }
         LoadedAlbums(p) => {
             state.albums.absorb(p);
@@ -313,6 +325,13 @@ fn next_playlist_stats(state: &AppState) -> Vec<Effect> {
         .find(|p| p.duration.is_none())
         .map(|p| vec![Effect::FetchPlaylistStats { uri: p.uri.clone() }])
         .unwrap_or_default()
+}
+
+/// Like playlist stats: one artist at a time, in list order.
+fn next_artist_discography(state: &mut AppState) -> Vec<Effect> {
+    let next = state.artists.items.iter().find(|a| a.discography == model::Discography::Unknown);
+    state.discography_busy = next.is_some();
+    next.map(|a| vec![Effect::FetchArtistDiscography { uri: a.uri.clone() }]).unwrap_or_default()
 }
 
 /// A fetch for `url` if it's present and not already cached.
@@ -999,7 +1018,7 @@ mod tests {
     #[test]
     fn artists_page_in_by_cursor() {
         let mut s = AppState::new();
-        let items = (0..50).map(|i| model::Artist { uri: format!("spotify:artist:a{i}"), name: String::new(), genres: vec![] }).collect();
+        let items = (0..50).map(|i| model::Artist { uri: format!("spotify:artist:a{i}"), name: String::new(), genres: vec![], discography: model::Discography::Unknown }).collect();
         s.artists.absorb(page(items, 80));
         s.focus = Pane::Library;
         s.lib_mode = LibraryMode::Artists;
@@ -1027,6 +1046,24 @@ mod tests {
         let fx = reduce(&mut s, Action::LoadedPlaylistStats { uri: "b".into(), stats: None });
         assert_eq!(s.playlists.items[1].duration, Some(Duration::ZERO));
         assert!(fx.is_empty());
+    }
+
+    fn artist(uri: &str) -> model::Artist {
+        model::Artist { uri: uri.into(), name: String::new(), genres: vec![], discography: model::Discography::Unknown }
+    }
+
+    #[test]
+    fn artist_discography_loads_one_at_a_time() {
+        let mut s = AppState::new();
+        let fx = reduce(&mut s, Action::LoadedArtists(page(vec![artist("a"), artist("b")], 4)));
+        assert!(matches!(fx.as_slice(), [Effect::FetchArtistDiscography { uri }] if uri == "a"));
+
+        // A second page while one count is in flight doesn't start another.
+        assert!(reduce(&mut s, Action::LoadedArtists(page(vec![artist("c"), artist("d")], 4))).is_empty());
+
+        let fx = reduce(&mut s, Action::LoadedArtistDiscography { uri: "a".into(), counts: Some((12, 8)) });
+        assert_eq!(s.artists.items[0].discography, model::Discography::Counted { albums: 12, singles: 8 });
+        assert!(matches!(fx.as_slice(), [Effect::FetchArtistDiscography { uri }] if uri == "b"));
     }
 
     #[test]

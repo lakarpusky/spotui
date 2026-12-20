@@ -175,7 +175,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState) {
             let mut lines = Vec::new();
             for (i, a) in state.artists.items.iter().enumerate().skip(start).take(visible_rows) {
                 let style = if focused && i == selected { theme::selected() } else { theme::green() };
-                let about = if a.genres.is_empty() { "Artist".to_string() } else { a.genres.iter().take(2).cloned().collect::<Vec<_>>().join(", ") };
+                let about = artist_info(a);
                 lines.push(Line::from(Span::styled(a.name.clone(), style)));
                 lines.push(Line::from(Span::styled(about, theme::dim())));
                 lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider())));
@@ -546,6 +546,23 @@ fn split_at_width(s: &str, w: usize) -> (String, String) {
         used += cw;
     }
     (s.to_string(), String::new())
+}
+
+/// "12 albums · 8 singles" once counted; genres if counting failed.
+fn artist_info(a: &crate::app::model::Artist) -> String {
+    use crate::app::model::Discography;
+    let plural = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    match a.discography {
+        Discography::Unknown => "…".into(),
+        Discography::Counted { albums: 0, singles: 0 } => "No releases".into(),
+        Discography::Counted { albums, singles: 0 } => plural(albums, "album", "albums"),
+        Discography::Counted { albums: 0, singles } => plural(singles, "single", "singles"),
+        Discography::Counted { albums, singles } => {
+            format!("{} · {}", plural(albums, "album", "albums"), plural(singles, "single", "singles"))
+        }
+        Discography::Unavailable if a.genres.is_empty() => "Artist".into(),
+        Discography::Unavailable => a.genres.iter().take(2).cloned().collect::<Vec<_>>().join(", "),
+    }
 }
 
 /// "42 tracks · 2h 41m"; the length appears once it's known.
