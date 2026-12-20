@@ -21,6 +21,10 @@ use crate::app::ports::{Page, PortError, PortResult, SearchPage, SpotifyApi};
 
 /// Spotify rejects search offsets past 1000, so treat that as the end.
 const SEARCH_MAX: u32 = 1000;
+/// Development-mode apps get at most 10 search results per request.
+const SEARCH_PAGE: u32 = 10;
+/// How many search results to scan for an artist's tracks.
+const ARTIST_TRACKS: u32 = 30;
 
 use super::auth::WebAuth;
 
@@ -158,6 +162,18 @@ struct WireFullAlbum {
 }
 
 #[derive(Deserialize)]
+struct WireArtist {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct SearchTracks {
+    #[serde(default)]
+    tracks: Paging<WireTrack>,
+}
+
+#[derive(Deserialize)]
 struct SavedTrack {
     track: WireTrack,
 }
@@ -197,6 +213,41 @@ pub struct LiveApi {
 impl LiveApi {
     pub fn new(auth: Arc<WebAuth>) -> Self {
         Self { auth }
+    }
+
+    /// Spotify removed "artist top tracks" for development-mode apps (Feb 2026).
+    /// Stand in with the artist's most relevant tracks from search, keeping only
+    /// tracks that credit this artist. Returned as one complete page.
+    async fn artist_tracks(&self, id: &str) -> PortResult<Page<Track>> {
+        let artist: WireArtist = self.auth.get_json(&format!("/artists/{id}"), &[]).await?;
+        if artist.name.is_empty() {
+            return Err(PortError::Other("artist not found".into()));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut items = Vec::new();
+        for offset in (0..ARTIST_TRACKS).step_by(SEARCH_PAGE as usize) {
+            let q = vec![
+                ("q", format!("artist:\"{}\"", artist.name)),
+                ("type", "track".to_string()),
+                ("limit", SEARCH_PAGE.to_string()),
+                ("offset", offset.to_string()),
+            ];
+            let res: SearchTracks = self.auth.get_json("/search", &q).await?;
+            let got = res.tracks.items.len() as u32;
+            items.extend(
+                res.tracks
+                    .items
+                    .into_iter()
+                    .filter(|t| t.artists.iter().any(|a| a.id.as_deref() == Some(id)))
+                    .map(to_track)
+                    .filter(|t| seen.insert(t.uri.clone())),
+            );
+            if got < SEARCH_PAGE {
+                break;
+            }
+        }
+        let total = items.len() as u32;
+        Ok(Page { items, offset: 0, total })
     }
 }
 
@@ -267,14 +318,7 @@ impl SpotifyApi for LiveApi {
             return Ok(Page { items: vec![], offset, total: 0 });
         }
         if let Some(id) = context.strip_prefix("spotify:artist:") {
-            let path = format!("/artists/{id}/top-tracks");
-            let q = vec![("market", "from_token".to_string())];
-            #[derive(Deserialize)]
-            struct Top { tracks: Vec<WireTrack> }
-            let res: Top = self.auth.get_json(&path, &q).await?;
-            let items: Vec<Track> = res.tracks.into_iter().map(to_track).collect();
-            let total = items.len() as u32;
-            return Ok(Page { items, offset: 0, total });
+            return self.artist_tracks(id).await;
         }
         if let Some(id) = context.strip_prefix("spotify:album:") {
             let album: WireFullAlbum = self.auth.get_json(&format!("/albums/{id}"), &[]).await?;
@@ -316,8 +360,7 @@ impl SpotifyApi for LiveApi {
         let q = vec![
             ("q", query.to_string()),
             ("type", type_.to_string()),
-            // Development-mode apps are capped at 10 (400 "Invalid limit" above).
-            ("limit", "10".to_string()),
+            ("limit", SEARCH_PAGE.to_string()),
             ("offset", offset.to_string()),
         ];
         let res: serde_json::Value = self.auth.get_json("/search", &q).await?;
