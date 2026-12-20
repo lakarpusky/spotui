@@ -176,6 +176,7 @@ impl WebAuth {
             }
             if !status.is_success() {
                 let body = resp.text().await.unwrap_or_default();
+                tracing::warn!(%method, path, status = status.as_u16(), body = %clip(&body), "web api error");
                 return Err(PortError::Http { status: status.as_u16(), message: error_message(&body, status) });
             }
             let text = resp.text().await.map_err(|e| PortError::Network(e.to_string()))?;
@@ -205,7 +206,7 @@ impl WebAuth {
 fn error_message(body: &str, status: StatusCode) -> String {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
-        .and_then(|v| v.pointer("/error/message")?.as_str().map(str::to_string))
+        .and_then(|v| v.pointer("/error/message")?.as_str().map(|m| m.trim().to_string()))
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| status.canonical_reason().unwrap_or("request failed").to_string())
 }

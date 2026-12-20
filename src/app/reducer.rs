@@ -17,6 +17,7 @@ const COVER_CACHE_CAP: usize = 128;
 const ERROR_TTL: Duration = Duration::from_secs(8);
 
 fn set_error(state: &mut AppState, msg: String) {
+    let msg = if msg.trim().is_empty() { "Something went wrong, and Spotify gave no details.".into() } else { msg };
     state.last_error = Some(msg);
     state.error_at = Instant::now();
 }
@@ -781,6 +782,13 @@ mod tests {
         assert!(s.last_error.is_some());
         reduce(&mut s, Action::CloseSearch);
         assert!(s.last_error.is_none());
+    }
+
+    #[test]
+    fn blank_error_gets_readable_text() {
+        let mut s = AppState::new();
+        reduce(&mut s, Action::PortFailed("  ".into()));
+        assert!(s.last_error.as_deref().is_some_and(|m| !m.trim().is_empty()));
     }
 
     #[test]
