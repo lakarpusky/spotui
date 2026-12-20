@@ -94,6 +94,17 @@ pub enum SearchResults {
 }
 
 impl SearchResults {
+    /// Append a further page of the same category.
+    pub fn extend(&mut self, more: SearchResults) {
+        match (self, more) {
+            (Self::Tracks(a), Self::Tracks(b)) => a.extend(b),
+            (Self::Artists(a), Self::Artists(b)) => a.extend(b),
+            (Self::Albums(a), Self::Albums(b)) => a.extend(b),
+            (Self::Playlists(a), Self::Playlists(b)) => a.extend(b),
+            _ => {}
+        }
+    }
+
     pub fn len(&self) -> usize {
         match self {
             Self::Tracks(v) => v.len(),

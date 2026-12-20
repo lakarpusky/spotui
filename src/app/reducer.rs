@@ -9,6 +9,8 @@ use super::model::{self, Loadable, RepeatMode, Track, Uri};
 use super::state::{AppState, Overlay, Pane};
 
 const LOAD_MARGIN: usize = 10;
+/// Search pages are only 10 long, so page in a little before the end.
+const SEARCH_MARGIN: usize = 3;
 /// Cap on cached covers (each ~12 KB); cleared wholesale when exceeded.
 const COVER_CACHE_CAP: usize = 128;
 /// How long an error stays on screen.
@@ -117,6 +119,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 category: model::SearchCategory::Songs,
                 results: Loadable::NotLoaded,
                 selected: 0,
+                total: 0,
+                loading_more: false,
             };
             vec![]
         }
@@ -125,12 +129,14 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             q.pop();
         }),
         Action::SearchCategory(cat) => {
-            if let Overlay::Search { category, query, results, selected } = &mut state.overlay {
+            if let Overlay::Search { category, query, results, selected, total, loading_more } = &mut state.overlay {
                 *category = cat;
                 *selected = 0;
+                *total = 0;
+                *loading_more = false;
                 if query.len() >= 2 {
                     *results = Loadable::Loading;
-                    return vec![Effect::Search { query: query.clone(), cat }];
+                    return vec![Effect::Search { query: query.clone(), cat, offset: 0 }];
                 }
             }
             vec![]
@@ -218,11 +224,20 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.cover_cache.insert(url, cover);
             vec![]
         }
-        LoadedSearch(cat, results) => {
-            if let Overlay::Search { category, query, results: slot, selected, .. } = &mut state.overlay {
-                if *category == cat && !query.is_empty() {
-                    *selected = 0;
-                    *slot = Loadable::Loaded(results);
+        LoadedSearch { query: q, cat, offset, page } => {
+            if let Overlay::Search { category, query, results, selected, total, loading_more } = &mut state.overlay {
+                // Drop replies for an older query or another category.
+                if *category != cat || *query != q {
+                    return vec![];
+                }
+                *total = page.total;
+                *loading_more = false;
+                match results {
+                    Loadable::Loaded(loaded) if offset > 0 => loaded.extend(page.results),
+                    _ => {
+                        *results = Loadable::Loaded(page.results);
+                        *selected = 0;
+                    }
                 }
             }
             vec![]
@@ -252,7 +267,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         PortFailed(msg) => {
             state.tracks.loading = false;
             state.playlists.loading = false;
-            if let Overlay::Search { results, .. } = &mut state.overlay {
+            if let Overlay::Search { results, loading_more, .. } = &mut state.overlay {
+                *loading_more = false;
                 if matches!(results, Loadable::Loading) {
                     *results = Loadable::Failed(msg.clone());
                 }
@@ -417,8 +433,19 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
         *sel = (*sel as i32 + delta).rem_euclid(len as i32) as usize;
     }
     // Search overlay captures movement when open.
-    if let Overlay::Search { results: Loadable::Loaded(res), selected, .. } = &mut state.overlay {
-        step(selected, res.len(), delta);
+    if let Overlay::Search { results: Loadable::Loaded(res), selected, total, loading_more, query, category } =
+        &mut state.overlay
+    {
+        let len = res.len();
+        let has_more = (len as u32) < *total;
+        // Hold at the bottom while more can load, instead of wrapping to the top.
+        if !(has_more && delta > 0 && *selected + 1 >= len) {
+            step(selected, len, delta);
+        }
+        if has_more && !*loading_more && *selected + SEARCH_MARGIN >= len {
+            *loading_more = true;
+            return vec![Effect::Search { query: query.clone(), cat: *category, offset: len as u32 }];
+        }
         return vec![];
     }
     match state.focus {
@@ -549,12 +576,14 @@ fn request_more_tracks(state: &mut AppState) -> Vec<Effect> {
 }
 
 fn search_edit(state: &mut AppState, f: impl FnOnce(&mut String)) -> Vec<Effect> {
-    if let Overlay::Search { query, category, results, selected } = &mut state.overlay {
+    if let Overlay::Search { query, category, results, selected, total, loading_more } = &mut state.overlay {
         f(query);
         *selected = 0;
+        *total = 0;
+        *loading_more = false;
         if query.len() >= 2 {
             *results = Loadable::Loading;
-            return vec![Effect::Search { query: query.clone(), cat: *category }];
+            return vec![Effect::Search { query: query.clone(), cat: *category, offset: 0 }];
         }
         *results = Loadable::NotLoaded;
     }
@@ -822,9 +851,64 @@ mod tests {
         for c in "ab".chars() {
             reduce(&mut s, Action::SearchInput(c));
         }
-        reduce(&mut s, Action::LoadedSearch(model::SearchCategory::Artists, model::SearchResults::Artists(vec![])));
+        reduce(&mut s, loaded_search("ab", model::SearchCategory::Artists, 0, model::SearchResults::Artists(vec![]), 0));
         let Overlay::Search { results, .. } = &s.overlay else { panic!("search closed") };
         assert!(matches!(results, Loadable::Loading));
+    }
+
+    fn loaded_search(q: &str, cat: model::SearchCategory, offset: u32, results: model::SearchResults, total: u32) -> Action {
+        Action::LoadedSearch { query: q.into(), cat, offset, page: crate::app::ports::SearchPage { results, total } }
+    }
+
+    fn search_for(s: &mut AppState, q: &str) {
+        reduce(s, Action::OpenSearch);
+        for c in q.chars() {
+            reduce(s, Action::SearchInput(c));
+        }
+    }
+
+    fn songs(range: std::ops::Range<usize>) -> model::SearchResults {
+        model::SearchResults::Tracks(range.map(track).collect())
+    }
+
+    fn search_len(s: &AppState) -> usize {
+        match &s.overlay {
+            Overlay::Search { results: Loadable::Loaded(r), .. } => r.len(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn search_result_for_an_older_query_is_ignored() {
+        let mut s = AppState::new();
+        search_for(&mut s, "radio");
+        reduce(&mut s, loaded_search("ra", model::SearchCategory::Songs, 0, songs(0..10), 40));
+        assert_eq!(search_len(&s), 0);
+    }
+
+    #[test]
+    fn search_pages_in_near_the_end_and_appends() {
+        let mut s = AppState::new();
+        search_for(&mut s, "ab");
+        reduce(&mut s, loaded_search("ab", model::SearchCategory::Songs, 0, songs(0..10), 25));
+
+        let fx = reduce(&mut s, Action::MoveSelection(7));
+        assert!(matches!(fx.as_slice(), [Effect::Search { offset: 10, .. }]));
+        // Already loading: no duplicate request.
+        assert!(reduce(&mut s, Action::MoveSelection(1)).is_empty());
+
+        reduce(&mut s, loaded_search("ab", model::SearchCategory::Songs, 10, songs(10..20), 25));
+        assert_eq!(search_len(&s), 20);
+        let Overlay::Search { selected, .. } = &s.overlay else { panic!("search closed") };
+        assert_eq!(*selected, 8);
+    }
+
+    #[test]
+    fn search_stops_paging_at_total() {
+        let mut s = AppState::new();
+        search_for(&mut s, "ab");
+        reduce(&mut s, loaded_search("ab", model::SearchCategory::Songs, 0, songs(0..10), 10));
+        assert!(reduce(&mut s, Action::MoveSelection(9)).is_empty());
     }
 
     #[test]

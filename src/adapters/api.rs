@@ -17,7 +17,10 @@ use crate::app::model::{
 /// Album art is downscaled to this square size on decode; the UI renders it as
 /// half-blocks, so a small grid is plenty and keeps memory/CPU trivial.
 const COVER_SIDE: u32 = 64;
-use crate::app::ports::{Page, PortError, PortResult, SpotifyApi};
+use crate::app::ports::{Page, PortError, PortResult, SearchPage, SpotifyApi};
+
+/// Spotify rejects search offsets past 1000, so treat that as the end.
+const SEARCH_MAX: u32 = 1000;
 
 use super::auth::WebAuth;
 
@@ -297,7 +300,7 @@ impl SpotifyApi for LiveApi {
         Ok(Page { items, offset, total: page.total })
     }
 
-    async fn search(&self, query: &str, cat: SearchCategory) -> PortResult<crate::app::model::SearchResults> {
+    async fn search(&self, query: &str, cat: SearchCategory, offset: u32) -> PortResult<SearchPage> {
         use crate::app::model::SearchResults;
         let type_ = match cat {
             SearchCategory::Songs => "track",
@@ -310,18 +313,22 @@ impl SpotifyApi for LiveApi {
             ("type", type_.to_string()),
             // Development-mode apps are capped at 10 (400 "Invalid limit" above).
             ("limit", "10".to_string()),
+            ("offset", offset.to_string()),
         ];
         let res: serde_json::Value = self.auth.get_json("/search", &q).await?;
-        let items = res.get(match cat {
+        let section = res.get(match cat {
             SearchCategory::Songs => "tracks",
             SearchCategory::Artists => "artists",
             SearchCategory::Albums => "albums",
             SearchCategory::Playlists => "playlists",
-        })
-        .and_then(|v| v.get("items"))
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+        });
+        let total = section.and_then(|v| v.get("total")).and_then(|n| n.as_u64()).unwrap_or(0);
+        let total = (total as u32).min(SEARCH_MAX);
+        let items = section
+            .and_then(|v| v.get("items"))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
 
         let results = match cat {
             SearchCategory::Songs => {
@@ -358,7 +365,7 @@ impl SpotifyApi for LiveApi {
                 SearchResults::Playlists(playlists)
             }
         };
-        Ok(results)
+        Ok(SearchPage { results, total })
     }
 
     async fn create_playlist(&self, name: &str) -> PortResult<Playlist> {

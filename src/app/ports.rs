@@ -37,6 +37,13 @@ pub struct Page<T> {
     pub total: u32,
 }
 
+/// One page of search results, plus how many the search has in total.
+#[derive(Debug)]
+pub struct SearchPage {
+    pub results: super::model::SearchResults,
+    pub total: u32,
+}
+
 /// Read side: metadata, library, and current playback — the Web API.
 #[async_trait]
 pub trait SpotifyApi: Send + Sync {
@@ -44,7 +51,7 @@ pub trait SpotifyApi: Send + Sync {
     async fn artists(&self, offset: u32, limit: u32) -> PortResult<Page<Artist>>;
     async fn albums(&self, offset: u32, limit: u32) -> PortResult<Page<Album>>;
     async fn tracks(&self, context: &Uri, offset: u32, limit: u32) -> PortResult<Page<Track>>;
-    async fn search(&self, query: &str, cat: SearchCategory) -> PortResult<super::model::SearchResults>;
+    async fn search(&self, query: &str, cat: SearchCategory, offset: u32) -> PortResult<SearchPage>;
     async fn create_playlist(&self, name: &str) -> PortResult<Playlist>;
     async fn add_to_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()>;
     /// Decode an album-art thumbnail from its URL.

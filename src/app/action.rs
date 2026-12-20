@@ -2,7 +2,7 @@
 //! performs). The reducer maps Action -> Effects; it never does I/O itself.
 
 use super::model::{Album, Artist, Cover, Playlist, SearchCategory, Track, Uri};
-use super::ports::Page;
+use super::ports::{Page, SearchPage};
 use super::state::Pane;
 
 #[derive(Debug)]
@@ -39,7 +39,7 @@ pub enum Action {
     LoadedAlbums(Page<Album>),
     LoadedTracks(Uri, Page<Track>),
     LoadedCover(Uri, Cover),
-    LoadedSearch(SearchCategory, crate::app::model::SearchResults),
+    LoadedSearch { query: String, cat: SearchCategory, offset: u32, page: SearchPage },
     /// The librespot player finished the current track → advance.
     /// (Constructed only by the live player's event stream.)
     #[allow(dead_code)]
@@ -64,7 +64,7 @@ pub enum Effect {
     FetchAlbums { offset: u32 },
     FetchTracks { context: Uri, offset: u32 },
     FetchCover { url: Uri },
-    Search { query: String, cat: SearchCategory },
+    Search { query: String, cat: SearchCategory, offset: u32 },
     CreatePlaylist { name: String },
     AddToPlaylist { playlist: Uri, track: Uri },
 

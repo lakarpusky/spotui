@@ -8,7 +8,7 @@
 use async_trait::async_trait;
 
 use crate::app::model::{Album, Artist, Cover, Playlist, SearchCategory, Track, Uri};
-use crate::app::ports::{Page, Player, PortResult, SpotifyApi};
+use crate::app::ports::{Page, Player, PortResult, SearchPage, SpotifyApi};
 
 use super::sample;
 
@@ -33,19 +33,21 @@ impl SpotifyApi for MockApi {
     async fn tracks(&self, context: &Uri, _o: u32, _l: u32) -> PortResult<Page<Track>> {
         Ok(page(sample::tracks(context)))
     }
-    async fn search(&self, query: &str, cat: SearchCategory) -> PortResult<crate::app::model::SearchResults> {
+    async fn search(&self, query: &str, cat: SearchCategory, offset: u32) -> PortResult<SearchPage> {
         use crate::app::model::SearchResults;
         let q = query.to_lowercase();
+        let matches: Vec<Track> = sample::tracks(sample::LIKED_URI)
+            .into_iter()
+            .filter(|t| t.title.to_lowercase().contains(&q) || t.artist_line().to_lowercase().contains(&q))
+            .collect();
         Ok(match cat {
-            SearchCategory::Songs => SearchResults::Tracks(
-                sample::tracks(sample::LIKED_URI)
-                    .into_iter()
-                    .filter(|t| t.title.to_lowercase().contains(&q) || t.artist_line().to_lowercase().contains(&q))
-                    .collect(),
-            ),
-            SearchCategory::Artists => SearchResults::Artists(vec![]),
-            SearchCategory::Albums => SearchResults::Albums(vec![]),
-            SearchCategory::Playlists => SearchResults::Playlists(vec![]),
+            SearchCategory::Songs => SearchPage {
+                total: matches.len() as u32,
+                results: SearchResults::Tracks(matches.into_iter().skip(offset as usize).take(10).collect()),
+            },
+            SearchCategory::Artists => SearchPage { results: SearchResults::Artists(vec![]), total: 0 },
+            SearchCategory::Albums => SearchPage { results: SearchResults::Albums(vec![]), total: 0 },
+            SearchCategory::Playlists => SearchPage { results: SearchResults::Playlists(vec![]), total: 0 },
         })
     }
     async fn create_playlist(&self, name: &str) -> PortResult<Playlist> {

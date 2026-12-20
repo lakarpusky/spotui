@@ -41,6 +41,9 @@ pub enum Overlay {
         category: SearchCategory,
         results: Loadable<crate::app::model::SearchResults>,
         selected: usize,
+        /// Results the search has in total (loaded lazily, a page at a time).
+        total: u32,
+        loading_more: bool,
     },
     Command {
         input: String,

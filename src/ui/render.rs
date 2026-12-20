@@ -382,7 +382,7 @@ fn legend(f: &mut Frame, area: Rect) {
 }
 
 fn search_overlay(f: &mut Frame, area: Rect, state: &AppState) {
-    let Overlay::Search { query, category, results, selected } = &state.overlay else { return };
+    let Overlay::Search { query, category, results, selected, total, loading_more } = &state.overlay else { return };
     f.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -405,7 +405,12 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState) {
     match results {
         Loadable::Loaded(res) if !res.is_empty() => {
             lines.push(Line::from(Span::styled(
-                format!("{}  ·  ↑/↓ select  ⏎ open  Esc close", category_label(*category).to_uppercase()),
+                format!(
+                    "{}  ·  {} of {}  ·  ↑/↓ select  ⏎ open  Esc close",
+                    category_label(*category).to_uppercase(),
+                    res.len(),
+                    total,
+                ),
                 theme::cyan(),
             )));
             let max = inner.height.saturating_sub(4) as usize;
@@ -428,6 +433,9 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState) {
                 let style = if i == *selected { theme::selected() } else { theme::white() };
                 let marker = if i == *selected { "▶ " } else { "  " };
                 lines.push(Line::from(Span::styled(format!("{marker}{text}"), style)));
+            }
+            if *loading_more {
+                lines.push(Line::from(Span::styled("  loading more…", theme::dim())));
             }
         }
         Loadable::Loaded(_) => lines.push(Line::from(Span::styled("no results", theme::dim()))),
