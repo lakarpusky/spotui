@@ -260,12 +260,11 @@ impl SpotifyApi for LiveApi {
         let mut q = page_query(offset, limit);
         // Ask only for the fields we use — smaller payloads for large playlists.
         q.push(("fields", "total,items(track(uri,name,duration_ms,artists(name,id),album(name,images)))".to_string()));
-        let page: Paging<PlaylistItem> = self.auth.get_json(&path, &q).await.map_err(|e| {
-            if e.to_string().contains("403") {
+        let page: Paging<PlaylistItem> = self.auth.get_json(&path, &q).await.map_err(|e| match e {
+            PortError::Http { status: 403, .. } => {
                 PortError::Other("editorial/algorithmic playlist — not available to development-mode apps".into())
-            } else {
-                e
             }
+            e => e,
         })?;
         let items = page.items.into_iter().filter_map(|i| i.track).map(to_track).collect();
         Ok(Page { items, offset, total: page.total })

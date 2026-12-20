@@ -25,7 +25,7 @@ pub fn draw(f: &mut Frame, state: &AppState) {
         ])
         .split(f.area());
 
-    panes(f, rows[0], state);
+    let list_area = panes(f, rows[0], state);
     legend(f, rows[1]);
 
     if let Overlay::Search { .. } = &state.overlay {
@@ -34,9 +34,14 @@ pub fn draw(f: &mut Frame, state: &AppState) {
     if let Overlay::Command { input } = &state.overlay {
         command_line(f, rows[1], input);
     }
+    // Drawn last so it floats over the list and any overlay.
+    if let Some(err) = &state.last_error {
+        error_toast(f, list_area, err);
+    }
 }
 
-fn panes(f: &mut Frame, area: Rect, state: &AppState) {
+/// Draws both panes and returns the track list's area.
+fn panes(f: &mut Frame, area: Rect, state: &AppState) -> Rect {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -46,7 +51,7 @@ fn panes(f: &mut Frame, area: Rect, state: &AppState) {
         .split(area);
 
     library_pane(f, cols[0], state);
-    tracks_pane(f, cols[1], state);
+    tracks_pane(f, cols[1], state)
 }
 
 /// Album-art size shared by the queue panel and the now-playing bar.
@@ -182,7 +187,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState) {
     }
 }
 
-fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState) {
+fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState) -> Rect {
     let focused = state.focus == Pane::Tracks;
     let total = state.tracks.total.max(state.tracks.items.len() as u32);
     let dur = fmt_duration(state.tracks_duration);
@@ -201,20 +206,6 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState) {
         .split(inner);
     let list_area = parts[0];
     let np_area = parts[1];
-
-    // Playlist failed to load: show the error in the list area.
-    if state.tracks.items.is_empty() {
-        if let Some(err) = &state.last_error {
-            let lines = vec![
-                Line::from(Span::styled("failed to load playlist", theme::amber())),
-                Line::from(""),
-                Line::from(Span::styled(truncate(err, list_area.width as usize), theme::dim())),
-            ];
-            f.render_widget(Paragraph::new(lines), list_area);
-            now_playing_bar(f, np_area, state);
-            return;
-        }
-    }
 
     let visible = list_area.height.saturating_sub(1) as usize;
     let start = state.tracks.selected.saturating_sub(visible / 2);
@@ -270,12 +261,30 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState) {
     if state.tracks.loading {
         lines.push(Line::from(Span::styled("  loading more…", theme::dim())));
     }
-    if let Some(err) = &state.last_error {
-        lines.push(Line::from(Span::styled(format!("  ⚠ {}", truncate(err, 80)), theme::amber())));
-    }
 
     f.render_widget(Paragraph::new(lines), list_area);
     now_playing_bar(f, np_area, state);
+    list_area
+}
+
+/// The error, word-wrapped in full, in a box floating at the bottom of `area`.
+fn error_toast(f: &mut Frame, area: Rect, msg: &str) {
+    let width = area.width.saturating_sub(2);
+    let text_w = width.saturating_sub(4) as usize; // borders + padding
+    if text_w == 0 || area.height < 3 {
+        return;
+    }
+    let lines: Vec<Line> =
+        wrap(msg, text_w).into_iter().map(|l| Line::from(Span::styled(l, theme::amber()))).collect();
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let rect = Rect { x: area.x + 1, y: area.bottom() - height, width, height };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(theme::amber())
+        .padding(Padding::horizontal(1))
+        .title(Span::styled(" ⚠ ", theme::amber()));
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
 /// Render a square cover as half-block rows: each cell packs two vertical
@@ -423,7 +432,8 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState) {
         }
         Loadable::Loaded(_) => lines.push(Line::from(Span::styled("no results", theme::dim()))),
         Loadable::Loading => lines.push(Line::from(Span::styled("searching…", theme::dim()))),
-        Loadable::Failed(msg) => lines.push(Line::from(Span::styled(format!("search failed: {}", truncate(msg, 60)), theme::amber()))),
+        // The message itself is shown in full by the error toast.
+        Loadable::Failed(_) => lines.push(Line::from(Span::styled("search failed", theme::amber()))),
         _ => lines.push(Line::from(Span::styled("type to search", theme::dim()))),
     }
 

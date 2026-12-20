@@ -20,6 +20,9 @@ pub enum PortError {
     NoDevice,
     #[error("network: {0}")]
     Network(String),
+    /// A non-success Web API response; displays Spotify's own message only.
+    #[error("{message}")]
+    Http { status: u16, message: String },
     #[error("{0}")]
     Other(String),
 }

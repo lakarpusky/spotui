@@ -175,8 +175,8 @@ impl WebAuth {
                 return Ok(serde_json::Value::Null);
             }
             if !status.is_success() {
-                let txt = resp.text().await.unwrap_or_default();
-                return Err(PortError::Network(format!("status {} {}", status.as_u16(), clip(&txt))));
+                let body = resp.text().await.unwrap_or_default();
+                return Err(PortError::Http { status: status.as_u16(), message: error_message(&body, status) });
             }
             let text = resp.text().await.map_err(|e| PortError::Network(e.to_string()))?;
             if text.trim().is_empty() {
@@ -198,6 +198,16 @@ impl WebAuth {
         }
         Ok(())
     }
+}
+
+/// Spotify's error body is `{"error": {"status": n, "message": "..."}}`.
+/// Use its message, or the status reason when there's none.
+fn error_message(body: &str, status: StatusCode) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.pointer("/error/message")?.as_str().map(str::to_string))
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or("request failed").to_string())
 }
 
 fn clip(s: &str) -> String {

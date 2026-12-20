@@ -11,6 +11,13 @@ use super::state::{AppState, Overlay, Pane};
 const LOAD_MARGIN: usize = 10;
 /// Cap on cached covers (each ~12 KB); cleared wholesale when exceeded.
 const COVER_CACHE_CAP: usize = 128;
+/// How long an error stays on screen.
+const ERROR_TTL: Duration = Duration::from_secs(8);
+
+fn set_error(state: &mut AppState, msg: String) {
+    state.last_error = Some(msg);
+    state.error_at = Instant::now();
+}
 
 pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
     use Action::*;
@@ -218,7 +225,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         TrackEnded => advance(state),
         PlaybackFailed(msg) => {
-            state.last_error = Some(format!("playback failed: {msg}"));
+            set_error(state, format!("playback failed: {msg}"));
             // Unavailable/stopped: skip to the next track instead of stalling.
             if msg.contains("unavailable") || msg.contains("stopped") {
                 return advance(state);
@@ -232,7 +239,12 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.playback.volume = v.min(100);
             vec![]
         }
-        Tick => vec![],
+        Tick => {
+            if state.last_error.is_some() && state.error_at.elapsed() >= ERROR_TTL {
+                state.last_error = None;
+            }
+            vec![]
+        }
         PortFailed(msg) => {
             state.tracks.loading = false;
             state.playlists.loading = false;
@@ -241,7 +253,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                     *results = Loadable::Failed(msg.clone());
                 }
             }
-            state.last_error = Some(msg);
+            set_error(state, msg);
             vec![]
         }
         Quit => {

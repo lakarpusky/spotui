@@ -116,6 +116,8 @@ pub struct AppState {
     pub last_sync: Instant,
 
     pub last_error: Option<String>,
+    /// When `last_error` was set; it's hidden after `ERROR_TTL`.
+    pub error_at: Instant,
     pub should_quit: bool,
 }
 
@@ -142,6 +144,7 @@ impl AppState {
             playback: Playback { volume: 100, ..Default::default() },
             last_sync: Instant::now(),
             last_error: None,
+            error_at: Instant::now(),
             should_quit: false,
         }
     }
