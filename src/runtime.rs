@@ -187,13 +187,8 @@ async fn dispatch(
         Play { context, track } => fire(player.play(context, track).await),
         Pause => fire(player.pause().await),
         Resume => fire(player.resume().await),
-        Next => fire(player.next().await),
-        Previous => fire(player.previous().await),
         Seek { position_ms } => fire(player.seek(*position_ms).await),
         SetVolume(v) => fire(player.set_volume(*v).await),
-        SetShuffle(on) => fire(player.set_shuffle(*on).await),
-        SetRepeat(mode) => fire(player.set_repeat(*mode).await),
-        Enqueue(track) => fire(player.enqueue(track).await),
     }
 }
 

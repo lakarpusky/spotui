@@ -48,7 +48,8 @@ pub trait SpotifyApi: Send + Sync {
     async fn cover(&self, url: &Uri) -> PortResult<Cover>;
 }
 
-/// Write side: playback control, targeting our librespot Connect device.
+/// Playback control of the in-process player. Track order (next/previous,
+/// shuffle, repeat) is owned by the reducer, so it isn't part of this port.
 #[async_trait]
 pub trait Player: Send + Sync {
     /// Start playback of `track` within `context`. For the contextless Liked
@@ -56,11 +57,6 @@ pub trait Player: Send + Sync {
     async fn play(&self, context: &Uri, track: &Uri) -> PortResult<()>;
     async fn pause(&self) -> PortResult<()>;
     async fn resume(&self) -> PortResult<()>;
-    async fn next(&self) -> PortResult<()>;
-    async fn previous(&self) -> PortResult<()>;
     async fn seek(&self, position_ms: u32) -> PortResult<()>;
     async fn set_volume(&self, volume: u8) -> PortResult<()>;
-    async fn set_shuffle(&self, on: bool) -> PortResult<()>;
-    async fn set_repeat(&self, repeat: super::model::RepeatMode) -> PortResult<()>;
-    async fn enqueue(&self, track: &Uri) -> PortResult<()>;
 }

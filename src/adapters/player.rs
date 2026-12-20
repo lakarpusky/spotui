@@ -25,7 +25,7 @@ use librespot::playback::mixer::{self, Mixer, MixerConfig};
 use librespot::playback::player::{Player as LibrespotPlayer, PlayerEvent, PlayerEventChannel};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::app::model::{RepeatMode, Uri};
+use crate::app::model::Uri;
 use crate::app::ports::{Player, PortError, PortResult};
 use crate::app::Action;
 
@@ -123,12 +123,6 @@ impl Player for Controller {
         self.player.play();
         Ok(())
     }
-    async fn next(&self) -> PortResult<()> {
-        Ok(()) // advancement is driven by the reducer loading the next track
-    }
-    async fn previous(&self) -> PortResult<()> {
-        Ok(())
-    }
     async fn seek(&self, position_ms: u32) -> PortResult<()> {
         self.player.seek(position_ms);
         Ok(())
@@ -136,15 +130,6 @@ impl Player for Controller {
     async fn set_volume(&self, volume: u8) -> PortResult<()> {
         let scaled = (volume as u32 * u16::MAX as u32 / 100) as u16;
         self.mixer.set_volume(scaled);
-        Ok(())
-    }
-    async fn set_shuffle(&self, _on: bool) -> PortResult<()> {
-        Ok(()) // playback order is chosen by the reducer, not the device
-    }
-    async fn set_repeat(&self, _repeat: RepeatMode) -> PortResult<()> {
-        Ok(())
-    }
-    async fn enqueue(&self, _track: &Uri) -> PortResult<()> {
         Ok(())
     }
 }

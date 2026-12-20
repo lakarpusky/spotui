@@ -97,11 +97,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 state.shuffle_order.clear();
                 state.shuffle_cursor = 0;
             }
-            vec![Effect::SetShuffle(state.playback.shuffle)]
+            vec![]
         }
         CycleRepeat => {
             state.playback.repeat = state.playback.repeat.cycle();
-            vec![Effect::SetRepeat(state.playback.repeat)]
+            vec![]
         }
 
         OpenSearch => {
@@ -593,11 +593,11 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
                 state.shuffle_order.clear();
                 state.shuffle_cursor = 0;
             }
-            vec![Effect::SetShuffle(state.playback.shuffle)]
+            vec![]
         }
         "repeat" => {
             state.playback.repeat = state.playback.repeat.cycle();
-            vec![Effect::SetRepeat(state.playback.repeat)]
+            vec![]
         }
         "quit" | "q" => {
             state.should_quit = true;

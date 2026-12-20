@@ -7,7 +7,7 @@
 
 use async_trait::async_trait;
 
-use crate::app::model::{Album, Artist, Cover, Playlist, RepeatMode, SearchCategory, Track, Uri};
+use crate::app::model::{Album, Artist, Cover, Playlist, SearchCategory, Track, Uri};
 use crate::app::ports::{Page, Player, PortResult, SpotifyApi};
 
 use super::sample;
@@ -79,25 +79,10 @@ impl Player for MockPlayer {
     async fn resume(&self) -> PortResult<()> {
         Ok(())
     }
-    async fn next(&self) -> PortResult<()> {
-        Ok(())
-    }
-    async fn previous(&self) -> PortResult<()> {
-        Ok(())
-    }
     async fn seek(&self, _position_ms: u32) -> PortResult<()> {
         Ok(())
     }
     async fn set_volume(&self, _volume: u8) -> PortResult<()> {
-        Ok(())
-    }
-    async fn set_shuffle(&self, _on: bool) -> PortResult<()> {
-        Ok(())
-    }
-    async fn set_repeat(&self, _repeat: RepeatMode) -> PortResult<()> {
-        Ok(())
-    }
-    async fn enqueue(&self, _track: &Uri) -> PortResult<()> {
         Ok(())
     }
 }

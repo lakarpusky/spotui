@@ -1,7 +1,7 @@
 //! Actions (everything that can change state) and Effects (I/O the runtime
 //! performs). The reducer maps Action -> Effects; it never does I/O itself.
 
-use super::model::{Album, Artist, Cover, Playlist, RepeatMode, SearchCategory, Track, Uri};
+use super::model::{Album, Artist, Cover, Playlist, SearchCategory, Track, Uri};
 use super::ports::Page;
 use super::state::Pane;
 
@@ -53,7 +53,7 @@ pub enum Action {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)] // AddToPlaylist/Enqueue are reached via the `:` command palette (WIP)
+#[allow(dead_code)] // AddToPlaylist is reached via the `:` command palette (WIP)
 pub enum Effect {
     FetchPlaylists { offset: u32 },
     FetchArtists { offset: u32 },
@@ -67,11 +67,6 @@ pub enum Effect {
     Play { context: Uri, track: Uri },
     Pause,
     Resume,
-    Next,
-    Previous,
     Seek { position_ms: u32 },
     SetVolume(u8),
-    SetShuffle(bool),
-    SetRepeat(RepeatMode),
-    Enqueue(Uri),
 }
