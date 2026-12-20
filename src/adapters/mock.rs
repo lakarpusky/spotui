@@ -24,7 +24,7 @@ impl SpotifyApi for MockApi {
     async fn playlists(&self, _o: u32, _l: u32) -> PortResult<Page<Playlist>> {
         Ok(page(sample::playlists()))
     }
-    async fn artists(&self, _o: u32, _l: u32) -> PortResult<Page<Artist>> {
+    async fn artists(&self, _after: Option<&Uri>, _l: u32) -> PortResult<Page<Artist>> {
         Ok(page(sample::artists()))
     }
     async fn albums(&self, _o: u32, _l: u32) -> PortResult<Page<Album>> {

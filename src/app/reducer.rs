@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::action::{Action, Effect};
 use super::model::{self, Loadable, RepeatMode, Track, Uri};
-use super::state::{AppState, Overlay, Pane};
+use super::state::{step, AppState, LibraryMode, Overlay, Pane};
 
 const LOAD_MARGIN: usize = 10;
 /// Search pages are only 10 long, so page in a little before the end.
@@ -43,7 +43,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 return match mode {
                     crate::app::state::LibraryMode::Artists => {
                         state.artists.loading = true;
-                        vec![Effect::FetchArtists { offset: 0 }]
+                        vec![Effect::FetchArtists { after: None }]
                     }
                     crate::app::state::LibraryMode::Albums => {
                         state.albums.loading = true;
@@ -426,22 +426,13 @@ fn advance(state: &mut AppState) -> Vec<Effect> {
 }
 
 fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
-    fn step(sel: &mut usize, len: usize, delta: i32) {
-        if len == 0 {
-            return;
-        }
-        *sel = (*sel as i32 + delta).rem_euclid(len as i32) as usize;
-    }
     // Search overlay captures movement when open.
     if let Overlay::Search { results: Loadable::Loaded(res), selected, total, loading_more, query, category } =
         &mut state.overlay
     {
         let len = res.len();
         let has_more = (len as u32) < *total;
-        // Hold at the bottom while more can load, instead of wrapping to the top.
-        if !(has_more && delta > 0 && *selected + 1 >= len) {
-            step(selected, len, delta);
-        }
+        *selected = step(*selected, len, delta, !has_more);
         if has_more && !*loading_more && *selected + SEARCH_MARGIN >= len {
             *loading_more = true;
             return vec![Effect::Search { query: query.clone(), cat: *category, offset: len as u32 }];
@@ -450,18 +441,33 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
     }
     match state.focus {
         Pane::Library => match state.lib_mode {
-            crate::app::state::LibraryMode::Playlists => {
-                step(&mut state.playlists.selected, state.playlists.items.len(), delta)
+            LibraryMode::Playlists => {
+                let list = &mut state.playlists;
+                list.move_by(delta);
+                if list.wants_more(LOAD_MARGIN) {
+                    list.loading = true;
+                    return vec![Effect::FetchPlaylists { offset: list.items.len() as u32 }];
+                }
             }
-            crate::app::state::LibraryMode::Artists => {
-                step(&mut state.artists.selected, state.artists.items.len(), delta)
+            LibraryMode::Artists => {
+                let list = &mut state.artists;
+                list.move_by(delta);
+                if list.wants_more(LOAD_MARGIN) {
+                    list.loading = true;
+                    return vec![Effect::FetchArtists { after: list.items.last().map(|a| a.uri.clone()) }];
+                }
             }
-            crate::app::state::LibraryMode::Albums => {
-                step(&mut state.albums.selected, state.albums.items.len(), delta)
+            LibraryMode::Albums => {
+                let list = &mut state.albums;
+                list.move_by(delta);
+                if list.wants_more(LOAD_MARGIN) {
+                    list.loading = true;
+                    return vec![Effect::FetchAlbums { offset: list.items.len() as u32 }];
+                }
             }
         },
         Pane::Tracks => {
-            step(&mut state.tracks.selected, state.tracks.items.len(), delta);
+            state.tracks.move_by(delta);
             if state.tracks.near_end(LOAD_MARGIN) {
                 return request_more_tracks(state);
             }
@@ -921,8 +927,60 @@ mod tests {
         assert!(s.tracks.loading);
     }
 
+    fn paged_tracks(loaded: usize, total: u32) -> AppState {
+        let mut s = state_with(loaded, total, 0);
+        s.focus = Pane::Tracks;
+        s
+    }
+
     #[test]
-    #[ignore = "B3: library lists never request page two"]
+    fn top_is_a_hard_stop_while_more_can_load() {
+        let mut s = paged_tracks(50, 120);
+        reduce(&mut s, Action::MoveSelection(-1));
+        assert_eq!(s.tracks.selected, 0);
+    }
+
+    #[test]
+    fn bottom_is_a_hard_stop_while_more_can_load() {
+        let mut s = paged_tracks(50, 120);
+        s.tracks.selected = 49;
+        s.tracks.loading = true;
+        reduce(&mut s, Action::MoveSelection(1));
+        assert_eq!(s.tracks.selected, 49);
+    }
+
+    #[test]
+    fn wraps_both_ways_once_fully_loaded() {
+        let mut s = paged_tracks(5, 5);
+        reduce(&mut s, Action::MoveSelection(-1));
+        assert_eq!(s.tracks.selected, 4);
+        reduce(&mut s, Action::MoveSelection(1));
+        assert_eq!(s.tracks.selected, 0);
+    }
+
+    #[test]
+    fn search_top_is_a_hard_stop_while_more_can_load() {
+        let mut s = AppState::new();
+        search_for(&mut s, "ab");
+        reduce(&mut s, loaded_search("ab", model::SearchCategory::Songs, 0, songs(0..10), 25));
+        reduce(&mut s, Action::MoveSelection(-1));
+        let Overlay::Search { selected, .. } = &s.overlay else { panic!("search closed") };
+        assert_eq!(*selected, 0);
+    }
+
+    #[test]
+    fn artists_page_in_by_cursor() {
+        let mut s = AppState::new();
+        let items = (0..50).map(|i| model::Artist { uri: format!("spotify:artist:a{i}"), name: String::new(), followers: 0 }).collect();
+        s.artists.absorb(page(items, 80));
+        s.focus = Pane::Library;
+        s.lib_mode = LibraryMode::Artists;
+        s.artists.selected = 39;
+        let fx = reduce(&mut s, Action::MoveSelection(1));
+        assert!(matches!(fx.as_slice(), [Effect::FetchArtists { after: Some(a) }] if a == "spotify:artist:a49"));
+    }
+
+    #[test]
     fn playlists_page_in_near_end() {
         let mut s = AppState::new();
         let items = (0..50)

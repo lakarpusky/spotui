@@ -80,6 +80,29 @@ impl<T> Paged<T> {
     pub fn near_end(&self, margin: usize) -> bool {
         self.selected + margin >= self.items.len()
     }
+
+    pub fn move_by(&mut self, delta: i32) {
+        self.selected = step(self.selected, self.items.len(), delta, !self.has_more());
+    }
+
+    /// Near the loaded end, with more to fetch and no fetch in flight.
+    pub fn wants_more(&self, margin: usize) -> bool {
+        self.has_more() && !self.loading && self.near_end(margin)
+    }
+}
+
+/// Move a list cursor by `delta`. Wrapping past either end is allowed only once
+/// the whole list is loaded (`wrap`); until then both ends are hard stops.
+pub fn step(selected: usize, len: usize, delta: i32, wrap: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let target = selected as i64 + i64::from(delta);
+    if wrap {
+        target.rem_euclid(len as i64) as usize
+    } else {
+        target.clamp(0, len as i64 - 1) as usize
+    }
 }
 
 pub struct AppState {

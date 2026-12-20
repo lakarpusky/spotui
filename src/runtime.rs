@@ -169,7 +169,7 @@ async fn dispatch(
     use Effect::*;
     match effect {
         FetchPlaylists { offset } => Some(result(api.playlists(*offset, PAGE).await, Action::LoadedPlaylists)),
-        FetchArtists { offset } => Some(result(api.artists(*offset, PAGE).await, Action::LoadedArtists)),
+        FetchArtists { after } => Some(result(api.artists(after.as_ref(), PAGE).await, Action::LoadedArtists)),
         FetchAlbums { offset } => Some(result(api.albums(*offset, PAGE).await, Action::LoadedAlbums)),
         FetchTracks { context, offset } => {
             match api.tracks(context, *offset, PAGE).await {

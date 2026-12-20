@@ -60,7 +60,8 @@ pub enum Action {
 #[allow(dead_code)] // AddToPlaylist is reached via the `:` command palette (WIP)
 pub enum Effect {
     FetchPlaylists { offset: u32 },
-    FetchArtists { offset: u32 },
+    /// Followed artists page by cursor: the last loaded artist's uri.
+    FetchArtists { after: Option<Uri> },
     FetchAlbums { offset: u32 },
     FetchTracks { context: Uri, offset: u32 },
     FetchCover { url: Uri },

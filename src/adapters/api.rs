@@ -203,7 +203,9 @@ impl LiveApi {
 #[async_trait]
 impl SpotifyApi for LiveApi {
     async fn playlists(&self, offset: u32, limit: u32) -> PortResult<Page<Playlist>> {
-        let page: Paging<WirePlaylist> = self.auth.get_json("/me/playlists", &page_query(offset, limit)).await?;
+        // `offset` counts the Liked Songs row we prepend to page 0; Spotify's doesn't.
+        let api_offset = offset.saturating_sub(1);
+        let page: Paging<WirePlaylist> = self.auth.get_json("/me/playlists", &page_query(api_offset, limit)).await?;
         let mut items: Vec<Playlist> = page
             .items
             .into_iter()
@@ -220,8 +222,11 @@ impl SpotifyApi for LiveApi {
         Ok(Page { items, offset, total: page.total + 1 })
     }
 
-    async fn artists(&self, _offset: u32, limit: u32) -> PortResult<Page<Artist>> {
-        let q = vec![("type", "artist".to_string()), ("limit", limit.to_string())];
+    async fn artists(&self, after: Option<&Uri>, limit: u32) -> PortResult<Page<Artist>> {
+        let mut q = vec![("type", "artist".to_string()), ("limit", limit.to_string())];
+        if let Some(after) = after {
+            q.push(("after", id_of(after).to_string()));
+        }
         let res: Followed = self.auth.get_json("/me/following", &q).await?;
         let total = res.artists.total;
         let items = res

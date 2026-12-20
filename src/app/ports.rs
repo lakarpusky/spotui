@@ -48,7 +48,8 @@ pub struct SearchPage {
 #[async_trait]
 pub trait SpotifyApi: Send + Sync {
     async fn playlists(&self, offset: u32, limit: u32) -> PortResult<Page<Playlist>>;
-    async fn artists(&self, offset: u32, limit: u32) -> PortResult<Page<Artist>>;
+    /// Followed artists, after the artist `after` (cursor-paged by Spotify).
+    async fn artists(&self, after: Option<&Uri>, limit: u32) -> PortResult<Page<Artist>>;
     async fn albums(&self, offset: u32, limit: u32) -> PortResult<Page<Album>>;
     async fn tracks(&self, context: &Uri, offset: u32, limit: u32) -> PortResult<Page<Track>>;
     async fn search(&self, query: &str, cat: SearchCategory, offset: u32) -> PortResult<SearchPage>;
