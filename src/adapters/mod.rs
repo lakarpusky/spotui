@@ -8,6 +8,8 @@ pub mod auth;
 pub mod paths;
 #[cfg(feature = "live")]
 pub mod player;
+#[cfg(feature = "live")]
+pub mod system_volume;
 
 #[cfg(feature = "mock")]
 pub mod mock;

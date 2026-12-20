@@ -53,7 +53,7 @@ Enter       play track / open playlist, artist or album
 Space       play / pause
 n / p       next / previous (p restarts the track if ≥3s in)
 ← → (h l)   seek ∓5s
-+ / -       volume ±5
++ / -       volume ±5 (the system volume, on macOS)
 s / r       shuffle / repeat (off → context → track)
 /           search      (Tab switches category, Esc closes)
 :           command     (see below)
@@ -135,6 +135,8 @@ cargo update -p vergen --precise 9.0.6
 ## Limitations
 
 - Built on **librespot 0.8**.
+- On macOS the volume is the system output volume, kept in sync both ways.
+  Elsewhere it's spotui's own software volume.
 - No user queue yet, and adding a track to a playlist isn't bound to a key or
   command (the effect exists).
 - "About the artist" uses follower count + genres (the Web API exposes no

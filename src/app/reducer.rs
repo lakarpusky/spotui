@@ -228,6 +228,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.last_sync = Instant::now();
             vec![]
         }
+        VolumeSynced(v) => {
+            state.playback.volume = v.min(100);
+            vec![]
+        }
         Tick => vec![],
         PortFailed(msg) => {
             state.tracks.loading = false;

@@ -46,6 +46,10 @@ pub enum Action {
     TrackEnded,
     /// librespot reported the track is unavailable / failed to load.
     PlaybackFailed(String),
+    /// The OS output volume was read or changed outside spotui (0..=100).
+    /// (Constructed only by the live system-volume watcher.)
+    #[allow(dead_code)]
+    VolumeSynced(u8),
     Tick,
     PortFailed(String),
 
