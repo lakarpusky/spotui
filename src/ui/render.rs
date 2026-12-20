@@ -147,7 +147,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState) {
                 let style = if focused && i == selected { theme::selected() } else { theme::white() };
                 lines.push(Line::from(Span::styled(a.name.clone(), style)));
                 lines.push(Line::from(Span::styled(a.artist.clone(), theme::dim())));
-                lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::dim())));
+                lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider())));
             }
             if state.albums.loading { lines.push(Line::from(Span::styled("loading…", theme::dim()))); }
             f.render_widget(Paragraph::new(lines), list_area);
@@ -162,7 +162,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState) {
                 let style = if focused && i == selected { theme::selected() } else { theme::green() };
                 lines.push(Line::from(Span::styled(p.name.clone(), style)));
                 lines.push(Line::from(Span::styled(playlist_info(p), theme::dim())));
-                lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::dim())));
+                lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider())));
             }
             if state.playlists.loading { lines.push(Line::from(Span::styled("loading…", theme::dim()))); }
             f.render_widget(Paragraph::new(lines), list_area);
@@ -178,7 +178,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState) {
                 let about = if a.genres.is_empty() { "Artist".to_string() } else { a.genres.iter().take(2).cloned().collect::<Vec<_>>().join(", ") };
                 lines.push(Line::from(Span::styled(a.name.clone(), style)));
                 lines.push(Line::from(Span::styled(about, theme::dim())));
-                lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::dim())));
+                lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider())));
             }
             if state.artists.loading { lines.push(Line::from(Span::styled("loading…", theme::dim()))); }
             f.render_widget(Paragraph::new(lines), list_area);

@@ -9,6 +9,8 @@ pub const AMBER: Color = Color::Rgb(227, 183, 74);
 pub const WHITE: Color = Color::Rgb(194, 204, 194);
 pub const SEL_BG: Color = Color::Rgb(20, 61, 20);
 pub const BORDER: Color = Color::Rgb(47, 59, 47);
+/// Fainter than `DIM`, so row dividers never compete with the text they separate.
+pub const DIVIDER: Color = Color::Rgb(33, 41, 33);
 
 pub fn green() -> Style {
     Style::default().fg(GREEN)
@@ -18,6 +20,9 @@ pub fn green_bold() -> Style {
 }
 pub fn dim() -> Style {
     Style::default().fg(DIM)
+}
+pub fn divider() -> Style {
+    Style::default().fg(DIVIDER)
 }
 pub fn cyan() -> Style {
     Style::default().fg(CYAN)
