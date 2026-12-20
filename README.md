@@ -51,7 +51,7 @@ Tab         cycle panes (library → tracks → now-playing)
 Enter       play track / open playlist, artist or album
 < > (, .)   shrink / grow the focused side pane
 Space       play / pause
-n / p       next / previous (p restarts the track if ≥3s in)
+n / p       next / previous (p does nothing on the first track)
 ← → (h l)   seek ∓5s
 + / -       volume ±5 (the system volume, on macOS)
 s / r       shuffle / repeat (off → context → track)

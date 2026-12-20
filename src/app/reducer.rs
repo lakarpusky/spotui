@@ -362,28 +362,9 @@ fn next_track(state: &AppState, delta: i32) -> Option<Track> {
     items.get(idx as usize).cloned()
 }
 
-/// Manual skip (n / p keys).
-/// Previous does nothing on the list's first track; otherwise it restarts the
-/// current track if 3s or more in, else goes to the prior track.
-/// May request more tracks when crossing a page boundary.
+/// Manual skip (n / p keys). Previous always goes to the prior track, and does
+/// nothing on the first one. May request more tracks when crossing a page boundary.
 fn skip(state: &mut AppState, delta: i32) -> Vec<Effect> {
-    if delta < 0 {
-        let on_first = state
-            .playback
-            .track
-            .as_ref()
-            .is_some_and(|cur| state.tracks.items.first().is_some_and(|t| t.uri == cur.uri));
-        if on_first {
-            return vec![];
-        }
-        let progress = state.display_progress();
-        if progress.as_secs() >= 3 {
-            state.playback.progress = Duration::ZERO;
-            state.last_sync = Instant::now();
-            return vec![Effect::Seek { position_ms: 0 }];
-        }
-    }
-
     if state.playback.shuffle && delta > 0 && !state.shuffle_order.is_empty() {
         state.shuffle_cursor = (state.shuffle_cursor + 1).min(state.shuffle_order.len().saturating_sub(1));
     }
@@ -739,12 +720,11 @@ mod tests {
     }
 
     #[test]
-    fn previous_restarts_when_3s_or_more_in() {
+    fn previous_goes_back_in_one_press_even_mid_track() {
         let mut s = state_with(3, 3, 1);
-        s.playback.progress = Duration::from_secs(3);
+        s.playback.progress = Duration::from_secs(90);
         let fx = reduce(&mut s, Action::Previous);
-        assert!(matches!(fx.as_slice(), [Effect::Seek { position_ms: 0 }]));
-        assert_eq!(s.playback.progress, Duration::ZERO);
+        assert_eq!(played(&fx), Some("spotify:track:0"));
     }
 
     #[test]
@@ -780,7 +760,7 @@ mod tests {
     }
 
     #[test]
-    fn previous_goes_back_when_under_3s() {
+    fn previous_goes_back_at_track_start() {
         let mut s = state_with(3, 3, 1);
         s.playback.progress = Duration::from_secs(2);
         let fx = reduce(&mut s, Action::Previous);
