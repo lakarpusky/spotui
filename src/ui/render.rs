@@ -8,6 +8,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use ratatui::Frame;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::model::{Cover, Loadable, SearchCategory};
 use crate::app::state::{Overlay, Pane};
@@ -223,17 +224,21 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState) {
     let num_w = 4;
     let time_w = 6;
     let rest = w.saturating_sub(num_w + time_w);
-    let col = rest / 3;
-    let (title_w, album_w, artist_w) = (col, col, rest.saturating_sub(col * 2));
+    // Titles are never cut while the row can hold them: the title column grows
+    // to the longest loaded title (+1 gap), and album/artist split the rest.
+    let longest = state.tracks.items.iter().map(|t| t.title.width()).max().unwrap_or(0) + 1;
+    let title_w = longest.clamp(rest / 3, rest);
+    let album_w = (rest - title_w) / 2;
+    let artist_w = rest - title_w - album_w;
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(Span::styled(
         format!(
             "{}{}{}{}{}",
             cell("#", num_w),
-            cell("TITLE", title_w),
-            cell("ALBUM", album_w),
-            cell("ARTIST", artist_w),
+            column("TITLE", title_w),
+            column("ALBUM", album_w),
+            column("ARTIST", artist_w),
             rcell("TIME", time_w),
         ),
         theme::dim(),
@@ -254,9 +259,9 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState) {
         let row = format!(
             "{}{}{}{}{}",
             cell(&num, num_w),
-            cell(&t.title, title_w),
-            cell(&t.album, album_w),
-            cell(&t.artist_line(), artist_w),
+            column(&t.title, title_w),
+            column(or_placeholder(&t.album), album_w),
+            column(or_placeholder(&t.artist_line()), artist_w),
             rcell(&fmt_duration(t.duration), time_w),
         );
         lines.push(Line::from(Span::styled(row, style)));
@@ -455,29 +460,75 @@ fn gauge(width: usize, ratio: f64, fill: char, empty: char) -> Vec<Span<'static>
     ]
 }
 
+// Widths below are terminal columns, not chars: CJK and emoji take two.
+
 /// Left-aligned cell: truncate (with ellipsis) or pad to exactly `w` columns.
 fn cell(s: &str, w: usize) -> String {
+    let t = truncate(s, w);
+    let pad = w.saturating_sub(t.width());
+    format!("{t}{}", " ".repeat(pad))
+}
+
+/// A table column: like `cell`, but always leaves a 1-column gap before the next.
+fn column(s: &str, w: usize) -> String {
     if w == 0 {
         return String::new();
     }
-    let len = s.chars().count();
-    if len > w {
-        let mut out: String = s.chars().take(w.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    } else {
-        format!("{s}{}", " ".repeat(w - len))
-    }
+    format!("{} ", cell(s, w - 1))
 }
 
 /// Right-aligned cell of width `w`.
 fn rcell(s: &str, w: usize) -> String {
-    let len = s.chars().count();
-    if len >= w {
-        s.chars().take(w).collect()
-    } else {
-        format!("{}{s}", " ".repeat(w - len))
+    let t = truncate(s, w);
+    format!("{}{t}", " ".repeat(w.saturating_sub(t.width())))
+}
+
+fn or_placeholder(s: &str) -> &str {
+    if s.trim().is_empty() { "—" } else { s }
+}
+
+/// Word-wrap to lines of at most `w` columns; a word longer than a line is split.
+fn wrap(s: &str, w: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for word in s.split_whitespace() {
+        let mut word = word.to_string();
+        loop {
+            let gap = usize::from(!cur.is_empty());
+            if cur.width() + gap + word.width() <= w {
+                if gap == 1 {
+                    cur.push(' ');
+                }
+                cur.push_str(&word);
+                break;
+            }
+            if !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+                continue;
+            }
+            let (head, tail) = split_at_width(&word, w);
+            lines.push(head);
+            word = tail;
+        }
     }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+/// Split `s` after at most `w` columns (at least one char, so wrapping progresses).
+fn split_at_width(s: &str, w: usize) -> (String, String) {
+    let mut used = 0;
+    for (i, c) in s.char_indices() {
+        let cw = c.width().unwrap_or(0);
+        if used + cw > w {
+            let at = if i == 0 { c.len_utf8() } else { i };
+            return (s[..at].to_string(), s[at..].to_string());
+        }
+        used += cw;
+    }
+    (s.to_string(), String::new())
 }
 
 fn fmt_count(n: u32) -> String {
@@ -502,14 +553,26 @@ fn fmt_duration(d: Duration) -> String {
     }
 }
 
+/// Cut to at most `max` columns, ending in `…` when cut.
 fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
+    if s.width() <= max {
+        return s.to_string();
     }
+    if max == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        let cw = c.width().unwrap_or(0);
+        if used + cw > max - 1 {
+            break;
+        }
+        out.push(c);
+        used += cw;
+    }
+    out.push('…');
+    out
 }
 
 fn category_label(c: SearchCategory) -> &'static str {
@@ -518,5 +581,30 @@ fn category_label(c: SearchCategory) -> &'static str {
         SearchCategory::Artists => "Artists",
         SearchCategory::Albums => "Albums",
         SearchCategory::Playlists => "Playlists",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_is_exact_width_with_wide_chars() {
+        for s in ["short", "a much longer title than fits", "日本語のタイトルです", "🎵🎵🎵🎵🎵🎵"] {
+            assert_eq!(column(s, 10).width(), 10, "{s}");
+        }
+    }
+
+    #[test]
+    fn wrap_keeps_every_word_within_width() {
+        let msg = "Invalid limit: the search endpoint accepts at most ten results per request";
+        let lines = wrap(msg, 20);
+        assert!(lines.iter().all(|l| l.width() <= 20));
+        assert_eq!(lines.join(" "), msg);
+    }
+
+    #[test]
+    fn wrap_splits_words_longer_than_a_line() {
+        assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
     }
 }
