@@ -616,3 +616,198 @@ pub fn bootstrap_effects(initial_context: Option<String>) -> Vec<Effect> {
     }
     effects
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::ports::Page;
+    use crate::app::state::LibraryMode;
+    use model::Playlist;
+
+    const CTX: &str = "spotify:playlist:ctx";
+
+    fn track(i: usize) -> Track {
+        Track {
+            uri: format!("spotify:track:{i}"),
+            title: format!("t{i}"),
+            artists: vec![],
+            artist_uri: None,
+            album: String::new(),
+            duration: Duration::from_secs(180),
+            cover_url: None,
+        }
+    }
+
+    fn page<T>(items: Vec<T>, total: u32) -> Page<T> {
+        Page { items, offset: 0, total }
+    }
+
+    /// `loaded` tracks of `total` in CTX, playing index `playing`, paused at 0s.
+    fn state_with(loaded: usize, total: u32, playing: usize) -> AppState {
+        let mut s = AppState::new();
+        s.active_context = Some(CTX.into());
+        s.tracks.absorb(page((0..loaded).map(track).collect(), total));
+        s.playback.track = Some(track(playing));
+        s
+    }
+
+    fn played(effects: &[Effect]) -> Option<&str> {
+        effects.iter().find_map(|e| match e {
+            Effect::Play { track, .. } => Some(track.as_str()),
+            _ => None,
+        })
+    }
+
+    fn fetched_tracks_at(effects: &[Effect]) -> Option<u32> {
+        effects.iter().find_map(|e| match e {
+            Effect::FetchTracks { offset, .. } => Some(*offset),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn advance_plays_next_track() {
+        let mut s = state_with(3, 3, 0);
+        let fx = reduce(&mut s, Action::TrackEnded);
+        assert_eq!(played(&fx), Some("spotify:track:1"));
+    }
+
+    #[test]
+    fn advance_stops_at_end_with_repeat_off() {
+        let mut s = state_with(3, 3, 2);
+        s.playback.is_playing = true;
+        let fx = reduce(&mut s, Action::TrackEnded);
+        assert!(fx.is_empty());
+        assert!(!s.playback.is_playing);
+    }
+
+    #[test]
+    fn advance_replays_with_repeat_track() {
+        let mut s = state_with(3, 3, 1);
+        s.playback.repeat = RepeatMode::Track;
+        let fx = reduce(&mut s, Action::TrackEnded);
+        assert_eq!(played(&fx), Some("spotify:track:1"));
+    }
+
+    #[test]
+    fn advance_wraps_with_repeat_context() {
+        let mut s = state_with(3, 3, 2);
+        s.playback.repeat = RepeatMode::Context;
+        let fx = reduce(&mut s, Action::TrackEnded);
+        assert_eq!(played(&fx), Some("spotify:track:0"));
+    }
+
+    #[test]
+    fn advance_across_page_boundary_fetches_then_plays() {
+        let mut s = state_with(3, 5, 2);
+        let fx = reduce(&mut s, Action::TrackEnded);
+        assert_eq!(fetched_tracks_at(&fx), Some(3));
+        assert!(s.pending_advance);
+
+        let fx = reduce(&mut s, Action::LoadedTracks(CTX.into(), page(vec![track(3), track(4)], 5)));
+        assert_eq!(played(&fx), Some("spotify:track:3"));
+        assert!(!s.pending_advance);
+    }
+
+    #[test]
+    fn previous_restarts_when_3s_or_more_in() {
+        let mut s = state_with(3, 3, 1);
+        s.playback.progress = Duration::from_secs(3);
+        let fx = reduce(&mut s, Action::Previous);
+        assert!(matches!(fx.as_slice(), [Effect::Seek { position_ms: 0 }]));
+        assert_eq!(s.playback.progress, Duration::ZERO);
+    }
+
+    #[test]
+    fn previous_goes_back_when_under_3s() {
+        let mut s = state_with(3, 3, 1);
+        s.playback.progress = Duration::from_secs(2);
+        let fx = reduce(&mut s, Action::Previous);
+        assert_eq!(played(&fx), Some("spotify:track:0"));
+    }
+
+    #[test]
+    fn shuffle_order_is_a_permutation_with_current_first() {
+        let mut s = state_with(20, 20, 7);
+        reduce(&mut s, Action::ToggleShuffle);
+        assert_eq!(s.shuffle_order[0], 7);
+        let mut sorted = s.shuffle_order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..20).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn shuffle_advance_follows_order() {
+        let mut s = state_with(10, 10, 0);
+        reduce(&mut s, Action::ToggleShuffle);
+        let expected = format!("spotify:track:{}", s.shuffle_order[1]);
+        let fx = reduce(&mut s, Action::TrackEnded);
+        assert_eq!(played(&fx), Some(expected.as_str()));
+    }
+
+    #[test]
+    #[ignore = "B12: shuffle Next skips one entry of shuffle_order per press"]
+    fn shuffle_next_follows_order() {
+        let mut s = state_with(10, 10, 0);
+        reduce(&mut s, Action::ToggleShuffle);
+        let expected = format!("spotify:track:{}", s.shuffle_order[1]);
+        let fx = reduce(&mut s, Action::Next);
+        assert_eq!(played(&fx), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn stale_tracks_page_is_ignored() {
+        let mut s = state_with(3, 3, 0);
+        reduce(&mut s, Action::LoadedTracks("spotify:playlist:other".into(), page(vec![track(9)], 1)));
+        assert_eq!(s.tracks.items.len(), 3);
+    }
+
+    #[test]
+    #[ignore = "B4: stale page is absorbed while pending_advance is set"]
+    fn stale_tracks_page_is_ignored_during_pending_advance() {
+        let mut s = state_with(3, 5, 2);
+        reduce(&mut s, Action::TrackEnded);
+        assert!(s.pending_advance);
+        s.active_context = Some("spotify:playlist:other".into());
+        s.tracks = Default::default();
+        reduce(&mut s, Action::LoadedTracks(CTX.into(), page(vec![track(3), track(4)], 5)));
+        assert!(s.tracks.items.is_empty());
+    }
+
+    #[test]
+    fn search_result_for_other_category_is_ignored() {
+        let mut s = AppState::new();
+        reduce(&mut s, Action::OpenSearch);
+        for c in "ab".chars() {
+            reduce(&mut s, Action::SearchInput(c));
+        }
+        reduce(&mut s, Action::LoadedSearch(model::SearchCategory::Artists, model::SearchResults::Artists(vec![])));
+        let Overlay::Search { results, .. } = &s.overlay else { panic!("search closed") };
+        assert!(matches!(results, Loadable::Loading));
+    }
+
+    #[test]
+    fn tracks_page_in_near_end() {
+        let mut s = state_with(50, 120, 0);
+        s.focus = Pane::Tracks;
+        s.tracks.selected = 39;
+        let fx = reduce(&mut s, Action::MoveSelection(1));
+        assert_eq!(fetched_tracks_at(&fx), Some(50));
+        assert!(s.tracks.loading);
+    }
+
+    #[test]
+    #[ignore = "B3: library lists never request page two"]
+    fn playlists_page_in_near_end() {
+        let mut s = AppState::new();
+        let items = (0..50)
+            .map(|i| Playlist { uri: format!("p{i}"), name: String::new(), owner: String::new(), track_count: 0 })
+            .collect();
+        s.playlists.absorb(page(items, 120));
+        s.focus = Pane::Library;
+        s.lib_mode = LibraryMode::Playlists;
+        s.playlists.selected = 39;
+        let fx = reduce(&mut s, Action::MoveSelection(1));
+        assert!(fx.iter().any(|e| matches!(e, Effect::FetchPlaylists { offset: 50 })));
+    }
+}
