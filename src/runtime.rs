@@ -132,10 +132,18 @@ impl Runtime {
         let tx = self.tx.clone();
         let gate = self.gate.clone();
 
+        // Only Web API calls share the rate gate; local player calls run at once.
+        let gated = !matches!(
+            effect,
+            Effect::Play { .. } | Effect::Pause | Effect::Resume | Effect::Seek { .. } | Effect::SetVolume(_)
+        );
+
         tokio::spawn(async move {
             let mut backoff = 2u64;
             loop {
-                gate.wait().await;
+                if gated {
+                    gate.wait().await;
+                }
                 let action = dispatch(&effect, &api, &player).await;
                 if is_rate_limited(&action) && backoff <= 32 {
                     gate.penalize(backoff).await;
