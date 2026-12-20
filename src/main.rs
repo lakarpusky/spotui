@@ -1,0 +1,105 @@
+//! Entry point: set up the terminal, build the backend (live by default),
+//! run the loop, and always restore the terminal on the way out.
+
+mod adapters;
+mod app;
+mod runtime;
+mod ui;
+
+use std::io::{stdout, Stdout};
+use std::sync::Arc;
+
+use anyhow::Result;
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::execute;
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+use tokio::sync::mpsc;
+
+use app::ports::{Player, SpotifyApi};
+use runtime::Runtime;
+
+type Backend = (Arc<dyn SpotifyApi>, Arc<dyn Player>, Option<String>);
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    init_tracing();
+
+    let (tx, rx) = mpsc::unbounded_channel();
+    // Build the backend before touching the terminal, so any browser login
+    // prompt isn't hidden behind the alternate screen.
+    let (api, player, initial_context) = build_backend(tx.clone()).await?;
+
+    let mut terminal = setup_terminal()?;
+    install_panic_hook();
+
+    let runtime = Runtime::new(api, player, tx);
+    let result = runtime.run(&mut terminal, rx, initial_context).await;
+
+    restore_terminal(&mut terminal)?;
+    result
+}
+
+fn init_tracing() {
+    let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "spotui=info".into());
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
+#[cfg(feature = "live")]
+async fn build_backend(tx: mpsc::UnboundedSender<app::Action>) -> Result<Backend> {
+    use adapters::api::LiveApi;
+    use adapters::{auth, player};
+    use app::model::LIKED_URI;
+
+    let client_id = std::env::var("SPOTUI_CLIENT_ID").map_err(|_| {
+        anyhow::anyhow!("set SPOTUI_CLIENT_ID to your Spotify app client id (Web API quota)")
+    })?;
+
+    let web = auth::login(&client_id).await?;
+    // Own the playback: drive librespot's player directly and advance on its
+    // end-of-track events, rather than remote-controlling a Connect device.
+    let (controller, events) = player::start().await?;
+    player::forward_player_events(events, tx);
+
+    let api: Arc<dyn SpotifyApi> = Arc::new(LiveApi::new(web));
+    let player: Arc<dyn Player> = controller;
+    Ok((api, player, Some(LIKED_URI.to_string())))
+}
+
+#[cfg(feature = "mock")]
+async fn build_backend(tx: mpsc::UnboundedSender<app::Action>) -> Result<Backend> {
+    let _ = tx;
+    use adapters::mock::{MockApi, MockPlayer};
+    use adapters::sample::LIKED_URI;
+
+    let api: Arc<dyn SpotifyApi> = Arc::new(MockApi);
+    let player: Arc<dyn Player> = Arc::new(MockPlayer);
+    Ok((api, player, Some(LIKED_URI.to_string())))
+}
+
+fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
+    enable_raw_mode()?;
+    let mut out = stdout();
+    execute!(out, EnterAlternateScreen)?;
+    Ok(Terminal::new(CrosstermBackend::new(out))?)
+}
+
+fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result<()> {
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+    Ok(())
+}
+
+/// Restore the terminal even on panic, so a crash doesn't leave a broken shell.
+fn install_panic_hook() {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let _ = execute!(stdout(), LeaveAlternateScreen);
+        hook(info);
+    }));
+}

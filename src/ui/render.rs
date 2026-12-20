@@ -1,0 +1,522 @@
+//! Pure draw: `AppState` -> ratatui frame. No logic, no mutation. Each region
+//! is its own small function so the layout stays readable.
+
+use std::time::Duration;
+
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
+use ratatui::Frame;
+
+use crate::app::model::{Cover, Loadable, SearchCategory};
+use crate::app::state::{Overlay, Pane};
+use crate::app::AppState;
+
+use super::theme;
+
+pub fn draw(f: &mut Frame, state: &AppState) {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(6),    // panes
+            Constraint::Length(1), // legend
+        ])
+        .split(f.area());
+
+    panes(f, rows[0], state);
+    legend(f, rows[1]);
+
+    if let Overlay::Search { .. } = &state.overlay {
+        search_overlay(f, rows[0], state);
+    }
+    if let Overlay::Command { input } = &state.overlay {
+        command_line(f, rows[1], input);
+    }
+}
+
+fn panes(f: &mut Frame, area: Rect, state: &AppState) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Length(state.lib_width),
+            Constraint::Min(20),
+        ])
+        .split(area);
+
+    library_pane(f, cols[0], state);
+    tracks_pane(f, cols[1], state);
+}
+
+/// Album-art size shared by the queue panel and the now-playing bar.
+/// Terminal cells are ~1.85–2× taller than wide, so a visual square is
+/// roughly cols ≈ rows × 2. 2×6 sits flush with the 2-line song info
+/// and reads as a square.
+const COVER_ROWS: u16 = 2;
+const COVER_COLS: u16 = 6;
+
+/// The reusable "media row": a square cover aligned bottom-left, with its text
+/// lines stacked at the bottom to its right. Used for both the queue entry and
+/// the now-playing song block.
+fn media_row(f: &mut Frame, area: Rect, cover: Option<&Cover>, rows: &[(String, Style)]) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let ch = COVER_ROWS.min(area.height);
+    let cw = if cover.is_some() { COVER_COLS.min(area.width) } else { 0 };
+
+    if let (Some(cover), true) = (cover, cw >= 2) {
+        let cover_area = Rect { x: area.x, y: area.bottom() - ch, width: cw, height: ch };
+        let lines: Vec<Line> = cover_lines(cover, cw as usize, ch as usize).into_iter().map(Line::from).collect();
+        f.render_widget(Paragraph::new(lines), cover_area);
+    }
+
+    let gap = if cw > 0 { 1 } else { 0 };
+    let tx = area.x + cw + gap;
+    let tw = area.right().saturating_sub(tx);
+    if tw == 0 {
+        return;
+    }
+    // Bottom-align the text: blank rows above, content flush to the bottom.
+    let pad = area.height.saturating_sub(rows.len() as u16);
+    let mut lines: Vec<Line> = (0..pad).map(|_| Line::from("")).collect();
+    for (s, st) in rows {
+        lines.push(Line::from(Span::styled(cell(s, tw as usize), *st)));
+    }
+    let text_area = Rect { x: tx, y: area.y, width: tw, height: area.height };
+    f.render_widget(Paragraph::new(lines), text_area);
+}
+
+fn pane_block(title: &str, focused: bool) -> Block<'_> {
+    let style = if focused { theme::green_bold() } else { theme::cyan() };
+    Block::default()
+        .borders(Borders::ALL)
+        .border_style(theme::border(focused))
+        .title(Span::styled(format!(" {title} "), style))
+}
+
+fn library_pane(f: &mut Frame, area: Rect, state: &AppState) {
+    use crate::app::state::LibraryMode;
+    let focused = state.focus == Pane::Library;
+    let title = match state.lib_mode {
+        LibraryMode::Playlists => "[1] PLAYLISTS",
+        LibraryMode::Artists => "[3] ARTISTS",
+        LibraryMode::Albums => "[4] ALBUMS",
+    };
+    let block = pane_block(title, focused).padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let hint = match state.lib_mode {
+        LibraryMode::Playlists => "(3) Artists  (4) Albums",
+        LibraryMode::Artists => "(1) Playlists  (4) Albums",
+        LibraryMode::Albums => "(1) Playlists  (3) Artists",
+    };
+    let hint = Line::from(Span::styled(hint, theme::dim()));
+
+    // Hint, separator, then the scrolling list — aligned with the tracks header.
+    let hint_area = Rect { x: inner.x, y: inner.y, width: inner.width, height: 1 };
+    let sep_area = Rect { x: inner.x, y: inner.y + 1, width: inner.width, height: 1 };
+    let list_area = Rect {
+        x: inner.x,
+        y: inner.y + 2,
+        width: inner.width,
+        height: inner.height.saturating_sub(2),
+    };
+    let list_h = list_area.height as usize;
+    f.render_widget(Paragraph::new(hint), hint_area);
+    f.render_widget(
+        Paragraph::new(Line::from(Span::styled("─".repeat(inner.width as usize), theme::dim()))),
+        sep_area,
+    );
+
+    match state.lib_mode {
+        LibraryMode::Albums => {
+            let selected = state.albums.selected;
+            let row_h = 3usize;
+            let visible_rows = (list_h / row_h).max(1);
+            let start = selected.saturating_sub(visible_rows / 2);
+            let mut lines = Vec::new();
+            for (i, a) in state.albums.items.iter().enumerate().skip(start).take(visible_rows) {
+                let style = if focused && i == selected { theme::selected() } else { theme::white() };
+                lines.push(Line::from(Span::styled(a.name.clone(), style)));
+                lines.push(Line::from(Span::styled(a.artist.clone(), theme::dim())));
+                lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::dim())));
+            }
+            if state.albums.loading { lines.push(Line::from(Span::styled("loading…", theme::dim()))); }
+            f.render_widget(Paragraph::new(lines), list_area);
+        }
+        LibraryMode::Playlists => {
+            let selected = state.playlists.selected;
+            let row_h = 3usize;
+            let visible_rows = (list_h / row_h).max(1);
+            let start = selected.saturating_sub(visible_rows / 2);
+            let mut lines = Vec::new();
+            for (i, p) in state.playlists.items.iter().enumerate().skip(start).take(visible_rows) {
+                let style = if focused && i == selected { theme::selected() } else { theme::green() };
+                let owner = if p.owner.is_empty() { "—".to_string() } else { p.owner.clone() };
+                lines.push(Line::from(Span::styled(p.name.clone(), style)));
+                lines.push(Line::from(Span::styled(owner, theme::dim())));
+                lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::dim())));
+            }
+            if state.playlists.loading { lines.push(Line::from(Span::styled("loading…", theme::dim()))); }
+            f.render_widget(Paragraph::new(lines), list_area);
+        }
+        LibraryMode::Artists => {
+            let selected = state.artists.selected;
+            let row_h = 3usize;
+            let visible_rows = (list_h / row_h).max(1);
+            let start = selected.saturating_sub(visible_rows / 2);
+            let mut lines = Vec::new();
+            for (i, a) in state.artists.items.iter().enumerate().skip(start).take(visible_rows) {
+                let style = if focused && i == selected { theme::selected() } else { theme::green() };
+                let listeners = format!("{} followers", fmt_count(a.followers));
+                lines.push(Line::from(Span::styled(a.name.clone(), style)));
+                lines.push(Line::from(Span::styled(listeners, theme::dim())));
+                lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::dim())));
+            }
+            if state.artists.loading { lines.push(Line::from(Span::styled("loading…", theme::dim()))); }
+            f.render_widget(Paragraph::new(lines), list_area);
+        }
+    }
+}
+
+fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState) {
+    let focused = state.focus == Pane::Tracks;
+    let total = state.tracks.total.max(state.tracks.items.len() as u32);
+    let dur = fmt_duration(state.tracks_duration);
+    let suffix = if state.tracks.has_more() { "+" } else { "" };
+    let loading = if state.tracks.loading { " · loading…" } else { "" };
+    let title = format!("[2] TRACKS · {} tracks · {}{}{}", total, dur, suffix, loading);
+    let block = pane_block(&title, focused).padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    // Split: list above, now-playing fixed at the bottom. List height stops at the panel.
+    const NP_HEIGHT: u16 = 3;
+    let parts = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(1), Constraint::Length(NP_HEIGHT)])
+        .split(inner);
+    let list_area = parts[0];
+    let np_area = parts[1];
+
+    // Playlist failed to load: show the error in the list area.
+    if state.tracks.items.is_empty() {
+        if let Some(err) = &state.last_error {
+            let lines = vec![
+                Line::from(Span::styled("failed to load playlist", theme::amber())),
+                Line::from(""),
+                Line::from(Span::styled(truncate(err, list_area.width as usize), theme::dim())),
+            ];
+            f.render_widget(Paragraph::new(lines), list_area);
+            now_playing_bar(f, np_area, state);
+            return;
+        }
+    }
+
+    let visible = list_area.height.saturating_sub(1) as usize;
+    let start = state.tracks.selected.saturating_sub(visible / 2);
+    let playing = state.playback.track.as_ref().map(|t| t.uri.as_str());
+
+    let w = list_area.width as usize;
+    let num_w = 4;
+    let time_w = 6;
+    let rest = w.saturating_sub(num_w + time_w);
+    let col = rest / 3;
+    let (title_w, album_w, artist_w) = (col, col, rest.saturating_sub(col * 2));
+
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(Span::styled(
+        format!(
+            "{}{}{}{}{}",
+            cell("#", num_w),
+            cell("TITLE", title_w),
+            cell("ALBUM", album_w),
+            cell("ARTIST", artist_w),
+            rcell("TIME", time_w),
+        ),
+        theme::dim(),
+    )));
+    lines.push(Line::from(Span::styled("─".repeat(w), theme::dim())));
+
+    for (i, t) in state.tracks.items.iter().enumerate().skip(start).take(visible) {
+        let is_playing = Some(t.uri.as_str()) == playing;
+        let is_sel = focused && i == state.tracks.selected;
+        let style = if is_playing {
+            theme::playing()
+        } else if is_sel {
+            theme::selected()
+        } else {
+            theme::white()
+        };
+        let num = if is_playing { "▶".to_string() } else { format!("{}", i + 1) };
+        let row = format!(
+            "{}{}{}{}{}",
+            cell(&num, num_w),
+            cell(&t.title, title_w),
+            cell(&t.album, album_w),
+            cell(&t.artist_line(), artist_w),
+            rcell(&fmt_duration(t.duration), time_w),
+        );
+        lines.push(Line::from(Span::styled(row, style)));
+    }
+
+    if state.tracks.loading {
+        lines.push(Line::from(Span::styled("  loading more…", theme::dim())));
+    }
+    if let Some(err) = &state.last_error {
+        lines.push(Line::from(Span::styled(format!("  ⚠ {}", truncate(err, 80)), theme::amber())));
+    }
+
+    f.render_widget(Paragraph::new(lines), list_area);
+    now_playing_bar(f, np_area, state);
+}
+
+/// Render a square cover as half-block rows: each cell packs two vertical
+/// pixels (fg = upper, bg = lower) via nearest-neighbour sampling.
+fn cover_lines(cover: &Cover, cols: usize, rows: usize) -> Vec<Vec<Span<'static>>> {
+    let side = cover.side as usize;
+    let th = rows * 2;
+    let at = |tx: usize, ty: usize| -> Color {
+        let sx = (tx * side / cols).min(side.saturating_sub(1));
+        let sy = (ty * side / th).min(side.saturating_sub(1));
+        let (r, g, b) = cover.pixels.get(sy * side + sx).copied().unwrap_or((0, 0, 0));
+        Color::Rgb(r, g, b)
+    };
+    (0..rows)
+        .map(|row| {
+            (0..cols)
+                .map(|col| Span::styled("▀", Style::default().fg(at(col, row * 2)).bg(at(col, row * 2 + 1))))
+                .collect()
+        })
+        .collect()
+}
+
+fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
+    let block = Block::default()
+        .borders(Borders::TOP)
+        .border_style(theme::border(false));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let track = state.playback.track.as_ref();
+    let cover = track.and_then(|t| t.cover_url.as_deref()).and_then(|u| state.cover_cache.get(u));
+
+    let (title, artist) = match track {
+        Some(t) => (t.title.clone(), t.artist_line()),
+        None => ("—".into(), String::new()),
+    };
+    let song = [(title, theme::green_bold()), (artist, theme::dim())];
+
+    // Song info has priority: give it room and let the progress side shrink.
+    // Truncation only happens inside media_row when the text exceeds the column.
+    let left_w = (COVER_COLS + 1 + 40).min(inner.width.saturating_sub(20));
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .spacing(1)
+        .constraints([Constraint::Length(left_w), Constraint::Min(12)])
+        .split(inner);
+
+    media_row(f, cols[0], cover, &song);
+
+    let right = cols[1];
+    let rw = right.width as usize;
+
+    let next = state.queue.first().map(|t| t.title.as_str()).unwrap_or("—");
+    let next_label = format!("Next in Queue: {}", truncate(next, rw.saturating_sub(20).max(8)));
+    let used = next_label.chars().count() + 3 + 8;
+    let mut top = vec![Span::styled(next_label, theme::dim())];
+    let vmeter = gauge(8, state.playback.volume as f64 / 100.0, '▮', '▯');
+    let pad = rw.saturating_sub(used).max(1);
+    top.push(Span::raw(" ".repeat(pad)));
+    top.push(Span::styled("🔊 ", theme::green()));
+    top.extend(vmeter);
+
+    let total = state.playback.track.as_ref().map(|t| t.duration).unwrap_or_default();
+    let total_s = fmt_duration(total);
+    let elapsed_s = fmt_duration(state.display_progress());
+    let bar_w = rw.saturating_sub(elapsed_s.len() + total_s.len() + 2).max(1);
+    let mut bottom = vec![Span::styled(format!("{elapsed_s} "), theme::green())];
+    bottom.extend(gauge(bar_w, progress_ratio(state), '▬', '▬'));
+    bottom.push(Span::styled(format!(" {total_s}"), theme::dim()));
+
+    // Top-align so the content sits tight under the separator.
+    let lines = vec![Line::from(top), Line::from(bottom)];
+    f.render_widget(Paragraph::new(lines), right);
+}
+
+fn legend(f: &mut Frame, area: Rect) {
+    let kv = |k: &'static str, v: &'static str| {
+        vec![Span::styled(k, theme::amber()), Span::raw(" "), Span::styled(v, theme::dim()), Span::raw("  ")]
+    };
+    let mut l = Vec::new();
+    for (k, v) in [
+        ("↑/↓", "Move"),
+        ("⏎", "Play"),
+        ("␣", "Pause"),
+        ("n/p", "Skip"),
+        ("s/r", "Shuffle/Repeat"),
+        ("+/-", "Volume"),
+        ("</>", "Resize"),
+        ("/", "Search"),
+        (":", "Commands"),
+    ] {
+        l.extend(kv(k, v));
+    }
+    f.render_widget(Paragraph::new(Line::from(l)).alignment(Alignment::Center), area);
+}
+
+fn search_overlay(f: &mut Frame, area: Rect, state: &AppState) {
+    let Overlay::Search { query, category, results, selected } = &state.overlay else { return };
+    f.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(theme::border(true))
+        .title(Span::styled(" SEARCH ", theme::green_bold()));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("/ ", theme::green_bold()),
+            Span::styled(query.clone(), theme::white()),
+            Span::styled("▊", theme::green()),
+            Span::raw("    "),
+            Span::styled(format!("[Tab] {}", category_label(*category)), theme::dim()),
+        ]),
+        Line::from(""),
+    ];
+
+    match results {
+        Loadable::Loaded(res) if !res.is_empty() => {
+            lines.push(Line::from(Span::styled(
+                format!("{}  ·  ↑/↓ select  ⏎ open  Esc close", category_label(*category).to_uppercase()),
+                theme::cyan(),
+            )));
+            let max = inner.height.saturating_sub(4) as usize;
+            let start = selected.saturating_sub(max / 2);
+            let rows: Vec<(usize, String)> = match res {
+                crate::app::model::SearchResults::Tracks(v) => v.iter().enumerate().map(|(i, t)| {
+                    (i, format!("{} — {}", truncate(&t.title, 50), truncate(&t.artist_line(), 40)))
+                }).collect(),
+                crate::app::model::SearchResults::Artists(v) => v.iter().enumerate().map(|(i, a)| {
+                    (i, a.name.clone())
+                }).collect(),
+                crate::app::model::SearchResults::Albums(v) => v.iter().enumerate().map(|(i, a)| {
+                    (i, format!("{} — {}", truncate(&a.name, 40), truncate(&a.artist, 30)))
+                }).collect(),
+                crate::app::model::SearchResults::Playlists(v) => v.iter().enumerate().map(|(i, p)| {
+                    (i, format!("{} · {} tracks", truncate(&p.name, 40), p.track_count))
+                }).collect(),
+            };
+            for (i, text) in rows.into_iter().skip(start).take(max) {
+                let style = if i == *selected { theme::selected() } else { theme::white() };
+                let marker = if i == *selected { "▶ " } else { "  " };
+                lines.push(Line::from(Span::styled(format!("{marker}{text}"), style)));
+            }
+        }
+        Loadable::Loaded(_) => lines.push(Line::from(Span::styled("no results", theme::dim()))),
+        Loadable::Loading => lines.push(Line::from(Span::styled("searching…", theme::dim()))),
+        Loadable::Failed(msg) => lines.push(Line::from(Span::styled(format!("search failed: {}", truncate(msg, 60)), theme::amber()))),
+        _ => lines.push(Line::from(Span::styled("type to search", theme::dim()))),
+    }
+
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+fn command_line(f: &mut Frame, area: Rect, input: &str) {
+    f.render_widget(Clear, area);
+    let line = Line::from(vec![
+        Span::styled(": ", theme::green_bold()),
+        Span::styled(input.to_string(), theme::white()),
+        Span::styled("▊", theme::green()),
+    ]);
+    f.render_widget(Paragraph::new(line), area);
+}
+
+// --- small helpers ---
+
+fn progress_ratio(state: &AppState) -> f64 {
+    match &state.playback.track {
+        Some(t) if !t.duration.is_zero() => {
+            state.display_progress().as_secs_f64() / t.duration.as_secs_f64()
+        }
+        _ => 0.0,
+    }
+}
+
+fn gauge(width: usize, ratio: f64, fill: char, empty: char) -> Vec<Span<'static>> {
+    let w = width.max(1);
+    let filled = ((ratio.clamp(0.0, 1.0)) * w as f64).round() as usize;
+    vec![
+        Span::styled(fill.to_string().repeat(filled), theme::green()),
+        Span::styled(empty.to_string().repeat(w - filled), theme::dim()),
+    ]
+}
+
+/// Left-aligned cell: truncate (with ellipsis) or pad to exactly `w` columns.
+fn cell(s: &str, w: usize) -> String {
+    if w == 0 {
+        return String::new();
+    }
+    let len = s.chars().count();
+    if len > w {
+        let mut out: String = s.chars().take(w.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    } else {
+        format!("{s}{}", " ".repeat(w - len))
+    }
+}
+
+/// Right-aligned cell of width `w`.
+fn rcell(s: &str, w: usize) -> String {
+    let len = s.chars().count();
+    if len >= w {
+        s.chars().take(w).collect()
+    } else {
+        format!("{}{s}", " ".repeat(w - len))
+    }
+}
+
+fn fmt_count(n: u32) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 { out.push(','); }
+        out.push(c);
+    }
+    out.chars().rev().collect()
+}
+
+fn fmt_duration(d: Duration) -> String {
+    let s = d.as_secs();
+    let h = s / 3600;
+    let m = (s % 3600) / 60;
+    let sec = s % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{sec:02}")
+    } else {
+        format!("{m}:{sec:02}")
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn category_label(c: SearchCategory) -> &'static str {
+    match c {
+        SearchCategory::Songs => "Songs",
+        SearchCategory::Artists => "Artists",
+        SearchCategory::Albums => "Albums",
+        SearchCategory::Playlists => "Playlists",
+    }
+}

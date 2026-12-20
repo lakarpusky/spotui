@@ -1,0 +1,77 @@
+//! Actions (everything that can change state) and Effects (I/O the runtime
+//! performs). The reducer maps Action -> Effects; it never does I/O itself.
+
+use super::model::{Album, Artist, Cover, Playlist, RepeatMode, SearchCategory, Track, Uri};
+use super::ports::Page;
+use super::state::Pane;
+
+#[derive(Debug)]
+pub enum Action {
+    FocusPane(Pane),
+    SetLibraryMode(crate::app::state::LibraryMode),
+    CyclePane,
+    MoveSelection(i32),
+    ActivateSelection,
+    ResizePane(i32),
+
+    TogglePlay,
+    Next,
+    Previous,
+    SeekBy(i64),
+    VolumeBy(i8),
+    ToggleShuffle,
+    CycleRepeat,
+
+    OpenSearch,
+    SearchInput(char),
+    SearchBackspace,
+    SearchCategory(SearchCategory),
+    CloseSearch,
+
+    OpenCommand,
+    CommandInput(char),
+    CommandBackspace,
+    SubmitCommand,
+    CloseOverlay,
+
+    LoadedPlaylists(Page<Playlist>),
+    LoadedArtists(Page<Artist>),
+    LoadedAlbums(Page<Album>),
+    LoadedTracks(Uri, Page<Track>),
+    LoadedCover(Uri, Cover),
+    LoadedSearch(SearchCategory, crate::app::model::SearchResults),
+    /// The librespot player finished the current track → advance.
+    /// (Constructed only by the live player's event stream.)
+    #[allow(dead_code)]
+    TrackEnded,
+    /// librespot reported the track is unavailable / failed to load.
+    PlaybackFailed(String),
+    Tick,
+    PortFailed(String),
+
+    Quit,
+}
+
+#[derive(Debug)]
+#[allow(dead_code)] // AddToPlaylist/Enqueue are reached via the `:` command palette (WIP)
+pub enum Effect {
+    FetchPlaylists { offset: u32 },
+    FetchArtists { offset: u32 },
+    FetchAlbums { offset: u32 },
+    FetchTracks { context: Uri, offset: u32 },
+    FetchCover { url: Uri },
+    Search { query: String, cat: SearchCategory },
+    CreatePlaylist { name: String },
+    AddToPlaylist { playlist: Uri, track: Uri },
+
+    Play { context: Uri, track: Uri },
+    Pause,
+    Resume,
+    Next,
+    Previous,
+    Seek { position_ms: u32 },
+    SetVolume(u8),
+    SetShuffle(bool),
+    SetRepeat(RepeatMode),
+    Enqueue(Uri),
+}

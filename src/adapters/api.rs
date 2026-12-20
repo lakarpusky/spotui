@@ -1,0 +1,356 @@
+//! Live Web API adapter over reqwest. Parses only the fields spotui uses, so
+//! Spotify's periodic field restrictions (e.g. `popularity`) never break it.
+//! Read side is `LiveApi`; playback control is `LivePlayer`, targeting our
+//! librespot device by id.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use reqwest::Method;
+use serde::Deserialize;
+
+use crate::app::model::{
+    Album, Artist, Cover, Playlist, SearchCategory, Track, Uri, LIKED_URI,
+};
+
+/// Album art is downscaled to this square size on decode; the UI renders it as
+/// half-blocks, so a small grid is plenty and keeps memory/CPU trivial.
+const COVER_SIDE: u32 = 64;
+use crate::app::ports::{Page, PortError, PortResult, SpotifyApi};
+
+use super::auth::WebAuth;
+
+fn id_of(uri: &str) -> &str {
+    uri.rsplit(':').next().unwrap_or(uri)
+}
+
+fn page_query(offset: u32, limit: u32) -> Vec<(&'static str, String)> {
+    vec![("limit", limit.to_string()), ("offset", offset.to_string())]
+}
+
+// --- wire structs: only the fields we read ---
+
+#[derive(Deserialize)]
+struct Paging<T> {
+    #[serde(default = "Vec::new")]
+    items: Vec<T>,
+    #[serde(default)]
+    total: u32,
+}
+
+#[derive(Deserialize, Default)]
+struct Named {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    followers: Option<Total>,
+}
+
+#[derive(Deserialize, Default)]
+struct Total {
+    #[serde(default)]
+    total: u32,
+}
+
+#[derive(Deserialize)]
+struct WireTrack {
+    #[serde(default)]
+    uri: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    duration_ms: u64,
+    #[serde(default)]
+    artists: Vec<Named>,
+    #[serde(default)]
+    album: Option<WireTrackAlbum>,
+}
+
+#[derive(Deserialize, Default)]
+struct WireTrackAlbum {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    images: Vec<WireImage>,
+}
+
+#[derive(Deserialize)]
+struct WireImage {
+    #[serde(default)]
+    url: String,
+}
+
+/// Spotify returns images largest-first; the last is the smallest thumbnail.
+fn smallest_cover(images: &[WireImage]) -> Option<String> {
+    images.last().map(|i| i.url.clone()).filter(|u| !u.is_empty())
+}
+
+fn to_track(t: WireTrack) -> Track {
+    let uri = t
+        .uri
+        .or_else(|| t.id.as_ref().map(|i| format!("spotify:track:{i}")))
+        .unwrap_or_default();
+    let (album, cover_url) = match t.album {
+        Some(a) => (a.name, smallest_cover(&a.images)),
+        None => (String::new(), None),
+    };
+    Track {
+        uri,
+        artist_uri: t.artists.first().and_then(|a| a.id.clone()).map(|i| format!("spotify:artist:{i}")),
+        artists: t.artists.into_iter().map(|a| a.name).collect(),
+        album,
+        cover_url,
+        title: t.name,
+        duration: Duration::from_millis(t.duration_ms),
+    }
+}
+
+#[derive(Deserialize)]
+struct WirePlaylist {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    owner: Named,
+    #[serde(default)]
+    tracks: Total,
+}
+
+#[derive(Deserialize)]
+struct SavedAlbum {
+    album: WireAlbum,
+}
+#[derive(Deserialize)]
+struct WireAlbum {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    artists: Vec<Named>,
+    #[serde(default)]
+    images: Vec<WireImage>,
+}
+
+#[derive(Deserialize)]
+struct SavedTrack {
+    track: WireTrack,
+}
+#[derive(Deserialize)]
+struct PlaylistItem {
+    #[serde(default)]
+    track: Option<WireTrack>,
+}
+
+#[derive(Deserialize)]
+struct Followed {
+    artists: Paging<Named>,
+}
+
+#[derive(Deserialize)]
+struct Me {
+    id: String,
+}
+
+/// Decode JPEG bytes and downscale to a square RGB grid for half-block render.
+fn decode_cover(bytes: &[u8]) -> Option<Cover> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let small = image::imageops::resize(
+        &img.to_rgb8(),
+        COVER_SIDE,
+        COVER_SIDE,
+        image::imageops::FilterType::Triangle,
+    );
+    let pixels = small.pixels().map(|p| (p[0], p[1], p[2])).collect();
+    Some(Cover { side: COVER_SIDE as u16, pixels })
+}
+
+pub struct LiveApi {
+    auth: Arc<WebAuth>,
+}
+
+impl LiveApi {
+    pub fn new(auth: Arc<WebAuth>) -> Self {
+        Self { auth }
+    }
+}
+
+#[async_trait]
+impl SpotifyApi for LiveApi {
+    async fn playlists(&self, offset: u32, limit: u32) -> PortResult<Page<Playlist>> {
+        let page: Paging<WirePlaylist> = self.auth.get_json("/me/playlists", &page_query(offset, limit)).await?;
+        let mut items: Vec<Playlist> = page
+            .items
+            .into_iter()
+            .map(|p| Playlist {
+                uri: format!("spotify:playlist:{}", p.id),
+                name: p.name,
+                owner: p.owner.name,
+                track_count: p.tracks.total,
+            })
+            .collect();
+        if offset == 0 {
+            items.insert(0, Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), owner: String::new(), track_count: 0 });
+        }
+        Ok(Page { items, offset, total: page.total + 1 })
+    }
+
+    async fn artists(&self, _offset: u32, limit: u32) -> PortResult<Page<Artist>> {
+        let q = vec![("type", "artist".to_string()), ("limit", limit.to_string())];
+        let res: Followed = self.auth.get_json("/me/following", &q).await?;
+        let total = res.artists.total;
+        let items = res
+            .artists
+            .items
+            .into_iter()
+            .filter_map(|a| a.id.map(|id| Artist {
+                uri: format!("spotify:artist:{id}"),
+                name: a.name,
+                followers: a.followers.map(|f| f.total).unwrap_or(0),
+            }))
+            .collect();
+        Ok(Page { items, offset: 0, total })
+    }
+
+    async fn albums(&self, offset: u32, limit: u32) -> PortResult<Page<Album>> {
+        let page: Paging<SavedAlbum> = self.auth.get_json("/me/albums", &page_query(offset, limit)).await?;
+        let items = page
+            .items
+            .into_iter()
+            .map(|s| Album {
+                uri: format!("spotify:album:{}", s.album.id),
+                name: s.album.name,
+                artist: s.album.artists.into_iter().map(|a| a.name).collect::<Vec<_>>().join(", "),
+                cover_url: smallest_cover(&s.album.images),
+            })
+            .collect();
+        Ok(Page { items, offset, total: page.total })
+    }
+
+    async fn tracks(&self, context: &Uri, offset: u32, limit: u32) -> PortResult<Page<Track>> {
+        if context == LIKED_URI || context == "spotui:search" {
+            if context == LIKED_URI {
+                let page: Paging<SavedTrack> = self.auth.get_json("/me/tracks", &page_query(offset, limit)).await?;
+                let items = page.items.into_iter().map(|s| to_track(s.track)).collect();
+                return Ok(Page { items, offset, total: page.total });
+            }
+            return Ok(Page { items: vec![], offset, total: 0 });
+        }
+        if let Some(id) = context.strip_prefix("spotify:artist:") {
+            let path = format!("/artists/{id}/top-tracks");
+            let q = vec![("market", "from_token".to_string())];
+            #[derive(Deserialize)]
+            struct Top { tracks: Vec<WireTrack> }
+            let res: Top = self.auth.get_json(&path, &q).await?;
+            let items: Vec<Track> = res.tracks.into_iter().map(to_track).collect();
+            let total = items.len() as u32;
+            return Ok(Page { items, offset: 0, total });
+        }
+        if let Some(id) = context.strip_prefix("spotify:album:") {
+            let path = format!("/albums/{id}/tracks");
+            let page: Paging<WireTrack> = self.auth.get_json(&path, &page_query(offset, limit)).await?;
+            let items = page.items.into_iter().map(to_track).collect();
+            return Ok(Page { items, offset, total: page.total });
+        }
+        let path = format!("/playlists/{}/tracks", id_of(context));
+        let mut q = page_query(offset, limit);
+        // Ask only for the fields we use — smaller payloads for large playlists.
+        q.push(("fields", "total,items(track(uri,name,duration_ms,artists(name,id),album(name,images)))".to_string()));
+        let page: Paging<PlaylistItem> = self.auth.get_json(&path, &q).await.map_err(|e| {
+            if e.to_string().contains("403") {
+                PortError::Other("editorial/algorithmic playlist — not available to development-mode apps".into())
+            } else {
+                e
+            }
+        })?;
+        let items = page.items.into_iter().filter_map(|i| i.track).map(to_track).collect();
+        Ok(Page { items, offset, total: page.total })
+    }
+
+    async fn search(&self, query: &str, cat: SearchCategory) -> PortResult<crate::app::model::SearchResults> {
+        use crate::app::model::SearchResults;
+        let type_ = match cat {
+            SearchCategory::Songs => "track",
+            SearchCategory::Artists => "artist",
+            SearchCategory::Albums => "album",
+            SearchCategory::Playlists => "playlist",
+        };
+        let q = vec![
+            ("q", query.to_string()),
+            ("type", type_.to_string()),
+            ("limit", "50".to_string()),
+        ];
+        let res: serde_json::Value = self.auth.get_json("/search", &q).await?;
+        let items = res.get(match cat {
+            SearchCategory::Songs => "tracks",
+            SearchCategory::Artists => "artists",
+            SearchCategory::Albums => "albums",
+            SearchCategory::Playlists => "playlists",
+        })
+        .and_then(|v| v.get("items"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+        let results = match cat {
+            SearchCategory::Songs => {
+                let tracks = items.into_iter().filter_map(|v| serde_json::from_value::<WireTrack>(v).ok()).map(to_track).collect();
+                SearchResults::Tracks(tracks)
+            }
+            SearchCategory::Artists => {
+                let artists = items.into_iter().filter_map(|v| {
+                    let name = v.get("name")?.as_str()?.to_string();
+                    let id = v.get("id")?.as_str()?;
+                    Some(Artist { uri: format!("spotify:artist:{id}"), name, followers: 0 })
+                }).collect();
+                SearchResults::Artists(artists)
+            }
+            SearchCategory::Albums => {
+                let albums = items.into_iter().filter_map(|v| {
+                    let name = v.get("name")?.as_str()?.to_string();
+                    let id = v.get("id")?.as_str()?;
+                    let artist = v.get("artists").and_then(|a| a.as_array()).map(|arr| {
+                        arr.iter().filter_map(|x| x.get("name").and_then(|n| n.as_str())).collect::<Vec<_>>().join(", ")
+                    }).unwrap_or_default();
+                    Some(Album { uri: format!("spotify:album:{id}"), name, artist, cover_url: None })
+                }).collect();
+                SearchResults::Albums(albums)
+            }
+            SearchCategory::Playlists => {
+                let playlists = items.into_iter().filter_map(|v| {
+                    let name = v.get("name")?.as_str()?.to_string();
+                    let id = v.get("id")?.as_str()?;
+                    let owner = v.get("owner").and_then(|o| o.get("display_name")).and_then(|n| n.as_str()).unwrap_or("").to_string();
+                    let track_count = v.get("tracks").and_then(|t| t.get("total")).and_then(|n| n.as_u64()).unwrap_or(0) as u32;
+                    Some(Playlist { uri: format!("spotify:playlist:{id}"), name, owner, track_count })
+                }).collect();
+                SearchResults::Playlists(playlists)
+            }
+        };
+        Ok(results)
+    }
+
+    async fn create_playlist(&self, name: &str) -> PortResult<Playlist> {
+        let me: Me = self.auth.get_json("/me", &[]).await?;
+        let path = format!("/users/{}/playlists", me.id);
+        let body = serde_json::json!({ "name": name, "public": false });
+        // The create response carries the new playlist; re-read not needed for our fields.
+        self.auth.send(Method::POST, &path, &[], Some(body)).await?;
+        Ok(Playlist { uri: String::new(), name: name.into(), owner: String::new(), track_count: 0 })
+    }
+
+    async fn add_to_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()> {
+        let path = format!("/playlists/{}/tracks", id_of(playlist));
+        let body = serde_json::json!({ "uris": [track] });
+        self.auth.send(Method::POST, &path, &[], Some(body)).await
+    }
+
+    async fn cover(&self, url: &Uri) -> PortResult<Cover> {
+        let bytes = self.auth.get_bytes(url).await?;
+        decode_cover(&bytes).ok_or_else(|| PortError::Other("could not decode album art".into()))
+    }
+}

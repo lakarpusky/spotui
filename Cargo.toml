@@ -1,0 +1,40 @@
+[package]
+name = "spotui"
+version = "0.2.26"
+edition = "2021"
+description = "A commander-style terminal Spotify client"
+
+[features]
+default = ["live"]
+live = ["dep:librespot", "dep:reqwest", "dep:serde", "dep:serde_json", "dep:image", "dep:keyring"]
+mock = []
+
+[dependencies]
+# Core (always)
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+ratatui = "0.29"
+crossterm = { version = "0.28", features = ["event-stream"] }
+futures-util = "0.3"
+async-trait = "0.1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Live backend (feature = "live")
+librespot = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots", "rodio-backend"], optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate", "zstd"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+# Album-art decode only (Spotify covers are JPEG); kept minimal for a light build.
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
+keyring = { version = "3", optional = true }
+
+# Pin vergen to avoid the librespot 0.8.0 build-script conflict
+# (two incompatible vergen_lib versions otherwise get pulled in).
+vergen = "=9.0.6"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
