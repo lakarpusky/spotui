@@ -47,7 +47,6 @@ impl SpotifyApi for MockApi {
             },
             SearchCategory::Artists => SearchPage { results: SearchResults::Artists(vec![]), total: 0 },
             SearchCategory::Albums => SearchPage { results: SearchResults::Albums(vec![]), total: 0 },
-            SearchCategory::Playlists => SearchPage { results: SearchResults::Playlists(vec![]), total: 0 },
         })
     }
     async fn create_playlist(&self, name: &str) -> PortResult<Playlist> {

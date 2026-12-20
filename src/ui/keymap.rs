@@ -78,8 +78,7 @@ fn next_category(c: SearchCategory) -> SearchCategory {
     match c {
         Songs => Artists,
         Artists => Albums,
-        Albums => Playlists,
-        Playlists => Songs,
+        Albums => Songs,
     }
 }
 

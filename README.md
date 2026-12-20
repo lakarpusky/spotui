@@ -132,17 +132,23 @@ Restore it with:
 cargo update -p vergen --precise 9.0.6
 ```
 
-## Limitations
+## What spotui can and can't do
 
-- Built on **librespot 0.8**.
+spotui is a personal player built on a Spotify app in **Development Mode**.
+Spotify grants full Web API access only to commercial partners, so these
+limits apply to any personal client. spotui lists only what it can open; the
+full breakdown is in `tasks/00-product.md`.
+
+- **Plays:** Liked Songs, your own and collaborative playlists, saved albums,
+  followed artists, and anything you find in search (songs, albums, artists).
+- **Not available:** other users' playlists, Spotify's editorial and
+  algorithmic playlists (Discover Weekly, Daily Mix…), radio and
+  recommendations, related artists, new releases, follower counts.
+- An artist's tracks are the best search matches credited to them; Spotify
+  removed "top tracks" for development-mode apps.
+- Search fetches 10 results at a time; scrolling near the end loads the next
+  10, up to 1000.
+- One Spotify app serves up to 5 accounts (added under User Management).
 - On macOS the volume is the system output volume, kept in sync both ways.
   Elsewhere it's spotui's own software volume.
-- Spotify limits development-mode apps (like this one) to opening the tracks
-  of playlists you own or collaborate on. Other users' playlists and
-  Spotify's editorial playlists show up in search but won't open.
-- Search fetches 10 results at a time (Spotify's cap for development-mode
-  apps); scrolling near the end loads the next 10, up to 1000.
-- No user queue yet, and adding a track to a playlist isn't bound to a key or
-  command (the effect exists).
-- "About the artist" uses follower count + genres (the Web API exposes no
-  monthly-listener/bio field).
+- Built on **librespot 0.8**. No user queue yet.

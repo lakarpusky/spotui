@@ -516,17 +516,6 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                     return vec![Effect::FetchTracks { context: uri, offset: 0 }];
                 }
             }
-            crate::app::model::SearchResults::Playlists(items) => {
-                if let Some(p) = items.get(selected) {
-                    let uri = p.uri.clone();
-                    state.overlay = Overlay::None;
-                    state.active_context = Some(uri.clone());
-                    state.tracks = Default::default();
-                    state.tracks.loading = true;
-                    state.tracks_duration = std::time::Duration::ZERO;
-                    return vec![Effect::FetchTracks { context: uri, offset: 0 }];
-                }
-            }
         }
     }
 
@@ -979,7 +968,7 @@ mod tests {
     #[test]
     fn artists_page_in_by_cursor() {
         let mut s = AppState::new();
-        let items = (0..50).map(|i| model::Artist { uri: format!("spotify:artist:a{i}"), name: String::new(), followers: 0 }).collect();
+        let items = (0..50).map(|i| model::Artist { uri: format!("spotify:artist:a{i}"), name: String::new(), genres: vec![] }).collect();
         s.artists.absorb(page(items, 80));
         s.focus = Pane::Library;
         s.lib_mode = LibraryMode::Artists;

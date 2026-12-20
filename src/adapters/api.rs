@@ -25,6 +25,8 @@ const SEARCH_MAX: u32 = 1000;
 const SEARCH_PAGE: u32 = 10;
 /// How many search results to scan for an artist's tracks.
 const ARTIST_TRACKS: u32 = 30;
+/// Stop listing the user's playlists after this many (a safety cap).
+const PLAYLISTS_MAX: u32 = 1000;
 
 use super::auth::WebAuth;
 
@@ -59,7 +61,7 @@ struct Named {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
-    followers: Option<Total>,
+    genres: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -127,6 +129,8 @@ fn to_track(t: WireTrack) -> Track {
 struct WirePlaylist {
     id: String,
     #[serde(default)]
+    collaborative: bool,
+    #[serde(default)]
     name: String,
     #[serde(default)]
     owner: Named,
@@ -162,6 +166,11 @@ struct WireFullAlbum {
     images: Vec<WireImage>,
     #[serde(default)]
     tracks: Paging<WireTrack>,
+}
+
+#[derive(Deserialize)]
+struct Me {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -207,11 +216,23 @@ fn decode_cover(bytes: &[u8]) -> Option<Cover> {
 
 pub struct LiveApi {
     auth: Arc<WebAuth>,
+    /// The logged-in user's id, fetched once.
+    me: tokio::sync::OnceCell<String>,
 }
 
 impl LiveApi {
     pub fn new(auth: Arc<WebAuth>) -> Self {
-        Self { auth }
+        Self { auth, me: tokio::sync::OnceCell::new() }
+    }
+
+    async fn me_id(&self) -> PortResult<&str> {
+        self.me
+            .get_or_try_init(|| async {
+                let me: Me = self.auth.get_json("/me", &[]).await?;
+                Ok::<_, PortError>(me.id)
+            })
+            .await
+            .map(String::as_str)
     }
 
     /// Spotify removed "artist top tracks" for development-mode apps (Feb 2026).
@@ -252,24 +273,39 @@ impl LiveApi {
 
 #[async_trait]
 impl SpotifyApi for LiveApi {
-    async fn playlists(&self, offset: u32, limit: u32) -> PortResult<Page<Playlist>> {
-        // `offset` counts the Liked Songs row we prepend to page 0; Spotify's doesn't.
-        let api_offset = offset.saturating_sub(1);
-        let page: Paging<WirePlaylist> = self.auth.get_json("/me/playlists", &page_query(api_offset, limit)).await?;
-        let mut items: Vec<Playlist> = page
-            .items
-            .into_iter()
-            .map(|p| Playlist {
-                uri: format!("spotify:playlist:{}", p.id),
-                name: p.name,
-                owner: p.owner.name,
-                track_count: p.items.total.max(p.tracks.total),
-            })
-            .collect();
-        if offset == 0 {
-            items.insert(0, Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), owner: String::new(), track_count: 0 });
+    /// Development-mode apps can open only playlists the user owns or
+    /// collaborates on, so followed playlists are left out. Filtering breaks
+    /// offset paging, so the whole (small) list is returned as one page.
+    async fn playlists(&self, _offset: u32, limit: u32) -> PortResult<Page<Playlist>> {
+        let me = self.me_id().await?.to_string();
+        let mut items = vec![Playlist {
+            uri: LIKED_URI.into(),
+            name: "Liked Songs".into(),
+            owner: String::new(),
+            track_count: 0,
+        }];
+        let mut api_offset = 0;
+        loop {
+            let page: Paging<WirePlaylist> = self.auth.get_json("/me/playlists", &page_query(api_offset, limit)).await?;
+            let got = page.items.len() as u32;
+            items.extend(
+                page.items
+                    .into_iter()
+                    .filter(|p| p.collaborative || p.owner.id.as_deref() == Some(me.as_str()))
+                    .map(|p| Playlist {
+                        uri: format!("spotify:playlist:{}", p.id),
+                        name: p.name,
+                        owner: p.owner.name,
+                        track_count: p.items.total.max(p.tracks.total),
+                    }),
+            );
+            api_offset += got;
+            if got == 0 || api_offset >= page.total || api_offset >= PLAYLISTS_MAX {
+                break;
+            }
         }
-        Ok(Page { items, offset, total: page.total + 1 })
+        let total = items.len() as u32;
+        Ok(Page { items, offset: 0, total })
     }
 
     async fn artists(&self, after: Option<&Uri>, limit: u32) -> PortResult<Page<Artist>> {
@@ -286,7 +322,7 @@ impl SpotifyApi for LiveApi {
             .filter_map(|a| a.id.map(|id| Artist {
                 uri: format!("spotify:artist:{id}"),
                 name: a.name,
-                followers: a.followers.map(|f| f.total).unwrap_or(0),
+                genres: a.genres,
             }))
             .collect();
         Ok(Page { items, offset: 0, total })
@@ -359,7 +395,6 @@ impl SpotifyApi for LiveApi {
             SearchCategory::Songs => "track",
             SearchCategory::Artists => "artist",
             SearchCategory::Albums => "album",
-            SearchCategory::Playlists => "playlist",
         };
         let q = vec![
             ("q", query.to_string()),
@@ -372,7 +407,6 @@ impl SpotifyApi for LiveApi {
             SearchCategory::Songs => "tracks",
             SearchCategory::Artists => "artists",
             SearchCategory::Albums => "albums",
-            SearchCategory::Playlists => "playlists",
         });
         let total = section.and_then(|v| v.get("total")).and_then(|n| n.as_u64()).unwrap_or(0);
         let total = (total as u32).min(SEARCH_MAX);
@@ -391,7 +425,12 @@ impl SpotifyApi for LiveApi {
                 let artists = items.into_iter().filter_map(|v| {
                     let name = v.get("name")?.as_str()?.to_string();
                     let id = v.get("id")?.as_str()?;
-                    Some(Artist { uri: format!("spotify:artist:{id}"), name, followers: 0 })
+                    let genres = v
+                        .get("genres")
+                        .and_then(|g| g.as_array())
+                        .map(|g| g.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                        .unwrap_or_default();
+                    Some(Artist { uri: format!("spotify:artist:{id}"), name, genres })
                 }).collect();
                 SearchResults::Artists(artists)
             }
@@ -405,17 +444,6 @@ impl SpotifyApi for LiveApi {
                     Some(Album { uri: format!("spotify:album:{id}"), name, artist, cover_url: None })
                 }).collect();
                 SearchResults::Albums(albums)
-            }
-            SearchCategory::Playlists => {
-                let playlists = items.into_iter().filter_map(|v| {
-                    let name = v.get("name")?.as_str()?.to_string();
-                    let id = v.get("id")?.as_str()?;
-                    let owner = v.get("owner").and_then(|o| o.get("display_name")).and_then(|n| n.as_str()).unwrap_or("").to_string();
-                    let count = |key: &str| v.get(key).and_then(|t| t.get("total")).and_then(|n| n.as_u64()).unwrap_or(0);
-                    let track_count = count("items").max(count("tracks")) as u32;
-                    Some(Playlist { uri: format!("spotify:playlist:{id}"), name, owner, track_count })
-                }).collect();
-                SearchResults::Playlists(playlists)
             }
         };
         Ok(SearchPage { results, total })

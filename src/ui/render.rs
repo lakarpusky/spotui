@@ -176,9 +176,9 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState) {
             let mut lines = Vec::new();
             for (i, a) in state.artists.items.iter().enumerate().skip(start).take(visible_rows) {
                 let style = if focused && i == selected { theme::selected() } else { theme::green() };
-                let listeners = format!("{} followers", fmt_count(a.followers));
+                let about = if a.genres.is_empty() { "Artist".to_string() } else { a.genres.iter().take(2).cloned().collect::<Vec<_>>().join(", ") };
                 lines.push(Line::from(Span::styled(a.name.clone(), style)));
-                lines.push(Line::from(Span::styled(listeners, theme::dim())));
+                lines.push(Line::from(Span::styled(about, theme::dim())));
                 lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::dim())));
             }
             if state.artists.loading { lines.push(Line::from(Span::styled("loading…", theme::dim()))); }
@@ -428,9 +428,6 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState) {
                 crate::app::model::SearchResults::Albums(v) => v.iter().enumerate().map(|(i, a)| {
                     (i, format!("{} — {}", truncate(&a.name, 40), truncate(&a.artist, 30)))
                 }).collect(),
-                crate::app::model::SearchResults::Playlists(v) => v.iter().enumerate().map(|(i, p)| {
-                    (i, format!("{} · {} tracks", truncate(&p.name, 40), p.track_count))
-                }).collect(),
             };
             for (i, text) in rows.into_iter().skip(start).take(max) {
                 let style = if i == *selected { theme::selected() } else { theme::white() };
@@ -552,16 +549,6 @@ fn split_at_width(s: &str, w: usize) -> (String, String) {
     (s.to_string(), String::new())
 }
 
-fn fmt_count(n: u32) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().rev().enumerate() {
-        if i > 0 && i % 3 == 0 { out.push(','); }
-        out.push(c);
-    }
-    out.chars().rev().collect()
-}
-
 fn fmt_duration(d: Duration) -> String {
     let s = d.as_secs();
     let h = s / 3600;
@@ -601,7 +588,6 @@ fn category_label(c: SearchCategory) -> &'static str {
         SearchCategory::Songs => "Songs",
         SearchCategory::Artists => "Artists",
         SearchCategory::Albums => "Albums",
-        SearchCategory::Playlists => "Playlists",
     }
 }
 

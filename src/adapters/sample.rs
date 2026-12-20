@@ -31,7 +31,7 @@ pub fn playlists() -> Vec<Playlist> {
 pub fn artists() -> Vec<Artist> {
     ["Void Of Vision", "Beartooth", "Invent Animate", "Northlane", "Polaris", "Knocked Loose"]
         .iter()
-        .map(|n| Artist { uri: format!("spotify:artist:{}", n.replace(' ', "")), name: (*n).into(), followers: 0 })
+        .map(|n| Artist { uri: format!("spotify:artist:{}", n.replace(' ', "")), name: (*n).into(), genres: vec!["metalcore".into()] })
         .collect()
 }
 

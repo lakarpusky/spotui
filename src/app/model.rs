@@ -39,7 +39,7 @@ impl Track {
 pub struct Artist {
     pub uri: Uri,
     pub name: String,
-    pub followers: u32,
+    pub genres: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,7 +81,6 @@ pub enum SearchCategory {
     Songs,
     Artists,
     Albums,
-    Playlists,
 }
 
 /// Results of a search, typed by category so the UI can render the right fields.
@@ -90,7 +89,6 @@ pub enum SearchResults {
     Tracks(Vec<Track>),
     Artists(Vec<Artist>),
     Albums(Vec<Album>),
-    Playlists(Vec<Playlist>),
 }
 
 impl SearchResults {
@@ -100,7 +98,6 @@ impl SearchResults {
             (Self::Tracks(a), Self::Tracks(b)) => a.extend(b),
             (Self::Artists(a), Self::Artists(b)) => a.extend(b),
             (Self::Albums(a), Self::Albums(b)) => a.extend(b),
-            (Self::Playlists(a), Self::Playlists(b)) => a.extend(b),
             _ => {}
         }
     }
@@ -110,7 +107,6 @@ impl SearchResults {
             Self::Tracks(v) => v.len(),
             Self::Artists(v) => v.len(),
             Self::Albums(v) => v.len(),
-            Self::Playlists(v) => v.len(),
         }
     }
     pub fn is_empty(&self) -> bool {
