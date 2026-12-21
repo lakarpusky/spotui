@@ -124,6 +124,29 @@ fn list_switcher(mode: crate::app::state::LibraryMode, width: usize) -> Line<'st
     ])
 }
 
+/// The library item the main panel belongs to: where the Esc trail started,
+/// else what's on screen.
+fn open_item(state: &AppState) -> Option<&str> {
+    if let Some(root) = state.back.first() {
+        return Some(root);
+    }
+    match &state.view {
+        View::Artist(page) => Some(&page.uri),
+        View::Tracks => state.active_context.as_deref(),
+    }
+}
+
+/// The cursor while the library has the keys; otherwise the open item stays green.
+fn library_row_style(focused: bool, cursor: bool, open: bool) -> Style {
+    if focused && cursor {
+        theme::selected()
+    } else if open {
+        theme::green()
+    } else {
+        theme::white()
+    }
+}
+
 fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usize; 3]) {
     use crate::app::state::LibraryMode;
     let focused = state.focus == Pane::Library;
@@ -149,6 +172,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
         sep_area,
     );
 
+    let open = open_item(state);
     match state.lib_mode {
         LibraryMode::Albums => {
             let selected = state.albums.selected;
@@ -157,7 +181,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
             let start = scroll(&mut offsets[2], selected, state.albums.items.len(), visible_rows);
             let mut lines = Vec::new();
             for (i, a) in state.albums.items.iter().enumerate().skip(start).take(visible_rows) {
-                let style = if focused && i == selected { theme::selected() } else { theme::white() };
+                let style = library_row_style(focused, i == selected, open == Some(a.uri.as_str()));
                 lines.push(Line::from(Span::styled(a.name.clone(), style)));
                 let opened = state.opened_list_info(&a.uri);
                 let count = a.track_count.or(opened.map(|(n, _)| n));
@@ -175,7 +199,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
             let start = scroll(&mut offsets[0], selected, state.playlists.items.len(), visible_rows);
             let mut lines = Vec::new();
             for (i, p) in state.playlists.items.iter().enumerate().skip(start).take(visible_rows) {
-                let style = if focused && i == selected { theme::selected() } else { theme::green() };
+                let style = library_row_style(focused, i == selected, open == Some(p.uri.as_str()));
                 lines.push(Line::from(Span::styled(p.name.clone(), style)));
                 lines.push(Line::from(Span::styled(playlist_info(p, state.playlist_lengths.get(&p.uri).copied().flatten()), theme::dim())));
                 lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider())));
@@ -190,7 +214,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
             let start = scroll(&mut offsets[1], selected, state.artists.items.len(), visible_rows);
             let mut lines = Vec::new();
             for (i, a) in state.artists.items.iter().enumerate().skip(start).take(visible_rows) {
-                let style = if focused && i == selected { theme::selected() } else { theme::green() };
+                let style = library_row_style(focused, i == selected, open == Some(a.uri.as_str()));
                 let about = catalog_label(state.discographies.get(&a.uri)).unwrap_or_else(|| "Artist".into());
                 lines.push(Line::from(Span::styled(a.name.clone(), style)));
                 lines.push(Line::from(Span::styled(about, theme::dim())));
