@@ -104,14 +104,33 @@ pub enum SearchResults {
 }
 
 impl SearchResults {
-    /// Append a further page of the same category.
-    pub fn extend(&mut self, more: SearchResults) {
+    /// Append a further page, skipping anything already listed. Spotify's
+    /// search pages overlap, and the same song or album often comes back under
+    /// several ids (single vs album release, clean vs explicit), so songs and
+    /// albums are matched by name and artist, artists by id.
+    pub fn extend_unique(&mut self, more: SearchResults) {
+        fn push_new<T>(list: &mut Vec<T>, more: Vec<T>, key: impl Fn(&T) -> String) {
+            let mut seen: std::collections::HashSet<String> = list.iter().map(&key).collect();
+            list.extend(more.into_iter().filter(|x| seen.insert(key(x))));
+        }
+        let pair = |a: &str, b: &str| format!("{}\u{1f}{}", a.to_lowercase(), b.to_lowercase());
         match (self, more) {
-            (Self::Tracks(a), Self::Tracks(b)) => a.extend(b),
-            (Self::Artists(a), Self::Artists(b)) => a.extend(b),
-            (Self::Albums(a), Self::Albums(b)) => a.extend(b),
+            (Self::Tracks(a), Self::Tracks(b)) => push_new(a, b, |t| pair(&t.title, &t.artist_line())),
+            (Self::Albums(a), Self::Albums(b)) => push_new(a, b, |x| pair(&x.name, &x.artist)),
+            (Self::Artists(a), Self::Artists(b)) => push_new(a, b, |x| x.uri.clone()),
             _ => {}
         }
+    }
+
+    /// The same results with repeats inside the page removed.
+    pub fn deduped(self) -> Self {
+        let mut out = match &self {
+            Self::Tracks(_) => Self::Tracks(Vec::new()),
+            Self::Artists(_) => Self::Artists(Vec::new()),
+            Self::Albums(_) => Self::Albums(Vec::new()),
+        };
+        out.extend_unique(self);
+        out
     }
 
     pub fn len(&self) -> usize {

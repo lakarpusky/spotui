@@ -383,7 +383,7 @@ fn legend(f: &mut Frame, area: Rect) {
 }
 
 fn search_overlay(f: &mut Frame, area: Rect, state: &AppState) {
-    let Overlay::Search { query, category, results, selected, total, loading_more } = &state.overlay else { return };
+    let Overlay::Search { query, category, results, selected, total, fetched, loading_more } = &state.overlay else { return };
     f.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -409,7 +409,15 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState) {
         Loadable::Loaded(res) if !res.is_empty() => {
             let mut header = vec![
                 Span::styled(category_label(*category).to_uppercase(), theme::cyan()),
-                Span::styled(format!("  ·  {} of {}  ·  ", res.len(), total), theme::dim()),
+                // Repeats are dropped, so once every page is in, the true count is what's listed.
+                Span::styled(
+                    if fetched >= total {
+                        format!("  ·  {} results  ·  ", res.len())
+                    } else {
+                        format!("  ·  {} of {}  ·  ", res.len(), total)
+                    },
+                    theme::dim(),
+                ),
             ];
             for (k, v) in [("↑/↓", "Select"), ("⏎", "Open"), ("Esc", "Close")] {
                 header.extend(key_hint(k, v));

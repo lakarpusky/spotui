@@ -43,6 +43,8 @@ pub enum Overlay {
         selected: usize,
         /// Results the search has in total (loaded lazily, a page at a time).
         total: u32,
+        /// Raw results consumed so far, repeats included: the next page's offset.
+        fetched: u32,
         loading_more: bool,
     },
     Command {
