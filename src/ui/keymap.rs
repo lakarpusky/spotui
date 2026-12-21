@@ -16,14 +16,15 @@ pub fn resolve(state: &AppState, key: KeyEvent) -> Option<Action> {
     }
 }
 
-fn pane_keys(_state: &AppState, key: KeyEvent) -> Option<Action> {
+fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
     use KeyCode::*;
     Some(match key.code {
+        // Numbers say where you are; brackets say which list the left panel shows.
         Tab => Action::CyclePane,
-        Char('1') => Action::SetLibraryMode(crate::app::state::LibraryMode::Playlists),
+        Char('1') => Action::FocusPane(Pane::Library),
         Char('2') => Action::FocusPane(Pane::Tracks),
-        Char('3') => Action::SetLibraryMode(crate::app::state::LibraryMode::Artists),
-        Char('4') => Action::SetLibraryMode(crate::app::state::LibraryMode::Albums),
+        Char('[') => Action::SetLibraryMode(state.lib_mode.step(-1)),
+        Char(']') => Action::SetLibraryMode(state.lib_mode.step(1)),
 
         Up | Char('k') => Action::MoveSelection(-1),
         Down | Char('j') => Action::MoveSelection(1),
@@ -49,6 +50,37 @@ fn pane_keys(_state: &AppState, key: KeyEvent) -> Option<Action> {
         _ if ctrl(key, 'c') => Action::Quit,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::state::LibraryMode;
+
+    fn press(state: &AppState, c: char) -> Option<Action> {
+        resolve(state, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn one_focuses_the_left_panel_whatever_it_shows() {
+        let mut s = AppState::new();
+        s.lib_mode = LibraryMode::Albums;
+        assert!(matches!(press(&s, '1'), Some(Action::FocusPane(Pane::Library))));
+    }
+
+    #[test]
+    fn brackets_cycle_the_left_list_both_ways() {
+        let mut s = AppState::new();
+        let mut seen = vec![];
+        for _ in 0..3 {
+            let Some(Action::SetLibraryMode(m)) = press(&s, ']') else { panic!("] switches the list") };
+            seen.push(m);
+            s.lib_mode = m;
+        }
+        assert_eq!(seen, [LibraryMode::Artists, LibraryMode::Albums, LibraryMode::Playlists]);
+        assert!(matches!(press(&s, '['), Some(Action::SetLibraryMode(LibraryMode::Albums))));
+        assert!(press(&s, '3').is_none() && press(&s, '4').is_none(), "3/4 retired");
+    }
 }
 
 fn search_keys(key: KeyEvent, category: SearchCategory) -> Option<Action> {

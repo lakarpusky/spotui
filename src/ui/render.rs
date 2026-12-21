@@ -110,24 +110,28 @@ fn pane_block(title: &str, focused: bool) -> Block<'_> {
         .title(Span::styled(format!(" {title} "), style))
 }
 
+/// `[ Albums      Artists ]`: each bracket key beside the list it switches to.
+/// Only the neighbours, since all three names don't fit the default pane width.
+fn list_switcher(mode: crate::app::state::LibraryMode, width: usize) -> Line<'static> {
+    let (prev, next) = (mode.step(-1).label(), mode.step(1).label());
+    let gap = width.saturating_sub(prev.len() + next.len() + 4).max(1);
+    Line::from(vec![
+        Span::styled("[ ", theme::amber()),
+        Span::styled(prev, theme::dim()),
+        Span::raw(" ".repeat(gap)),
+        Span::styled(next, theme::dim()),
+        Span::styled(" ]", theme::amber()),
+    ])
+}
+
 fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usize; 3]) {
     use crate::app::state::LibraryMode;
     let focused = state.focus == Pane::Library;
-    let title = match state.lib_mode {
-        LibraryMode::Playlists => "[1] PLAYLISTS",
-        LibraryMode::Artists => "[3] ARTISTS",
-        LibraryMode::Albums => "[4] ALBUMS",
-    };
-    let block = pane_block(title, focused).padding(Padding::horizontal(1));
+    let title = format!("[1] {}", state.lib_mode.label().to_uppercase());
+    let block = pane_block(&title, focused).padding(Padding::horizontal(1));
     let inner = block.inner(area);
     f.render_widget(block, area);
-
-    let hint = match state.lib_mode {
-        LibraryMode::Playlists => "(3) Artists  (4) Albums",
-        LibraryMode::Artists => "(1) Playlists  (4) Albums",
-        LibraryMode::Albums => "(1) Playlists  (3) Artists",
-    };
-    let hint = Line::from(Span::styled(hint, theme::dim()));
+    let hint = list_switcher(state.lib_mode, inner.width as usize);
 
     // Hint, separator, then the scrolling list — aligned with the tracks header.
     let hint_area = Rect { x: inner.x, y: inner.y, width: inner.width, height: 1 };
@@ -858,6 +862,17 @@ fn category_label(c: SearchCategory) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_library_title_keeps_1_and_brackets_point_at_the_other_lists() {
+        use crate::app::state::LibraryMode;
+        let mut s = AppState::new();
+        s.lib_mode = LibraryMode::Artists;
+        let out = screen(&s);
+        assert!(out.contains("[1] ARTISTS"), "{out}");
+        let row = out.lines().find(|l| l.contains("[ Playlists")).expect("switcher row");
+        assert!(row.contains("Albums ]"), "{row}");
+    }
 
     fn screen(state: &AppState) -> String {
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();

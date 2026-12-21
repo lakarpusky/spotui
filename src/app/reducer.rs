@@ -37,33 +37,23 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
     match action {
         FocusPane(p) => {
             state.focus = p;
-            if p == Pane::Library && state.lib_mode == crate::app::state::LibraryMode::Playlists {
-                // keep current mode
-            }
             vec![]
         }
         SetLibraryMode(mode) => {
             state.focus = Pane::Library;
             state.lib_mode = mode;
-            let need = match mode {
-                crate::app::state::LibraryMode::Artists => state.artists.items.is_empty(),
-                crate::app::state::LibraryMode::Albums => state.albums.items.is_empty(),
-                crate::app::state::LibraryMode::Playlists => false,
-            };
-            if need {
-                return match mode {
-                    crate::app::state::LibraryMode::Artists => {
-                        state.artists.loading = true;
-                        vec![Effect::FetchArtists { after: None }]
-                    }
-                    crate::app::state::LibraryMode::Albums => {
-                        state.albums.loading = true;
-                        vec![Effect::FetchAlbums { offset: 0 }]
-                    }
-                    _ => vec![],
-                };
+            // Artists and albums load the first time they're shown.
+            match mode {
+                LibraryMode::Artists if state.artists.items.is_empty() => {
+                    state.artists.loading = true;
+                    vec![Effect::FetchArtists { after: None }]
+                }
+                LibraryMode::Albums if state.albums.items.is_empty() => {
+                    state.albums.loading = true;
+                    vec![Effect::FetchAlbums { offset: 0 }]
+                }
+                _ => vec![],
             }
-            vec![]
         }
         CyclePane => {
             state.focus = state.focus.next();

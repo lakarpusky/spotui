@@ -43,9 +43,9 @@ doesn't control other devices.
 ## Keys
 
 ```
-1           library: playlists
-2           focus tracks
-3 / 4       library: artists / albums
+1           focus the library (left panel), whatever list it shows
+2           focus the main panel
+[ ]         switch the library list: playlists / artists / albums
 Tab         cycle panes (library → tracks → now-playing)
 ↑ ↓ (k j)   move selection
 Enter       play track / open playlist, artist or album
