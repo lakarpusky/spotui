@@ -139,7 +139,8 @@ full breakdown is in `tasks/00-product.md`.
 - **Not available:** other users' playlists, Spotify's editorial and
   algorithmic playlists (Discover Weekly, Daily Mix…), radio and
   recommendations, related artists, new releases, follower counts.
-- Opening an artist shows their page: photo, genres, release counts, ten of
+- Opening an artist shows their page, titled like a playlist (name, ✓ if
+  followed, release counts, genres): ten of
   their songs ("All songs" for the rest), and their albums, singles & EPs,
   compilations and appearances. Enter opens a release; Esc comes back.
 - An artist's songs are the best search matches credited to them; Spotify

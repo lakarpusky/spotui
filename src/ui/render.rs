@@ -229,7 +229,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
 fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> Rect {
     let focused = state.focus == Pane::Tracks;
     let title = match &state.view {
-        View::Artist(_) => "[2] ARTIST".to_string(),
+        View::Artist(page) => format!("[2] {}", artist_title(state, page)),
         View::Tracks => {
             let total = state.tracks.total.max(state.tracks.items.len() as u32);
             let dur = fmt_duration(state.tracks_duration);
@@ -343,21 +343,23 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
     f.render_widget(Paragraph::new(lines), list_area);
 }
 
-/// An artist's page: a 3-line header (photo, name, genres, counts), then
-/// one list of their songs and releases under section headings.
-fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, offset: &mut usize) {
-    const HEADER: u16 = 3;
-    if area.height <= HEADER + 1 {
-        return;
+/// Titled like a playlist: "Nas ✓ · 7 albums · 14 singles · hip hop", with
+/// ✓ on an artist the user follows.
+fn artist_title(state: &AppState, page: &ArtistPage) -> String {
+    let name = state.context_name(&page.uri).unwrap_or_else(|| "Artist".into());
+    let following = state.artists.items.iter().any(|a| a.uri == page.uri);
+    let mut parts = vec![if following { format!("{name} ✓") } else { name }];
+    parts.extend(catalog_label(state.discographies.get(&page.uri)));
+    if let Some(p) = page.profile.as_ref().filter(|p| !p.genres.is_empty()) {
+        parts.push(p.genres.iter().take(2).cloned().collect::<Vec<_>>().join(", "));
     }
-    let profile = page.profile.as_ref();
-    let name = profile.map(|p| p.name.clone()).unwrap_or_else(|| "…".into());
-    let genres = profile.map(|p| p.genres.iter().take(3).cloned().collect::<Vec<_>>().join(" · ")).unwrap_or_default();
-    let photo = profile.and_then(|p| p.image_url.as_deref()).and_then(|u| state.cover_cache.get(u));
-    let header = Rect { height: HEADER, ..area };
-    artist_header(f, header, photo, [(name, theme::green_bold()), (genres, theme::dim()), (artist_counts(state, page), theme::dim())]);
+    parts.join(" · ")
+}
 
-    let body = Rect { y: area.y + HEADER + 1, height: area.height - HEADER - 1, ..area };
+/// An artist's page, laid out like a playlist: their top songs as a track
+/// list, then their releases under section headings.
+fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, offset: &mut usize) {
+    let body = area;
     let focused = state.focus == Pane::Tracks;
     let playing = state.playback.track.as_ref();
     let w = body.width as usize;
@@ -386,6 +388,7 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
                 rcell("TIME", time_w),
             );
             lines.push(Line::from(Span::styled(header, theme::dim())));
+            lines.push(Line::from(Span::styled("─".repeat(w), theme::dim())));
         }
         let (text, is_playing) = match row {
             ArtistRow::Heading(h) => {
@@ -445,32 +448,6 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
     let start = scroll(offset, sel_line, lines.len(), visible);
     let lines: Vec<Line> = lines.into_iter().skip(start).take(visible).collect();
     f.render_widget(Paragraph::new(lines), body);
-}
-
-/// The artist photo, with up to three text lines beside it, top-aligned.
-fn artist_header(f: &mut Frame, area: Rect, photo: Option<&Cover>, rows: [(String, Style); 3]) {
-    // A visual square: cells are about twice as tall as wide.
-    let ph = area.height;
-    let pw = if photo.is_some() { (ph * 2).min(area.width) } else { 0 };
-    if let Some(photo) = photo.filter(|_| pw >= 2) {
-        let lines: Vec<Line> = cover_lines(photo, pw as usize, ph as usize).into_iter().map(Line::from).collect();
-        f.render_widget(Paragraph::new(lines), Rect { width: pw, ..area });
-    }
-    let gap = if pw > 0 { 2 } else { 0 };
-    let text = Rect { x: area.x + pw + gap, width: area.width.saturating_sub(pw + gap), ..area };
-    let lines: Vec<Line> =
-        rows.into_iter().map(|(s, st)| Line::from(Span::styled(cell(&s, text.width as usize), st))).collect();
-    f.render_widget(Paragraph::new(lines), text);
-}
-
-/// "7 albums · 14 singles · Following": whatever is known so far.
-fn artist_counts(state: &AppState, page: &ArtistPage) -> String {
-    // Same line as the artist's library row.
-    let mut parts: Vec<String> = catalog_label(state.discographies.get(&page.uri)).into_iter().collect();
-    if state.artists.items.iter().any(|a| a.uri == page.uri) {
-        parts.push("Following".into());
-    }
-    parts.join(" · ")
 }
 
 fn plural(n: u32, one: &str, many: &str) -> String {

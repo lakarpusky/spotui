@@ -213,8 +213,6 @@ struct WireArtist {
     name: String,
     #[serde(default)]
     genres: Vec<String>,
-    #[serde(default)]
-    images: Vec<WireImage>,
 }
 
 /// An item of `GET /artists/{id}/albums`. Spotify dropped `album_group`
@@ -545,7 +543,7 @@ impl SpotifyApi for LiveApi {
 
     async fn artist(&self, artist: &Uri) -> PortResult<ArtistProfile> {
         let a: WireArtist = self.auth.get_json(&format!("/artists/{}", id_of(artist)), &[], ARTIST).await?;
-        Ok(ArtistProfile { uri: artist.clone(), name: a.name, genres: a.genres, image_url: smallest_cover(&a.images) })
+        Ok(ArtistProfile { uri: artist.clone(), name: a.name, genres: a.genres })
     }
 
     /// Spotify removed "artist top tracks" for development-mode apps (Feb 2026).

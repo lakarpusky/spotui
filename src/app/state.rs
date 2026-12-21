@@ -197,12 +197,11 @@ impl ArtistPage {
         self.releases.absorb(page);
     }
 
-    /// Every row, in order: songs first, then releases grouped by section.
-    /// Empty sections are left out.
+    /// Every row, in order: songs first (no heading: they're the page's track
+    /// list), then releases grouped by section. Empty sections are left out.
     pub fn rows(&self, songs: &[Track], songs_total: u32) -> Vec<ArtistRow> {
         let mut rows = Vec::new();
         if !songs.is_empty() {
-            rows.push(ArtistRow::Heading("SONGS"));
             rows.extend((0..songs.len().min(Self::SONGS)).map(ArtistRow::Song));
             let total = (songs_total as usize).max(songs.len());
             if total > Self::SONGS {

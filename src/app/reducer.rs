@@ -299,15 +299,12 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         LoadedArtist(profile) => {
-            let image = profile.image_url.clone();
             let uri = profile.uri.clone();
             if let Some(page) = artist_page_mut(state, &uri) {
                 page.busy = false;
                 page.set_profile(profile);
             }
-            let mut fx: Vec<Effect> = want_cover(state, image.as_deref()).into_iter().collect();
-            fx.extend(load_artist_step(state, &uri));
-            fx
+            load_artist_step(state, &uri)
         }
         LoadedArtistSongs { uri, offset, page } => artist_songs_loaded(state, uri, offset, page),
         LoadedReleases(uri, releases) => {
@@ -845,12 +842,9 @@ fn open_artist(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     let mut page = state.artist_pages.remove(&uri).unwrap_or_else(|| ArtistPage::new(uri.clone()));
     // Not cached: fetch them from the first page.
     page.songs_next = state.tracks.loading.then_some(0);
-    let mut fx: Vec<Effect> =
-        want_cover(state, page.profile.as_ref().and_then(|p| p.image_url.as_deref())).into_iter().collect();
     state.view = View::Artist(page);
     clamp_artist_cursor(state);
-    fx.extend(load_artist_step(state, &uri));
-    fx
+    load_artist_step(state, &uri)
 }
 
 /// An artist page loads one call at a time, in reading order: profile, then
@@ -1836,7 +1830,7 @@ mod tests {
     }
 
     fn profile() -> model::ArtistProfile {
-        model::ArtistProfile { uri: ARTIST.into(), name: "X".into(), genres: vec![], image_url: None }
+        model::ArtistProfile { uri: ARTIST.into(), name: "X".into(), genres: vec![] }
     }
 
     fn api_calls(fx: &[Effect]) -> Vec<&Effect> {
@@ -1905,7 +1899,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                Heading("SONGS"), Song(0), Song(1), Song(2), Song(3), Song(4),
+                Song(0), Song(1), Song(2), Song(3), Song(4),
                 Song(5), Song(6), Song(7), Song(8), Song(9), AllSongs(12),
                 Heading("ALBUMS"), Release(1),
                 Heading("SINGLES & EPS"), Release(0),

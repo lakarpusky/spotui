@@ -48,7 +48,6 @@ pub struct ArtistProfile {
     pub uri: Uri,
     pub name: String,
     pub genres: Vec<String>,
-    pub image_url: Option<Uri>,
 }
 
 /// One of an artist's releases, as listed on their page.
