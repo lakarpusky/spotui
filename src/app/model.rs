@@ -42,6 +42,35 @@ pub struct Artist {
     pub genres: Vec<String>,
 }
 
+/// An artist's own details, for the top of their page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtistProfile {
+    pub uri: Uri,
+    pub name: String,
+    pub genres: Vec<String>,
+    pub image_url: Option<Uri>,
+}
+
+/// One of an artist's releases, as listed on their page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub uri: Uri,
+    pub name: String,
+    pub kind: ReleaseKind,
+    pub year: Option<u16>,
+    pub track_count: u32,
+}
+
+/// The section a release is listed under. Singles include EPs; `AppearsOn` is
+/// someone else's release the artist features on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseKind {
+    Album,
+    Single,
+    Compilation,
+    AppearsOn,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Album {
     pub uri: Uri,

@@ -4,7 +4,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use super::model::{Album, Artist, Cover, Loadable, Playback, Playlist, SearchCategory, Track, Uri};
+use super::model::{
+    Album, Artist, ArtistProfile, Cover, Loadable, Playback, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
+};
 use super::ports::Page;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +92,130 @@ impl<T> Paged<T> {
     /// Near the loaded end, with more to fetch and no fetch in flight.
     pub fn wants_more(&self, margin: usize) -> bool {
         self.has_more() && !self.loading && self.near_end(margin)
+    }
+}
+
+/// What the main panel shows.
+#[derive(Default)]
+pub enum View {
+    #[default]
+    Tracks,
+    Artist(ArtistPage),
+}
+
+/// An artist's page: their profile, a few of their songs, and their releases.
+/// The songs are the track list itself (`AppState::tracks`, with the artist as
+/// its context), so "All songs" just shows that list.
+pub struct ArtistPage {
+    pub uri: Uri,
+    pub profile: Option<ArtistProfile>,
+    pub releases: Paged<Release>,
+    /// Cursor over the page's selectable rows (`choices`).
+    pub selected: usize,
+    /// Search offset of the next page of songs to fetch; `None` when they're
+    /// all in (or cached).
+    pub songs_next: Option<u32>,
+    /// A call for this page is in flight. The page loads one call at a time.
+    pub busy: bool,
+    profile_at: Option<Instant>,
+    releases_at: Option<Instant>,
+}
+
+/// One row of an artist page. Headings can't be selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtistRow {
+    Heading(&'static str),
+    Song(usize),
+    AllSongs(u32),
+    Release(usize),
+}
+
+impl ArtistPage {
+    /// Songs shown on the page; the rest are behind "All songs".
+    pub const SONGS: usize = 10;
+    const PROFILE_TTL: Duration = Duration::from_secs(30 * 60);
+    const RELEASES_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+    pub fn new(uri: Uri) -> Self {
+        Self {
+            uri,
+            profile: None,
+            releases: Paged::default(),
+            selected: 0,
+            songs_next: None,
+            busy: false,
+            profile_at: None,
+            releases_at: None,
+        }
+    }
+
+    pub fn profile_stale(&self) -> bool {
+        !matches!(self.profile_at, Some(at) if at.elapsed() < Self::PROFILE_TTL)
+    }
+
+    pub fn releases_stale(&self) -> bool {
+        !matches!(self.releases_at, Some(at) if at.elapsed() < Self::RELEASES_TTL)
+    }
+
+    /// When the profile was fetched; the oldest page leaves the cache first.
+    pub fn fetched_at(&self) -> Option<Instant> {
+        self.profile_at
+    }
+
+    pub fn set_profile(&mut self, profile: ArtistProfile) {
+        self.profile = Some(profile);
+        self.profile_at = Some(Instant::now());
+    }
+
+    /// A first page replaces the list (a refresh); any other page must
+    /// continue it, or it's stale and dropped.
+    pub fn add_releases(&mut self, page: Page<Release>) {
+        if page.offset == 0 {
+            self.releases.items.clear();
+            self.releases_at = Some(Instant::now());
+        } else if page.offset as usize != self.releases.items.len() {
+            return;
+        }
+        self.releases.absorb(page);
+    }
+
+    /// Every row, in order: songs first, then releases grouped by section.
+    /// Empty sections are left out.
+    pub fn rows(&self, songs: &[Track], songs_total: u32) -> Vec<ArtistRow> {
+        let mut rows = Vec::new();
+        if !songs.is_empty() {
+            rows.push(ArtistRow::Heading("SONGS"));
+            rows.extend((0..songs.len().min(Self::SONGS)).map(ArtistRow::Song));
+            let total = (songs_total as usize).max(songs.len());
+            if total > Self::SONGS {
+                rows.push(ArtistRow::AllSongs(total as u32));
+            }
+        }
+        for (kind, heading) in [
+            (ReleaseKind::Album, "ALBUMS"),
+            (ReleaseKind::Single, "SINGLES & EPS"),
+            (ReleaseKind::Compilation, "COMPILATIONS"),
+            (ReleaseKind::AppearsOn, "APPEARS ON"),
+        ] {
+            let mut group = self.releases.items.iter().enumerate().filter(|(_, r)| r.kind == kind).peekable();
+            if group.peek().is_some() {
+                rows.push(ArtistRow::Heading(heading));
+                rows.extend(group.map(|(i, _)| ArtistRow::Release(i)));
+            }
+        }
+        rows
+    }
+
+    /// The rows the cursor can land on; `selected` indexes this.
+    pub fn choices(&self, songs: &[Track], songs_total: u32) -> Vec<ArtistRow> {
+        self.rows(songs, songs_total).into_iter().filter(|r| !matches!(r, ArtistRow::Heading(_))).collect()
+    }
+
+    #[cfg(test)]
+    pub fn age(&mut self, by: Duration) {
+        for at in [&mut self.profile_at, &mut self.releases_at].into_iter().flatten() {
+            *at -= by;
+        }
     }
 }
 
@@ -255,6 +381,13 @@ pub struct AppState {
     pub background: Option<Background>,
     pub albums: Paged<Album>,
 
+    /// What the main panel shows: the track list or an artist page.
+    pub view: View,
+    /// Artist pages to go back to with Esc, most recent last.
+    pub back: Vec<Uri>,
+    /// Artist pages seen this session, so revisiting one is instant.
+    pub artist_pages: HashMap<Uri, ArtistPage>,
+
     pub active_context: Option<Uri>,
     pub tracks: Paged<Track>,
     /// Running sum of loaded track durations. Grows as pages arrive.
@@ -306,6 +439,9 @@ impl AppState {
             discographies: Timed::new(Duration::from_secs(24 * 60 * 60)),
             background: None,
             albums: Paged::default(),
+            view: View::Tracks,
+            back: Vec::new(),
+            artist_pages: HashMap::new(),
             active_context: None,
             tracks: Paged::default(),
             tracks_duration: std::time::Duration::ZERO,

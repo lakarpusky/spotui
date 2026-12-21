@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use super::action::{Action, Effect};
 use super::model::{self, Loadable, RepeatMode, Track, Uri};
-use super::ports::{LengthPage, Page};
-use super::state::{step, AppState, Background, LibraryMode, Overlay, Paged, Pane};
+use super::ports::{ArtistSongs, LengthPage, Page};
+use super::state::{step, AppState, ArtistPage, ArtistRow, Background, LibraryMode, Overlay, Paged, Pane, View};
 
 const LOAD_MARGIN: usize = 10;
 /// Search pages are only 10 long, so page in a little before the end.
@@ -21,6 +21,8 @@ const ERROR_TTL: Duration = Duration::from_secs(8);
 const BACKGROUND_WINDOW: usize = 25;
 /// Longer playlists show their track count only: summing them costs too many calls.
 const LENGTH_MAX_TRACKS: u32 = 2000;
+/// Artist pages kept for instant revisits.
+const ARTIST_PAGES_CAP: usize = 16;
 
 fn set_error(state: &mut AppState, msg: String) {
     let msg = if msg.trim().is_empty() { "Something went wrong, and Spotify gave no details.".into() } else { msg };
@@ -216,6 +218,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             if for_view {
                 state.tracks.absorb(p);
                 remember(state, first_page);
+                clamp_artist_cursor(state);
                 state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
                 // A fully loaded playlist gives its exact stats for free.
                 if !state.tracks.has_more() {
@@ -284,6 +287,36 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         TrackEnded => advance(state),
+        LoadedArtist(profile) => {
+            let image = profile.image_url.clone();
+            let uri = profile.uri.clone();
+            if let Some(page) = artist_page_mut(state, &uri) {
+                page.busy = false;
+                page.set_profile(profile);
+            }
+            let mut fx: Vec<Effect> = want_cover(state, image.as_deref()).into_iter().collect();
+            fx.extend(load_artist_step(state, &uri));
+            fx
+        }
+        LoadedArtistSongs { uri, offset, page } => artist_songs_loaded(state, uri, offset, page),
+        LoadedReleases(uri, releases) => {
+            if let Some(page) = artist_page_mut(state, &uri) {
+                page.busy = false;
+                page.add_releases(releases);
+                // Fully listed: the library row's release counts come for free.
+                if !page.releases.has_more() {
+                    let count = |k| page.releases.items.iter().filter(|r| r.kind == k).count() as u32;
+                    let counts = (count(model::ReleaseKind::Album), count(model::ReleaseKind::Single));
+                    state.discographies.put(&uri, Some(counts));
+                }
+            }
+            clamp_artist_cursor(state);
+            vec![]
+        }
+        Back => match state.back.pop() {
+            Some(uri) => open_artist(state, uri),
+            None => vec![],
+        },
         PlaybackFailed(msg) => {
             set_error(state, format!("playback failed: {msg}"));
             // Unavailable/stopped: skip to the next track instead of stalling.
@@ -309,6 +342,13 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.tracks.loading = false;
             state.play_queue.loading = false;
             state.pending_advance = false;
+            if let View::Artist(page) = &mut state.view {
+                page.releases.loading = false;
+                page.busy = false;
+            }
+            for page in state.artist_pages.values_mut() {
+                page.busy = false;
+            }
             state.playlists.loading = false;
             if let Overlay::Search { results, loading_more, .. } = &mut state.overlay {
                 *loading_more = false;
@@ -587,6 +627,16 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
             }
         },
         Pane::Tracks => {
+            if let View::Artist(page) = &mut state.view {
+                let n = page.choices(&state.tracks.items, state.tracks.total).len();
+                page.selected = step(page.selected, n, delta, !page.releases.has_more());
+                if page.releases.has_more() && !page.releases.loading && page.selected + LOAD_MARGIN >= n {
+                    page.releases.loading = true;
+                    let offset = page.releases.items.len() as u32;
+                    return vec![Effect::FetchReleases { uri: page.uri.clone(), offset }];
+                }
+                return vec![];
+            }
             state.tracks.move_by(delta);
             if state.tracks.near_end(LOAD_MARGIN) {
                 return request_more_tracks(state);
@@ -605,6 +655,8 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
             crate::app::model::SearchResults::Tracks(tracks) => {
                 if let Some(t) = tracks.get(selected).cloned() {
                     let tracks = tracks.clone();
+                    park_view(state);
+                    state.back.clear();
                     remember(state, false);
                     state.tracks.items = tracks.clone();
                     state.tracks.total = tracks.len() as u32;
@@ -619,14 +671,14 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                 if let Some(a) = items.get(selected) {
                     let uri = a.uri.clone();
                     state.overlay = Overlay::None;
-                    return open_context(state, uri);
+                    return open_root(state, uri);
                 }
             }
             crate::app::model::SearchResults::Albums(items) => {
                 if let Some(a) = items.get(selected) {
                     let uri = a.uri.clone();
                     state.overlay = Overlay::None;
-                    return open_context(state, uri);
+                    return open_root(state, uri);
                 }
             }
         }
@@ -634,6 +686,9 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
 
     match state.focus {
         Pane::Tracks => {
+            if matches!(state.view, View::Artist(_)) {
+                return activate_artist_row(state);
+            }
             if let (Some(ctx), Some(t)) =
                 (state.active_context.clone(), state.tracks.items.get(state.tracks.selected).cloned())
             {
@@ -647,12 +702,168 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                 LibraryMode::Albums => state.albums.items.get(state.albums.selected).map(|a| a.uri.clone()),
             };
             if let Some(uri) = uri {
-                return open_context(state, uri);
+                return open_root(state, uri);
             }
         }
         Pane::NowPlaying => {}
     }
     vec![]
+}
+
+/// Open something from the library or search. It starts a fresh trail, so
+/// Esc has no artist page to go back to.
+fn open_root(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+    state.back.clear();
+    if uri.starts_with("spotify:artist:") {
+        open_artist(state, uri)
+    } else {
+        open_list(state, uri)
+    }
+}
+
+/// Show a track list (playlist, album, Liked Songs) in the main panel.
+fn open_list(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+    park_view(state);
+    open_context(state, uri)
+}
+
+/// Show an artist's page: cached parts at once, missing or stale parts
+/// fetched. Their songs are the track list, cached with the other lists.
+fn open_artist(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+    park_view(state);
+    open_context(state, uri.clone());
+    let mut page = state.artist_pages.remove(&uri).unwrap_or_else(|| ArtistPage::new(uri.clone()));
+    // Not cached: fetch them from the first page.
+    page.songs_next = state.tracks.loading.then_some(0);
+    let mut fx: Vec<Effect> =
+        want_cover(state, page.profile.as_ref().and_then(|p| p.image_url.as_deref())).into_iter().collect();
+    state.view = View::Artist(page);
+    clamp_artist_cursor(state);
+    fx.extend(load_artist_step(state, &uri));
+    fx
+}
+
+/// An artist page loads one call at a time, in reading order: profile, then
+/// songs, then releases. Each reply starts the next step, so opening an
+/// artist never bursts into Spotify's rate limit.
+fn load_artist_step(state: &mut AppState, uri: &str) -> Vec<Effect> {
+    let songs_on_screen = state.active_context.as_deref() == Some(uri);
+    let Some(page) = artist_page_mut(state, uri) else { return vec![] };
+    if page.busy {
+        return vec![];
+    }
+    let effect = match (&page.profile, page.songs_next) {
+        _ if page.profile_stale() => Effect::FetchArtist { uri: uri.into() },
+        (Some(p), Some(offset)) if songs_on_screen => {
+            Effect::FetchArtistSongs { uri: uri.into(), name: p.name.clone(), offset }
+        }
+        _ if page.releases_stale() && !page.releases.loading => {
+            page.releases.loading = true;
+            Effect::FetchReleases { uri: uri.into(), offset: 0 }
+        }
+        _ => return vec![],
+    };
+    page.busy = true;
+    vec![effect]
+}
+
+/// Add a page of an artist's songs to their list (on screen and/or playing),
+/// skipping repeats, then go on loading the page.
+fn artist_songs_loaded(state: &mut AppState, uri: Uri, offset: u32, songs: ArtistSongs) -> Vec<Effect> {
+    let Some(page) = artist_page_mut(state, &uri) else { return vec![] };
+    if page.songs_next != Some(offset) {
+        return vec![]; // stale: the list was reloaded meanwhile
+    }
+    page.busy = false;
+    page.songs_next = songs.next;
+    let done = songs.next.is_none();
+    let add = |list: &mut Paged<Track>| {
+        for t in &songs.items {
+            if !list.items.iter().any(|x| x.uri == t.uri) {
+                list.items.push(t.clone());
+            }
+        }
+        // Complete as far as paging goes; `loading` marks the rest coming.
+        list.total = list.items.len() as u32;
+        list.loading = !done;
+    };
+    if state.active_context.as_deref() == Some(uri.as_str()) {
+        add(&mut state.tracks);
+        state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
+        if done {
+            remember(state, true);
+        }
+        clamp_artist_cursor(state);
+    }
+    if state.playing_context.as_deref() == Some(uri.as_str()) {
+        add(&mut state.play_queue);
+        state.play_queue.loading = false;
+        if state.playback.shuffle {
+            rebuild_shuffle_order(state);
+        }
+    }
+    load_artist_step(state, &uri)
+}
+
+/// Leave the current screen. An artist page goes back into the cache.
+fn park_view(state: &mut AppState) {
+    let View::Artist(page) = std::mem::take(&mut state.view) else { return };
+    if state.artist_pages.len() >= ARTIST_PAGES_CAP && !state.artist_pages.contains_key(&page.uri) {
+        let oldest = state.artist_pages.iter().min_by_key(|(_, p)| p.fetched_at()).map(|(u, _)| u.clone());
+        if let Some(uri) = oldest {
+            state.artist_pages.remove(&uri);
+        }
+    }
+    state.artist_pages.insert(page.uri.clone(), page);
+}
+
+/// The artist page `uri`, on screen or cached.
+fn artist_page_mut<'a>(state: &'a mut AppState, uri: &str) -> Option<&'a mut ArtistPage> {
+    match &mut state.view {
+        View::Artist(page) if page.uri == uri => Some(page),
+        _ => state.artist_pages.get_mut(uri),
+    }
+}
+
+/// Keep the artist page cursor on a row that exists as rows come and go.
+fn clamp_artist_cursor(state: &mut AppState) {
+    if let View::Artist(page) = &mut state.view {
+        let n = page.choices(&state.tracks.items, state.tracks.total).len();
+        page.selected = page.selected.min(n.saturating_sub(1));
+    }
+}
+
+/// Enter on an artist page: play a song (their songs become the queue), or
+/// open "All songs" or a release, remembering the page for Esc.
+fn activate_artist_row(state: &mut AppState) -> Vec<Effect> {
+    let View::Artist(page) = &state.view else { return vec![] };
+    let Some(row) = page.choices(&state.tracks.items, state.tracks.total).get(page.selected).copied() else {
+        return vec![];
+    };
+    let artist = page.uri.clone();
+    let release = match row {
+        ArtistRow::Release(i) => page.releases.items.get(i).map(|r| r.uri.clone()),
+        _ => None,
+    };
+    match row {
+        ArtistRow::Song(i) => match state.tracks.items.get(i).cloned() {
+            Some(t) => play_from_view(state, artist, t),
+            None => vec![],
+        },
+        ArtistRow::AllSongs(_) => {
+            state.back.push(artist);
+            park_view(state);
+            vec![]
+        }
+        ArtistRow::Release(_) => match release {
+            Some(uri) => {
+                state.back.push(artist);
+                open_list(state, uri)
+            }
+            None => vec![],
+        },
+        ArtistRow::Heading(_) => vec![],
+    }
 }
 
 /// Switch the track list to `uri`: from the cache when it's fresh (instant,
@@ -668,6 +879,9 @@ fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     state.tracks = Paged::default();
     state.tracks.loading = true;
     state.tracks_duration = Duration::ZERO;
+    if uri.starts_with("spotify:artist:") {
+        return vec![]; // the artist page fetches them in turn (`load_artist_step`)
+    }
     vec![Effect::FetchTracks { context: uri, offset: 0 }]
 }
 
@@ -676,6 +890,10 @@ fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
 fn remember(state: &mut AppState, fetched_now: bool) {
     let Some(uri) = state.active_context.as_deref() else { return };
     if uri.starts_with("spotui:") && uri != model::LIKED_URI || state.tracks.items.is_empty() {
+        return;
+    }
+    // An artist's songs still coming in would be cached as their whole list.
+    if uri.starts_with("spotify:artist:") && state.tracks.loading {
         return;
     }
     state.track_cache.put(uri, &state.tracks, state.tracks_duration, fetched_now);
@@ -1301,6 +1519,170 @@ mod tests {
         s.active_context = Some("spotui:search".into());
         load(&mut s, "spotui:search", 3);
         assert!(!s.track_cache.contains("spotui:search"));
+    }
+
+    fn release(id: &str, kind: model::ReleaseKind) -> model::Release {
+        model::Release { uri: format!("spotify:album:{id}"), name: id.into(), kind, year: Some(2020), track_count: 10 }
+    }
+
+    const ARTIST: &str = "spotify:artist:x";
+
+    /// An artist page opened from the library, with `songs` songs and the
+    /// given releases loaded.
+    fn on_artist_page(songs: usize, releases: Vec<model::Release>) -> AppState {
+        let mut s = AppState::new();
+        s.artists.absorb(page(vec![artist(ARTIST)], 1));
+        s.lib_mode = LibraryMode::Artists;
+        s.focus = Pane::Library;
+        reduce(&mut s, Action::ActivateSelection);
+        reduce(&mut s, Action::LoadedArtist(profile()));
+        let items = (0..songs).map(track).collect();
+        reduce(&mut s, Action::LoadedArtistSongs { uri: ARTIST.into(), offset: 0, page: ArtistSongs { items, next: None } });
+        let n = releases.len() as u32;
+        reduce(&mut s, Action::LoadedReleases(ARTIST.into(), page(releases, n)));
+        s.focus = Pane::Tracks;
+        s
+    }
+
+    fn profile() -> model::ArtistProfile {
+        model::ArtistProfile { uri: ARTIST.into(), name: "X".into(), genres: vec![], image_url: None }
+    }
+
+    fn api_calls(fx: &[Effect]) -> Vec<&Effect> {
+        fx.iter().filter(|e| !matches!(e, Effect::FetchCover { .. })).collect()
+    }
+
+    #[test]
+    fn an_artist_page_loads_one_call_at_a_time() {
+        let mut s = AppState::new();
+        s.artists.absorb(page(vec![artist(ARTIST)], 1));
+        s.lib_mode = LibraryMode::Artists;
+        s.focus = Pane::Library;
+        let fx = reduce(&mut s, Action::ActivateSelection);
+        assert!(matches!(api_calls(&fx)[..], [Effect::FetchArtist { .. }]), "{fx:?}");
+
+        let fx = reduce(&mut s, Action::LoadedArtist(profile()));
+        assert!(matches!(api_calls(&fx)[..], [Effect::FetchArtistSongs { offset: 0, .. }]), "{fx:?}");
+
+        let first = ArtistSongs { items: vec![track(0), track(1)], next: Some(10) };
+        let fx = reduce(&mut s, Action::LoadedArtistSongs { uri: ARTIST.into(), offset: 0, page: first });
+        assert!(matches!(api_calls(&fx)[..], [Effect::FetchArtistSongs { offset: 10, .. }]), "{fx:?}");
+        assert_eq!(s.tracks.items.len(), 2, "songs show as they arrive");
+
+        let last = ArtistSongs { items: vec![track(1), track(2)], next: None };
+        let fx = reduce(&mut s, Action::LoadedArtistSongs { uri: ARTIST.into(), offset: 10, page: last });
+        assert!(matches!(api_calls(&fx)[..], [Effect::FetchReleases { offset: 0, .. }]), "{fx:?}");
+        assert_eq!(s.tracks.items.len(), 3, "repeats skipped");
+        assert!(s.track_cache.contains(ARTIST), "cached once complete");
+
+        let fx = reduce(&mut s, Action::LoadedReleases(ARTIST.into(), page(vec![], 0)));
+        assert!(api_calls(&fx).is_empty());
+    }
+
+    #[test]
+    fn a_stale_page_of_artist_songs_is_dropped() {
+        let mut s = on_artist_page(3, vec![]);
+        let late = ArtistSongs { items: vec![track(7)], next: None };
+        reduce(&mut s, Action::LoadedArtistSongs { uri: ARTIST.into(), offset: 10, page: late });
+        assert_eq!(s.tracks.items.len(), 3);
+    }
+
+    fn artist_page(s: &AppState) -> &ArtistPage {
+        match &s.view {
+            View::Artist(p) => p,
+            View::Tracks => panic!("not on an artist page"),
+        }
+    }
+
+    #[test]
+    fn opening_an_artist_shows_their_page() {
+        let mut s = AppState::new();
+        s.artists.absorb(page(vec![artist(ARTIST)], 1));
+        s.lib_mode = LibraryMode::Artists;
+        s.focus = Pane::Library;
+        let fx = reduce(&mut s, Action::ActivateSelection);
+        assert!(matches!(s.view, View::Artist(_)));
+        assert!(fx.iter().any(|e| matches!(e, Effect::FetchArtist { uri } if uri == ARTIST)));
+    }
+
+    #[test]
+    fn artist_rows_show_ten_songs_then_releases_by_section() {
+        use model::ReleaseKind::*;
+        let s = on_artist_page(12, vec![release("s1", Single), release("a1", Album), release("x1", AppearsOn)]);
+        let rows = artist_page(&s).rows(&s.tracks.items, s.tracks.total);
+        use ArtistRow::*;
+        assert_eq!(
+            rows,
+            [
+                Heading("SONGS"), Song(0), Song(1), Song(2), Song(3), Song(4),
+                Song(5), Song(6), Song(7), Song(8), Song(9), AllSongs(12),
+                Heading("ALBUMS"), Release(1),
+                Heading("SINGLES & EPS"), Release(0),
+                Heading("APPEARS ON"), Release(2),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_song_on_the_artist_page_plays_with_their_songs_queued() {
+        let mut s = on_artist_page(3, vec![]);
+        reduce(&mut s, Action::MoveSelection(1));
+        let fx = reduce(&mut s, Action::ActivateSelection);
+        assert_eq!(played(&fx), Some("spotify:track:1"));
+        assert_eq!(s.playing_context.as_deref(), Some(ARTIST));
+        assert_eq!(s.play_queue.items.len(), 3);
+    }
+
+    #[test]
+    fn a_release_opens_and_esc_returns_to_the_artist() {
+        let mut s = on_artist_page(2, vec![release("a1", model::ReleaseKind::Album)]);
+        reduce(&mut s, Action::MoveSelection(2)); // Song 0, Song 1, then the album
+        let fx = reduce(&mut s, Action::ActivateSelection);
+        assert!(matches!(s.view, View::Tracks));
+        assert_eq!(s.active_context.as_deref(), Some("spotify:album:a1"));
+        assert_eq!(fetched_tracks_at(&fx), Some(0));
+
+        // Back: the page comes from the cache, cursor where it was, no refetch.
+        let fx = reduce(&mut s, Action::Back);
+        assert!(fx.is_empty(), "{fx:?}");
+        assert_eq!(artist_page(&s).selected, 2);
+        assert_eq!(s.tracks.items.len(), 2, "their songs restored");
+        assert!(reduce(&mut s, Action::Back).is_empty(), "nothing further back");
+    }
+
+    #[test]
+    fn all_songs_shows_the_full_list_with_esc_back() {
+        let mut s = on_artist_page(14, vec![]);
+        reduce(&mut s, Action::MoveSelection(10));
+        assert!(reduce(&mut s, Action::ActivateSelection).is_empty(), "already loaded");
+        assert!(matches!(s.view, View::Tracks));
+        assert_eq!(s.tracks.items.len(), 14);
+        reduce(&mut s, Action::Back);
+        assert!(matches!(s.view, View::Artist(_)));
+    }
+
+    #[test]
+    fn a_revisited_artist_refetches_only_what_went_stale() {
+        let mut s = on_artist_page(2, vec![release("a1", model::ReleaseKind::Album)]);
+        s.playlists.absorb(page(vec![playlist("spotify:playlist:p")], 1));
+        s.lib_mode = LibraryMode::Playlists;
+        s.focus = Pane::Library;
+        reduce(&mut s, Action::ActivateSelection);
+        s.artist_pages.get_mut(ARTIST).unwrap().age(Duration::from_secs(31 * 60));
+
+        s.lib_mode = LibraryMode::Artists;
+        s.focus = Pane::Library;
+        let fx = reduce(&mut s, Action::ActivateSelection);
+        assert!(fx.iter().any(|e| matches!(e, Effect::FetchArtist { .. })), "profile is 30 min old");
+        assert!(!fx.iter().any(|e| matches!(e, Effect::FetchReleases { .. })), "releases keep for a day");
+        assert_eq!(artist_page(&s).releases.items.len(), 1, "shown while refreshing");
+    }
+
+    #[test]
+    fn fully_listed_releases_fill_the_artist_row_counts() {
+        use model::ReleaseKind::*;
+        let s = on_artist_page(0, vec![release("a1", Album), release("a2", Album), release("s1", Single)]);
+        assert_eq!(s.discographies.get(ARTIST), Some(&Some((2, 1))));
     }
 
     #[test]

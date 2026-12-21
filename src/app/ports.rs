@@ -7,7 +7,9 @@
 
 use async_trait::async_trait;
 
-use super::model::{Album, Artist, Cover, Playlist, SearchCategory, Track, Uri};
+use super::model::{
+    Album, Artist, ArtistProfile, Cover, Playlist, Release, SearchCategory, Track, Uri,
+};
 
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)] // some variants are only constructed by the live adapters
@@ -52,6 +54,14 @@ pub struct SearchPage {
     pub total: u32,
 }
 
+/// One search page of an artist's songs, and the search offset of the next
+/// (`None` once there are enough or no more).
+#[derive(Debug)]
+pub struct ArtistSongs {
+    pub items: Vec<Track>,
+    pub next: Option<u32>,
+}
+
 /// Read side: metadata, library, and current playback — the Web API.
 #[async_trait]
 pub trait SpotifyApi: Send + Sync {
@@ -61,6 +71,14 @@ pub trait SpotifyApi: Send + Sync {
     async fn albums(&self, offset: u32, limit: u32) -> PortResult<Page<Album>>;
     async fn tracks(&self, context: &Uri, offset: u32, limit: u32) -> PortResult<Page<Track>>;
     async fn search(&self, query: &str, cat: SearchCategory, offset: u32) -> PortResult<SearchPage>;
+    /// An artist's name, genres and photo.
+    async fn artist(&self, artist: &Uri) -> PortResult<ArtistProfile>;
+    /// One page of the songs of the artist called `name`, from search offset
+    /// `offset`. One call.
+    async fn artist_songs(&self, artist: &Uri, name: &str, offset: u32) -> PortResult<ArtistSongs>;
+    /// One page of an artist's releases: albums, singles, compilations and
+    /// releases they appear on.
+    async fn artist_releases(&self, artist: &Uri, offset: u32) -> PortResult<Page<Release>>;
     /// The lengths of one page of a playlist's (or Liked Songs') tracks,
     /// from `offset`. One call.
     async fn playlist_lengths(&self, playlist: &Uri, offset: u32) -> PortResult<LengthPage>;

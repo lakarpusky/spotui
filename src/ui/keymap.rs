@@ -28,6 +28,7 @@ fn pane_keys(_state: &AppState, key: KeyEvent) -> Option<Action> {
         Up | Char('k') => Action::MoveSelection(-1),
         Down | Char('j') => Action::MoveSelection(1),
         Enter => Action::ActivateSelection,
+        Esc | Backspace => Action::Back,
         Char('<') | Char(',') => Action::ResizePane(-2),
         Char('>') | Char('.') => Action::ResizePane(2),
 

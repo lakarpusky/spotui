@@ -11,7 +11,7 @@ use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::model::{Cover, Loadable, SearchCategory};
-use crate::app::state::{Overlay, Pane};
+use crate::app::state::{ArtistPage, ArtistRow, Overlay, Pane, View};
 use crate::app::AppState;
 
 use super::theme;
@@ -26,7 +26,7 @@ pub fn draw(f: &mut Frame, state: &AppState, view: &mut Viewports) {
         .split(f.area());
 
     let list_area = panes(f, rows[0], state, view);
-    legend(f, rows[1]);
+    legend(f, rows[1], state);
 
     if let Overlay::Search { .. } = &state.overlay {
         search_overlay(f, rows[0], state, &mut view.search);
@@ -51,7 +51,7 @@ fn panes(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> R
         .split(area);
 
     library_pane(f, cols[0], state, &mut view.library);
-    tracks_pane(f, cols[1], state, &mut view.tracks)
+    tracks_pane(f, cols[1], state, view)
 }
 
 /// Album-art size shared by the queue panel and the now-playing bar.
@@ -186,13 +186,18 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
     }
 }
 
-fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usize) -> Rect {
+fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> Rect {
     let focused = state.focus == Pane::Tracks;
-    let total = state.tracks.total.max(state.tracks.items.len() as u32);
-    let dur = fmt_duration(state.tracks_duration);
-    let suffix = if state.tracks.has_more() { "+" } else { "" };
-    let loading = if state.tracks.loading { " · loading…" } else { "" };
-    let title = format!("[2] TRACKS · {} tracks · {}{}{}", total, dur, suffix, loading);
+    let title = match &state.view {
+        View::Artist(_) => "[2] ARTIST".to_string(),
+        View::Tracks => {
+            let total = state.tracks.total.max(state.tracks.items.len() as u32);
+            let dur = fmt_duration(state.tracks_duration);
+            let suffix = if state.tracks.has_more() { "+" } else { "" };
+            let loading = if state.tracks.loading { " · loading…" } else { "" };
+            format!("[2] {} · {} tracks · {}{}{}", list_name(state), total, dur, suffix, loading)
+        }
+    };
     let block = pane_block(&title, focused).padding(Padding::horizontal(1));
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -206,6 +211,33 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usize) 
     let list_area = parts[0];
     let np_area = parts[1];
 
+    match &state.view {
+        View::Artist(page) => artist_page(f, list_area, state, page, &mut view.artist),
+        View::Tracks => track_list(f, list_area, state, &mut view.tracks),
+    }
+    now_playing_bar(f, np_area, state);
+    list_area
+}
+
+/// Where the list sits in the trail: "Artist › Album" when opened from an
+/// artist page, otherwise "TRACKS".
+fn list_name(state: &AppState) -> String {
+    let Some(page) = state.back.last().and_then(|a| state.artist_pages.get(a)) else {
+        return "TRACKS".into();
+    };
+    let artist = page.profile.as_ref().map(|p| p.name.as_str()).unwrap_or("Artist");
+    let ctx = state.active_context.as_deref();
+    let leaf = if ctx == Some(page.uri.as_str()) {
+        "Songs"
+    } else {
+        page.releases.items.iter().find(|r| Some(r.uri.as_str()) == ctx).map(|r| r.name.as_str()).unwrap_or("TRACKS")
+    };
+    format!("{artist} › {leaf}")
+}
+
+/// The track list with its column header.
+fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usize) {
+    let focused = state.focus == Pane::Tracks;
     // Below the column header and its rule.
     let visible = list_area.height.saturating_sub(2) as usize;
     let start = scroll(offset, state.tracks.selected, state.tracks.items.len(), visible);
@@ -263,8 +295,135 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usize) 
     }
 
     f.render_widget(Paragraph::new(lines), list_area);
-    now_playing_bar(f, np_area, state);
-    list_area
+}
+
+/// An artist's page: a 3-line header (photo, name, genres, counts), then
+/// one list of their songs and releases under section headings.
+fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, offset: &mut usize) {
+    const HEADER: u16 = 3;
+    if area.height <= HEADER + 1 {
+        return;
+    }
+    let profile = page.profile.as_ref();
+    let name = profile.map(|p| p.name.clone()).unwrap_or_else(|| "…".into());
+    let genres = profile.map(|p| p.genres.iter().take(3).cloned().collect::<Vec<_>>().join(" · ")).unwrap_or_default();
+    let photo = profile.and_then(|p| p.image_url.as_deref()).and_then(|u| state.cover_cache.get(u));
+    let header = Rect { height: HEADER, ..area };
+    artist_header(f, header, photo, [(name, theme::green_bold()), (genres, theme::dim()), (artist_counts(state, page), theme::dim())]);
+
+    let body = Rect { y: area.y + HEADER + 1, height: area.height - HEADER - 1, ..area };
+    let focused = state.focus == Pane::Tracks;
+    let playing = state.playback.track.as_ref();
+    let w = body.width as usize;
+    let (mark_w, time_w, year_w, count_w) = (2, 6, 6, 10);
+    let rest = w.saturating_sub(mark_w + time_w);
+    let shown = &state.tracks.items[..state.tracks.items.len().min(ArtistPage::SONGS)];
+    let longest = shown.iter().map(|t| t.title.width()).max().unwrap_or(0) + 1;
+    let title_w = longest.clamp(rest / 2, rest);
+    let album_w = rest - title_w;
+    let name_w = w.saturating_sub(mark_w + year_w + count_w);
+
+    let mut lines: Vec<Line> = Vec::new();
+    let mut sel_line = 0;
+    let mut choice = 0;
+    for row in page.rows(&state.tracks.items, state.tracks.total) {
+        let (text, is_playing) = match row {
+            ArtistRow::Heading(h) => {
+                if !lines.is_empty() {
+                    lines.push(Line::from(""));
+                }
+                lines.push(Line::from(Span::styled(h, theme::cyan())));
+                continue;
+            }
+            ArtistRow::Song(i) => {
+                let t = &state.tracks.items[i];
+                let on = playing.is_some_and(|p| p.uri == t.uri);
+                let text = format!(
+                    "{}{}{}{}",
+                    cell(if on { "▶" } else { "" }, mark_w),
+                    column(&t.title, title_w),
+                    column(or_placeholder(&t.album), album_w),
+                    rcell(&fmt_duration(t.duration), time_w),
+                );
+                (text, on)
+            }
+            ArtistRow::AllSongs(n) => (format!("{}All {n} songs →", cell("", mark_w)), false),
+            ArtistRow::Release(i) => {
+                let r = &page.releases.items[i];
+                let on = playing.is_some_and(|p| !r.name.is_empty() && p.album == r.name);
+                let year = r.year.map(|y| y.to_string()).unwrap_or_default();
+                let count = plural(r.track_count, "track", "tracks");
+                let text = format!(
+                    "{}{}{}{}",
+                    cell(if on { "▶" } else { "" }, mark_w),
+                    column(&r.name, name_w),
+                    cell(&year, year_w),
+                    rcell(&count, count_w),
+                );
+                (text, on)
+            }
+        };
+        let style = if is_playing {
+            theme::playing()
+        } else if focused && choice == page.selected {
+            theme::selected()
+        } else {
+            theme::white()
+        };
+        if choice == page.selected {
+            sel_line = lines.len();
+        }
+        choice += 1;
+        lines.push(Line::from(Span::styled(text, style)));
+    }
+    if lines.is_empty() || page.releases.loading {
+        lines.push(Line::from(Span::styled("loading…", theme::dim())));
+    }
+
+    let visible = body.height as usize;
+    let start = scroll(offset, sel_line, lines.len(), visible);
+    let lines: Vec<Line> = lines.into_iter().skip(start).take(visible).collect();
+    f.render_widget(Paragraph::new(lines), body);
+}
+
+/// The artist photo, with up to three text lines beside it, top-aligned.
+fn artist_header(f: &mut Frame, area: Rect, photo: Option<&Cover>, rows: [(String, Style); 3]) {
+    // A visual square: cells are about twice as tall as wide.
+    let ph = area.height;
+    let pw = if photo.is_some() { (ph * 2).min(area.width) } else { 0 };
+    if let Some(photo) = photo.filter(|_| pw >= 2) {
+        let lines: Vec<Line> = cover_lines(photo, pw as usize, ph as usize).into_iter().map(Line::from).collect();
+        f.render_widget(Paragraph::new(lines), Rect { width: pw, ..area });
+    }
+    let gap = if pw > 0 { 2 } else { 0 };
+    let text = Rect { x: area.x + pw + gap, width: area.width.saturating_sub(pw + gap), ..area };
+    let lines: Vec<Line> =
+        rows.into_iter().map(|(s, st)| Line::from(Span::styled(cell(&s, text.width as usize), st))).collect();
+    f.render_widget(Paragraph::new(lines), text);
+}
+
+/// "7 albums · 14 singles · Following": whatever is known so far.
+fn artist_counts(state: &AppState, page: &ArtistPage) -> String {
+    let mut parts = Vec::new();
+    if let Some(Some((albums, singles))) = state.discographies.get(&page.uri) {
+        if *albums > 0 {
+            parts.push(plural(*albums, "album", "albums"));
+        }
+        if *singles > 0 {
+            parts.push(plural(*singles, "single", "singles"));
+        }
+    } else if page.releases.total > 0 {
+        // Not all listed yet: the one release call's total, no extra calls.
+        parts.push(plural(page.releases.total, "release", "releases"));
+    }
+    if state.artists.items.iter().any(|a| a.uri == page.uri) {
+        parts.push("Following".into());
+    }
+    parts.join(" · ")
+}
+
+fn plural(n: u32, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// The error, word-wrapped in full, in a box floating at the bottom of `area`.
@@ -365,8 +524,12 @@ fn key_hint(key: &'static str, desc: &'static str) -> [Span<'static>; 4] {
     [Span::styled(key, theme::amber()), Span::raw(" "), Span::styled(desc, theme::dim()), Span::raw("  ")]
 }
 
-fn legend(f: &mut Frame, area: Rect) {
+fn legend(f: &mut Frame, area: Rect, state: &AppState) {
     let mut l = Vec::new();
+    // Going back leads, so it's never cut off on a narrow terminal.
+    if !state.back.is_empty() {
+        l.extend(key_hint("Esc", "Back"));
+    }
     for (k, v) in [
         ("↑/↓", "Move"),
         ("⏎", "Play"),
@@ -473,6 +636,7 @@ pub struct Viewports {
     /// Playlists, artists, albums.
     library: [usize; 3],
     tracks: usize,
+    artist: usize,
     search: usize,
 }
 

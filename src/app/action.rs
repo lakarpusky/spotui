@@ -1,8 +1,10 @@
 //! Actions (everything that can change state) and Effects (I/O the runtime
 //! performs). The reducer maps Action -> Effects; it never does I/O itself.
 
-use super::model::{Album, Artist, Cover, Playlist, SearchCategory, Track, Uri};
-use super::ports::{LengthPage, Page, SearchPage};
+use super::model::{
+    Album, Artist, ArtistProfile, Cover, Playlist, Release, SearchCategory, Track, Uri,
+};
+use super::ports::{ArtistSongs, LengthPage, Page, SearchPage};
 use super::state::Pane;
 
 #[derive(Debug)]
@@ -38,6 +40,13 @@ pub enum Action {
     LoadedArtists(Page<Artist>),
     LoadedAlbums(Page<Album>),
     LoadedTracks(Uri, Page<Track>),
+    LoadedArtist(ArtistProfile),
+    /// A page of an artist's songs, fetched from search offset `offset`.
+    LoadedArtistSongs { uri: Uri, offset: u32, page: ArtistSongs },
+    /// A page of the artist's (first field) releases.
+    LoadedReleases(Uri, Page<Release>),
+    /// Esc: back to the artist page the current list was opened from.
+    Back,
     /// Background results: `None` when the call failed (logged, not shown).
     LoadedPlaylistLengths { uri: Uri, offset: u32, page: Option<LengthPage> },
     LoadedCover(Uri, Cover),
@@ -75,6 +84,9 @@ pub enum Effect {
     FetchArtists { after: Option<Uri> },
     FetchAlbums { offset: u32 },
     FetchTracks { context: Uri, offset: u32 },
+    FetchArtist { uri: Uri },
+    FetchArtistSongs { uri: Uri, name: String, offset: u32 },
+    FetchReleases { uri: Uri, offset: u32 },
     /// Background work (see `is_background`).
     FetchPlaylistLengths { uri: Uri, offset: u32 },
     FetchCover { url: Uri },

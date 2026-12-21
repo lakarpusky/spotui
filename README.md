@@ -49,6 +49,7 @@ doesn't control other devices.
 Tab         cycle panes (library → tracks → now-playing)
 ↑ ↓ (k j)   move selection
 Enter       play track / open playlist, artist or album
+Esc / ⌫     back to the artist page a list was opened from
 < > (, .)   shrink / grow the focused side pane
 Space       play / pause
 n / p       next / previous (p does nothing on the first track)
@@ -146,7 +147,10 @@ full breakdown is in `tasks/00-product.md`.
 - **Not available:** other users' playlists, Spotify's editorial and
   algorithmic playlists (Discover Weekly, Daily Mix…), radio and
   recommendations, related artists, new releases, follower counts.
-- An artist's tracks are the best search matches credited to them; Spotify
+- Opening an artist shows their page: photo, genres, release counts, ten of
+  their songs ("All songs" for the rest), and their albums, singles & EPs,
+  compilations and appearances. Enter opens a release; Esc comes back.
+- An artist's songs are the best search matches credited to them; Spotify
   removed "top tracks" for development-mode apps.
 - Search fetches 10 results at a time; scrolling near the end loads the next
   10, up to 1000.
