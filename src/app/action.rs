@@ -2,7 +2,7 @@
 //! performs). The reducer maps Action -> Effects; it never does I/O itself.
 
 use super::model::{
-    Album, Artist, ArtistProfile, Cover, Playlist, Release, SearchCategory, Track, Uri,
+    Album, Artist, ArtistProfile, Connection, Cover, Playlist, Release, SearchCategory, Track, Uri,
 };
 use super::ports::{ArtistSongs, LengthPage, Page, SearchPage};
 use super::state::Pane;
@@ -56,7 +56,14 @@ pub enum Action {
     #[allow(dead_code)]
     TrackEnded,
     /// librespot reported the track is unavailable / failed to load.
+    /// (Constructed only by the live player's event stream.)
+    #[allow(dead_code)]
     PlaybackFailed(String),
+    /// The streaming connection changed. (Constructed only by the live player.)
+    #[allow(dead_code)]
+    Connection(Connection),
+    /// R: replace the streaming connection with a fresh one.
+    Reconnect,
     /// The OS output volume was read or changed outside spotui (0..=100).
     /// (Constructed only by the live system-volume watcher.)
     #[allow(dead_code)]
@@ -94,7 +101,9 @@ pub enum Effect {
     CreatePlaylist { name: String },
     AddToPlaylist { playlist: Uri, track: Uri },
 
-    Play { context: Uri, track: Uri },
+    /// Load `track` at `position_ms`; `paused` loads it without playing.
+    Play { context: Uri, track: Uri, position_ms: u32, paused: bool },
+    Reconnect,
     Pause,
     Resume,
     Seek { position_ms: u32 },

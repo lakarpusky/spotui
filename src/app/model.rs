@@ -172,6 +172,18 @@ pub enum Loadable<T> {
     Failed(String),
 }
 
+/// The streaming connection to Spotify, as the player reports it.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[allow(dead_code)] // only the live player reports a lost connection
+pub enum Connection {
+    #[default]
+    Online,
+    /// It dropped; automatic attempts are running.
+    Reconnecting,
+    /// The attempts failed. Why, and what to do, for the user.
+    Offline(String),
+}
+
 /// Authoritative playback snapshot, owned by the reducer.
 #[derive(Clone, Debug, Default)]
 pub struct Playback {

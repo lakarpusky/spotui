@@ -8,13 +8,16 @@
 //! control it locally, and advance on its own end-of-track event. This is
 //! independent of the Connect device list — the desktop app can't evict us.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use librespot::core::authentication::Credentials;
 use librespot::core::cache::Cache;
 use librespot::core::config::SessionConfig;
+use librespot::core::error::ErrorKind;
 use librespot::core::session::Session;
 use librespot::core::spotify_id::SpotifyId;
 use librespot::core::SpotifyUri;
@@ -25,7 +28,7 @@ use librespot::playback::mixer::{self, Mixer, MixerConfig};
 use librespot::playback::player::{Player as LibrespotPlayer, PlayerEvent, PlayerEventChannel};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::app::model::Uri;
+use crate::app::model::{Connection, Uri};
 use crate::app::ports::{Player, PortError, PortResult};
 use crate::app::Action;
 
@@ -45,8 +48,106 @@ pub struct Controller {
     mixer: Arc<dyn Mixer>,
     /// When present, volume is the OS volume and the mixer stays at full.
     system_volume: Option<SystemVolume>,
-    // Kept alive so the session's background tasks keep running.
-    _session: Session,
+    /// The streaming connection. Replaced whenever it drops.
+    session: Mutex<Session>,
+    /// Holds the saved login used to reconnect.
+    cache: Cache,
+    /// One reconnect at a time.
+    reconnecting: tokio::sync::Mutex<()>,
+    /// The automatic attempts failed; only R tries again.
+    gave_up: AtomicBool,
+    /// Spotify rejected the saved login; R logs in again in the browser.
+    needs_login: AtomicBool,
+    tx: UnboundedSender<Action>,
+}
+
+/// Seconds to wait before each automatic reconnect attempt (about 50s in
+/// all) before telling the user.
+const RETRY_DELAYS: [u64; 4] = [0, 5, 15, 30];
+
+const LOGIN_REJECTED: &str =
+    "Spotify rejected the saved streaming login, so songs can't play. Press R to log in again in your browser.";
+
+impl Controller {
+    fn session_lost(&self) -> bool {
+        self.session.lock().map(|s| s.is_invalid()).unwrap_or(true)
+    }
+
+    fn report(&self, c: Connection) {
+        let _ = self.tx.send(Action::Connection(c));
+    }
+
+    /// Give the player a new session. librespot can't reuse a closed one, so
+    /// this logs in again with the saved credentials, or, when `allow_login`
+    /// and Spotify rejected them, through the browser. Errors are messages
+    /// for the user.
+    async fn new_session(&self, allow_login: bool) -> Result<(), String> {
+        let saved = self.cache.credentials().filter(|_| !self.needs_login.load(Relaxed));
+        let credentials = match saved {
+            Some(c) => c,
+            None if allow_login => match keymaster_login().await {
+                Ok(token) => Credentials::with_access_token(token),
+                Err(e) => return Err(format!("The browser login didn't finish ({e:#}). Press R to try again.")),
+            },
+            None => return Err(LOGIN_REJECTED.into()),
+        };
+        let session = Session::new(SessionConfig::default(), Some(self.cache.clone()));
+        if let Err(e) = session.connect(credentials, true).await {
+            tracing::warn!(%e, "streaming connect failed");
+            if e.kind == ErrorKind::PermissionDenied {
+                self.needs_login.store(true, Relaxed);
+                return Err(LOGIN_REJECTED.into());
+            }
+            return Err(format!(
+                "Can't reach Spotify's streaming servers ({e}), so songs can't play. Check your internet connection, then press R to reconnect."
+            ));
+        }
+        self.needs_login.store(false, Relaxed);
+        self.gave_up.store(false, Relaxed);
+        self.player.set_session(session.clone());
+        if let Ok(mut current) = self.session.lock() {
+            *current = session;
+        }
+        tracing::info!("connected to Spotify streaming");
+        Ok(())
+    }
+
+    /// After a drop (network, sleep, server restart): a few attempts, then
+    /// explain what's wrong and wait for R.
+    async fn recover(&self) {
+        let _one_at_a_time = self.reconnecting.lock().await;
+        if !self.session_lost() || self.gave_up.load(Relaxed) {
+            return;
+        }
+        self.report(Connection::Reconnecting);
+        let mut why = String::new();
+        for delay in RETRY_DELAYS {
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            match self.new_session(false).await {
+                Ok(()) => return self.report(Connection::Online),
+                Err(e) => why = e,
+            }
+            if self.needs_login.load(Relaxed) {
+                break; // retrying the same rejected login can't help
+            }
+        }
+        self.gave_up.store(true, Relaxed);
+        self.report(Connection::Offline(why));
+    }
+}
+
+/// The connection has no lifespan to renew: librespot keeps it alive with a
+/// ping every 60s and notices a silent loss within 80s. So watch for the drop
+/// and recover within seconds of it.
+fn watch_connection(controller: &Arc<Controller>) {
+    let weak = Arc::downgrade(controller);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let Some(c) = weak.upgrade() else { break };
+            c.recover().await;
+        }
+    });
 }
 
 /// Start playback: connect the session (first run logs in via the browser;
@@ -57,7 +158,7 @@ pub async fn start(tx: UnboundedSender<Action>) -> Result<(Arc<Controller>, Play
     let cache = Cache::new(Some(cache_dir), None, None, None).context("init librespot cache")?;
 
     let cached = cache.credentials();
-    let session = Session::new(SessionConfig::default(), Some(cache));
+    let session = Session::new(SessionConfig::default(), Some(cache.clone()));
 
     let credentials = match cached {
         Some(c) => c,
@@ -80,24 +181,42 @@ pub async fn start(tx: UnboundedSender<Action>) -> Result<(Arc<Controller>, Play
         move || backend(None, AudioFormat::default()),
     );
 
-    let system_volume = SystemVolume::start(tx);
+    let system_volume = SystemVolume::start(tx.clone());
     if system_volume.is_some() {
         mixer.set_volume(u16::MAX);
     }
 
     let events = player.get_player_event_channel();
-    let controller = Arc::new(Controller { player, mixer, system_volume, _session: session });
+    let controller = Arc::new(Controller {
+        player,
+        mixer,
+        system_volume,
+        session: Mutex::new(session),
+        cache,
+        reconnecting: tokio::sync::Mutex::new(()),
+        gave_up: AtomicBool::new(false),
+        needs_login: AtomicBool::new(false),
+        tx,
+    });
+    watch_connection(&controller);
     Ok((controller, events))
 }
 
 /// Forward the player's own events into the app as Actions. The one that
 /// matters is `EndOfTrack` — that's how a track finishing drives the advance to
 /// the next one, with no Web API and no device to lose.
-pub fn forward_player_events(mut events: PlayerEventChannel, tx: UnboundedSender<Action>) {
+pub fn forward_player_events(mut events: PlayerEventChannel, tx: UnboundedSender<Action>, controller: Arc<Controller>) {
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
             let action = match event {
                 PlayerEvent::EndOfTrack { .. } => Some(Action::TrackEnded),
+                // The connection dropped: recover now. The reducer reloads
+                // the track once it's back, instead of skipping through the list.
+                PlayerEvent::Unavailable { .. } | PlayerEvent::Stopped { .. } if controller.session_lost() => {
+                    let c = controller.clone();
+                    tokio::spawn(async move { c.recover().await });
+                    None
+                }
                 PlayerEvent::Unavailable { .. } => Some(Action::PlaybackFailed("track unavailable".into())),
                 PlayerEvent::Stopped { .. } => Some(Action::PlaybackFailed("playback stopped".into())),
                 _ => None,
@@ -118,9 +237,10 @@ fn track_id(uri: &str) -> Option<SpotifyId> {
 
 #[async_trait]
 impl Player for Controller {
-    async fn play(&self, _context: &Uri, track: &Uri) -> PortResult<()> {
+    async fn play(&self, _context: &Uri, track: &Uri, position_ms: u32, paused: bool) -> PortResult<()> {
         let id = track_id(track).ok_or_else(|| PortError::Other("invalid track id".into()))?;
-        self.player.load(SpotifyUri::Track { id }, true, 0);
+        self.connected()?;
+        self.player.load(SpotifyUri::Track { id }, !paused, position_ms);
         Ok(())
     }
     async fn pause(&self) -> PortResult<()> {
@@ -128,6 +248,7 @@ impl Player for Controller {
         Ok(())
     }
     async fn resume(&self) -> PortResult<()> {
+        self.connected()?;
         self.player.play();
         Ok(())
     }
@@ -139,6 +260,30 @@ impl Player for Controller {
         match &self.system_volume {
             Some(os) => os.set(volume),
             None => self.mixer.set_volume((volume as u32 * u16::MAX as u32 / 100) as u16),
+        }
+        Ok(())
+    }
+    /// R: a fresh session now, even if the current one looks alive.
+    async fn reconnect(&self) -> PortResult<()> {
+        let _one_at_a_time = self.reconnecting.lock().await;
+        self.report(Connection::Reconnecting);
+        match self.new_session(true).await {
+            Ok(()) => self.report(Connection::Online),
+            Err(why) => {
+                self.gave_up.store(true, Relaxed);
+                self.report(Connection::Offline(why));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Controller {
+    /// A dropped connection is being recovered; the reducer replays the track
+    /// once it's back, so a call that races the drop just fails.
+    fn connected(&self) -> PortResult<()> {
+        if self.session_lost() {
+            return Err(PortError::Network("lost the connection to Spotify".into()));
         }
         Ok(())
     }

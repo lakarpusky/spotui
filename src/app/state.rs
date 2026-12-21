@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use super::model::{
-    Album, Artist, ArtistProfile, Cover, Loadable, Playback, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
+    Album, Artist, ArtistProfile, Connection, Cover, Loadable, Playback, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
 };
 use super::ports::Page;
 
@@ -397,6 +397,13 @@ pub struct AppState {
     /// the list on screen so browsing never changes it.
     pub playing_context: Option<Uri>,
     pub play_queue: Paged<Track>,
+    /// Tracks that failed to load in a row. Playback stops at a limit instead
+    /// of running through the whole list (e.g. while offline).
+    pub failed_in_row: u8,
+    pub connection: Connection,
+    /// Play once the stream is back: it was playing when it dropped, or a
+    /// track was started meanwhile.
+    pub resume_on_reconnect: bool,
 
     /// Decoded album art keyed by URL. `cover_order` tracks insertion for LRU eviction.
     pub cover_cache: HashMap<Uri, Cover>,
@@ -448,6 +455,9 @@ impl AppState {
             track_cache: TrackCache::default(),
             playing_context: None,
             play_queue: Paged::default(),
+            failed_in_row: 0,
+            connection: Connection::Online,
+            resume_on_reconnect: false,
             cover_cache: HashMap::new(),
             cover_order: VecDeque::new(),
             queue: Vec::new(),

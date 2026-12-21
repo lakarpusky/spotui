@@ -41,6 +41,7 @@ fn pane_keys(_state: &AppState, key: KeyEvent) -> Option<Action> {
         Char('-') | Char('_') => Action::VolumeBy(-5),
         Char('s') => Action::ToggleShuffle,
         Char('r') => Action::CycleRepeat,
+        Char('R') => Action::Reconnect,
 
         Char('/') => Action::OpenSearch,
         Char(':') => Action::OpenCommand,

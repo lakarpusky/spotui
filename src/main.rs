@@ -73,7 +73,7 @@ async fn build_backend(tx: mpsc::UnboundedSender<app::Action>, gate: Arc<gate::R
     // Own the playback: drive librespot's player directly and advance on its
     // end-of-track events, rather than remote-controlling a Connect device.
     let (controller, events) = player::start(tx.clone()).await?;
-    player::forward_player_events(events, tx);
+    player::forward_player_events(events, tx, controller.clone());
 
     let api: Arc<dyn SpotifyApi> = Arc::new(LiveApi::new(web));
     let player: Arc<dyn Player> = controller;

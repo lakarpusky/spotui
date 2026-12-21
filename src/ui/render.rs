@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::model::{Cover, Loadable, SearchCategory};
+use crate::app::model::{Connection, Cover, Loadable, SearchCategory};
 use crate::app::state::{ArtistPage, ArtistRow, Overlay, Pane, View};
 use crate::app::AppState;
 
@@ -35,8 +35,17 @@ pub fn draw(f: &mut Frame, state: &AppState, view: &mut Viewports) {
         command_line(f, rows[1], input);
     }
     // Drawn last so it floats over the list and any overlay.
-    if let Some(err) = &state.last_error {
-        error_toast(f, list_area, err);
+    if let Some(msg) = connection_notice(state).or(state.last_error.as_deref()) {
+        error_toast(f, list_area, msg);
+    }
+}
+
+/// Stays up until the stream is back, over any other error.
+fn connection_notice(state: &AppState) -> Option<&str> {
+    match &state.connection {
+        Connection::Online => None,
+        Connection::Reconnecting => Some("Lost the connection to Spotify. Reconnecting…"),
+        Connection::Offline(why) => Some(why),
     }
 }
 
@@ -530,6 +539,9 @@ fn legend(f: &mut Frame, area: Rect, state: &AppState) {
     if !state.back.is_empty() {
         l.extend(key_hint("Esc", "Back"));
     }
+    // Resize's place goes to Reconnect while offline.
+    let (k7, v7) =
+        if matches!(state.connection, Connection::Offline(_)) { ("R", "Reconnect") } else { ("</>", "Resize") };
     for (k, v) in [
         ("↑/↓", "Move"),
         ("⏎", "Play"),
@@ -537,7 +549,7 @@ fn legend(f: &mut Frame, area: Rect, state: &AppState) {
         ("n/p", "Skip"),
         ("s/r", "Shuffle/Repeat"),
         ("+/-", "Volume"),
-        ("</>", "Resize"),
+        (k7, v7),
         ("/", "Search"),
         (":", "Commands"),
     ] {

@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{anyhow, Context, Result};
 use librespot::oauth::{OAuthClientBuilder, OAuthToken};
@@ -49,16 +49,42 @@ pub async fn login(client_id: &str, gate: Arc<RateGate>) -> Result<Arc<WebAuth>>
     let cache = config_dir()?.join("web.json");
     let token = reuse_or_login(client_id, &cache).await?;
     save_refresh(&cache, &token.refresh_token);
+    let expires = expiry(&token);
     let dir = config_dir()?;
-    Ok(Arc::new(WebAuth::new(
+    let auth = Arc::new(WebAuth::new(
         client_id.to_string(),
         token.access_token,
         token.refresh_token,
+        expires,
         cache,
         dir.join("rate_limits.json"),
         gate,
         DiskCache::open(&dir.join("cache")),
-    )))
+    ));
+    keep_fresh(&auth);
+    Ok(auth)
+}
+
+/// Refresh the Web API token this long before it expires, so no call ever
+/// meets an expired one.
+const REFRESH_AHEAD: Duration = Duration::from_secs(120);
+
+/// When `tok` expires, on the wall clock: `Instant` stops while the Mac
+/// sleeps, so it would think the token fresher than it is after a nap.
+fn expiry(tok: &OAuthToken) -> SystemTime {
+    SystemTime::now() + tok.expires_at.saturating_duration_since(Instant::now())
+}
+
+/// Check every 30s, so the token is renewed even while nothing calls the API.
+fn keep_fresh(auth: &Arc<WebAuth>) {
+    let weak = Arc::downgrade(auth);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let Some(auth) = weak.upgrade() else { break };
+            auth.refresh_if_due().await;
+        }
+    });
 }
 
 /// A cached refresh token means a silent token mint; otherwise, the browser.
@@ -120,6 +146,9 @@ pub struct WebAuth {
     cache: PathBuf,
     token: RwLock<String>,
     refresh_token: RwLock<String>,
+    expires: RwLock<SystemTime>,
+    /// One refresh at a time: Spotify may rotate the refresh token.
+    refreshing: tokio::sync::Mutex<()>,
     /// Endpoints Spotify has blocked for longer than a retry, with when the
     /// block lifts. Saved to `blocks_file`, so a restart doesn't knock on a
     /// blocked endpoint again: calling it during a block may extend it.
@@ -219,6 +248,7 @@ impl WebAuth {
         client_id: String,
         token: String,
         refresh_token: String,
+        expires: SystemTime,
         cache: PathBuf,
         blocks_file: PathBuf,
         gate: Arc<RateGate>,
@@ -235,6 +265,8 @@ impl WebAuth {
             cache,
             token: RwLock::new(token),
             refresh_token: RwLock::new(refresh_token),
+            expires: RwLock::new(expires),
+            refreshing: tokio::sync::Mutex::new(()),
             blocks: std::sync::Mutex::new(load_blocks(&blocks_file)),
             blocks_file,
             calls: Default::default(),
@@ -264,6 +296,20 @@ impl WebAuth {
         if let Ok(mut blocks) = self.blocks.lock() {
             blocks.insert(endpoint.to_string(), SystemTime::now() + Duration::from_secs(secs));
             save_blocks(&self.blocks_file, &blocks);
+        }
+    }
+
+    async fn refresh_if_due(&self) {
+        let due = |at: SystemTime| SystemTime::now() + REFRESH_AHEAD >= at;
+        if !due(*self.expires.read().await) {
+            return;
+        }
+        let _one_at_a_time = self.refreshing.lock().await;
+        if due(*self.expires.read().await) {
+            match self.refresh().await {
+                Ok(()) => tracing::info!("refreshed the Web API token"),
+                Err(e) => tracing::warn!(%e, "Web API token refresh failed"),
+            }
         }
     }
 
@@ -311,6 +357,7 @@ impl WebAuth {
             tracing::debug!(endpoint, "skipped: blocked by Spotify");
             return Err(blocked(&endpoint, left));
         }
+        self.refresh_if_due().await;
         self.count(&endpoint);
         tracing::debug!(%method, endpoint, "web api call");
         for attempt in 0..2u8 {
@@ -376,6 +423,7 @@ impl WebAuth {
     async fn refresh(&self) -> PortResult<()> {
         let refresh = self.refresh_token.read().await.clone();
         let tok = refresh_token(&self.client_id, &refresh).await.map_err(|_| PortError::Unauthorized)?;
+        *self.expires.write().await = expiry(&tok);
         *self.token.write().await = tok.access_token;
         if !tok.refresh_token.is_empty() {
             *self.refresh_token.write().await = tok.refresh_token.clone();

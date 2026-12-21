@@ -14,7 +14,7 @@ use super::model::{
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)] // some variants are only constructed by the live adapters
 pub enum PortError {
-    #[error("auth expired")]
+    #[error("Spotify login expired; restart spotui to log in again")]
     Unauthorized,
     #[error("premium required")]
     PremiumRequired,
@@ -92,11 +92,15 @@ pub trait SpotifyApi: Send + Sync {
 /// shuffle, repeat) is owned by the reducer, so it isn't part of this port.
 #[async_trait]
 pub trait Player: Send + Sync {
-    /// Start playback of `track`. `context` is informational; the reducer
-    /// picks every next track itself.
-    async fn play(&self, context: &Uri, track: &Uri) -> PortResult<()>;
+    /// Load `track` at `position_ms`, playing unless `paused`. `context` is
+    /// informational; the reducer picks every next track itself.
+    async fn play(&self, context: &Uri, track: &Uri, position_ms: u32, paused: bool) -> PortResult<()>;
     async fn pause(&self) -> PortResult<()>;
     async fn resume(&self) -> PortResult<()>;
     async fn seek(&self, position_ms: u32) -> PortResult<()>;
     async fn set_volume(&self, volume: u8) -> PortResult<()>;
+    /// Replace the streaming connection with a fresh one, logging in again
+    /// if Spotify rejected the saved login. Progress arrives as
+    /// `Action::Connection`.
+    async fn reconnect(&self) -> PortResult<()>;
 }

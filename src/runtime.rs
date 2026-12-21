@@ -104,7 +104,13 @@ impl Runtime {
                         _ => {}
                     }
                 }
-                Some(action) = rx.recv() => self.apply(action),
+                Some(action) = rx.recv() => {
+                    // A browser login prints its URL over the screen; repaint it all.
+                    if matches!(action, Action::Connection(_)) {
+                        terminal.clear()?;
+                    }
+                    self.apply(action)
+                }
                 _ = tick.tick() => self.apply(Action::Tick),
             }
 
@@ -218,7 +224,8 @@ async fn dispatch(
         CreatePlaylist { name } => fire(api.create_playlist(name).await.map(|_| ())),
         AddToPlaylist { playlist, track } => fire(api.add_to_playlist(playlist, track).await),
 
-        Play { context, track } => fire(player.play(context, track).await),
+        Play { context, track, position_ms, paused } => fire(player.play(context, track, *position_ms, *paused).await),
+        Reconnect => fire(player.reconnect().await),
         Pause => fire(player.pause().await),
         Resume => fire(player.resume().await),
         Seek { position_ms } => fire(player.seek(*position_ms).await),

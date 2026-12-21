@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use super::action::{Action, Effect};
-use super::model::{self, Loadable, RepeatMode, Track, Uri};
+use super::model::{self, Connection, Loadable, RepeatMode, Track, Uri};
 use super::ports::{ArtistSongs, LengthPage, Page};
 use super::state::{step, AppState, ArtistPage, ArtistRow, Background, LibraryMode, Overlay, Paged, Pane, View};
 
@@ -23,6 +23,8 @@ const BACKGROUND_WINDOW: usize = 25;
 const LENGTH_MAX_TRACKS: u32 = 2000;
 /// Artist pages kept for instant revisits.
 const ARTIST_PAGES_CAP: usize = 16;
+/// Tracks that may fail to load in a row before playback stops.
+const MAX_FAILED_IN_ROW: u8 = 3;
 
 fn set_error(state: &mut AppState, msg: String) {
     let msg = if msg.trim().is_empty() { "Something went wrong, and Spotify gave no details.".into() } else { msg };
@@ -79,6 +81,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         MoveSelection(delta) => move_selection(state, delta),
         ActivateSelection => activate(state),
 
+        // No stream to drive: remember the choice for when it's back.
+        TogglePlay if state.connection != model::Connection::Online => {
+            state.resume_on_reconnect = !state.resume_on_reconnect;
+            vec![]
+        }
         TogglePlay => {
             // Reducer owns the decision; the port has explicit pause/resume.
             if state.playback.is_playing {
@@ -286,7 +293,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             vec![]
         }
-        TrackEnded => advance(state),
         LoadedArtist(profile) => {
             let image = profile.image_url.clone();
             let uri = profile.uri.clone();
@@ -317,11 +323,28 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             Some(uri) => open_artist(state, uri),
             None => vec![],
         },
+        TrackEnded => {
+            state.failed_in_row = 0;
+            advance(state)
+        }
+        Connection(c) => connection_changed(state, c),
+        Reconnect => vec![Effect::Reconnect],
+        // The stream is down: failures are expected, and nothing should skip.
+        PlaybackFailed(_) if state.connection != model::Connection::Online => vec![],
         PlaybackFailed(msg) => {
             set_error(state, format!("playback failed: {msg}"));
-            // Unavailable/stopped: skip to the next track instead of stalling.
+            // Unavailable/stopped: skip to the next track instead of stalling,
+            // but not through the whole list when nothing can play.
             if msg.contains("unavailable") || msg.contains("stopped") {
-                return advance(state);
+                state.failed_in_row += 1;
+                if state.failed_in_row < MAX_FAILED_IN_ROW {
+                    return advance(state);
+                }
+                state.failed_in_row = 0;
+                set_error(
+                    state,
+                    "Several tracks in a row couldn't play. Check your connection, press R for a fresh connection to Spotify, then play a track again.".into(),
+                );
             }
             state.playback.is_playing = false;
             state.playback.progress = state.display_progress();
@@ -449,7 +472,14 @@ fn start_track(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
     state.playback.progress = Duration::ZERO;
     state.last_sync = Instant::now();
     state.queue = upcoming(state, 10);
-    let mut effects = vec![Effect::Play { context, track: t.uri.clone() }];
+    let mut effects = Vec::new();
+    if state.connection == Connection::Online {
+        effects.push(Effect::Play { context, track: t.uri.clone(), position_ms: 0, paused: false });
+    } else {
+        // It plays once the stream is back.
+        state.playback.is_playing = false;
+        state.resume_on_reconnect = true;
+    }
     if let Some(e) = want_cover(state, t.cover_url.as_deref()) {
         effects.push(e);
     }
@@ -459,8 +489,38 @@ fn start_track(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
     effects
 }
 
+/// The stream dropped or came back. While it's down the progress bar holds
+/// still; once it's back the track reloads where it stopped, because the new
+/// connection has nothing loaded.
+fn connection_changed(state: &mut AppState, c: Connection) -> Vec<Effect> {
+    let was_online = state.connection == Connection::Online;
+    if was_online && c != Connection::Online {
+        state.playback.progress = state.display_progress();
+        state.last_sync = Instant::now();
+        state.resume_on_reconnect = state.playback.is_playing;
+        state.playback.is_playing = false;
+    }
+    let back_online = !was_online && c == Connection::Online;
+    state.connection = c;
+    if !back_online {
+        return vec![];
+    }
+    state.failed_in_row = 0;
+    let play = std::mem::take(&mut state.resume_on_reconnect);
+    let Some(t) = state.playback.track.clone() else { return vec![] };
+    state.playback.is_playing = play;
+    state.last_sync = Instant::now();
+    vec![Effect::Play {
+        context: state.playing_context.clone().unwrap_or_default(),
+        track: t.uri,
+        position_ms: state.playback.progress.as_millis() as u32,
+        paused: !play,
+    }]
+}
+
 /// Start `t` from the list on screen: that list becomes the play queue.
 fn play_from_view(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
+    state.failed_in_row = 0;
     state.playing_context = Some(context.clone());
     state.play_queue = Paged { items: state.tracks.items.clone(), total: state.tracks.total, selected: 0, loading: false };
     state.pending_advance = false;
@@ -1191,6 +1251,84 @@ mod tests {
         let fx = reduce(&mut s, Action::LoadedTracks(CTX.into(), page_at(vec![track(3), track(4)], 5, 3)));
         assert!(s.tracks.items.is_empty(), "the page belongs to the queue, not the list on screen");
         assert_eq!(played(&fx), Some("spotify:track:3"));
+    }
+
+    #[test]
+    fn playback_stops_after_three_tracks_fail_in_a_row() {
+        let mut s = state_with(5, 5, 0);
+        s.playback.is_playing = true;
+        let failed = || Action::PlaybackFailed("track unavailable".into());
+        assert_eq!(played(&reduce(&mut s, failed())), Some("spotify:track:1"));
+        assert_eq!(played(&reduce(&mut s, failed())), Some("spotify:track:2"));
+        assert!(reduce(&mut s, failed()).is_empty(), "third failure stops");
+        assert!(!s.playback.is_playing);
+        assert!(s.last_error.as_deref().is_some_and(|e| e.contains("connection")));
+    }
+
+    fn reloaded(effects: &[Effect]) -> Option<(&str, u32, bool)> {
+        effects.iter().find_map(|e| match e {
+            Effect::Play { track, position_ms, paused, .. } => Some((track.as_str(), *position_ms, *paused)),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_dropped_stream_resumes_the_track_where_it_stopped() {
+        let mut s = state_with(5, 5, 2);
+        s.playback.is_playing = true;
+        s.playback.progress = Duration::from_secs(42);
+        s.last_sync = Instant::now();
+        reduce(&mut s, Action::Connection(Connection::Reconnecting));
+        assert!(!s.playback.is_playing, "the bar holds still while down");
+        let held = s.playback.progress;
+        let fx = reduce(&mut s, Action::Connection(Connection::Online));
+        assert_eq!(reloaded(&fx), Some(("spotify:track:2", held.as_millis() as u32, false)));
+        assert!(s.playback.is_playing);
+    }
+
+    #[test]
+    fn a_paused_track_reloads_paused_after_a_drop() {
+        let mut s = state_with(5, 5, 2);
+        s.playback.progress = Duration::from_secs(10);
+        reduce(&mut s, Action::Connection(Connection::Reconnecting));
+        reduce(&mut s, Action::Connection(Connection::Offline("no network".into())));
+        let fx = reduce(&mut s, Action::Connection(Connection::Online));
+        assert_eq!(reloaded(&fx), Some(("spotify:track:2", 10_000, true)));
+        assert!(!s.playback.is_playing);
+    }
+
+    #[test]
+    fn a_track_started_while_offline_plays_once_reconnected() {
+        let mut s = state_with(5, 5, 0);
+        reduce(&mut s, Action::Connection(Connection::Offline("no network".into())));
+        assert!(played(&reduce(&mut s, Action::Next)).is_none(), "nothing to play on");
+        let fx = reduce(&mut s, Action::Connection(Connection::Online));
+        assert_eq!(reloaded(&fx), Some(("spotify:track:1", 0, false)));
+    }
+
+    #[test]
+    fn failures_while_offline_dont_skip() {
+        let mut s = state_with(5, 5, 0);
+        reduce(&mut s, Action::Connection(Connection::Reconnecting));
+        let fx = reduce(&mut s, Action::PlaybackFailed("track unavailable".into()));
+        assert!(fx.is_empty());
+        assert_eq!(s.playback.track.as_ref().map(|t| t.uri.as_str()), Some("spotify:track:0"));
+    }
+
+    #[test]
+    fn r_asks_the_player_for_a_fresh_connection() {
+        let mut s = AppState::new();
+        assert!(matches!(reduce(&mut s, Action::Reconnect)[..], [Effect::Reconnect]));
+    }
+
+    #[test]
+    fn a_finished_track_resets_the_failure_count() {
+        let mut s = state_with(6, 6, 0);
+        let failed = || Action::PlaybackFailed("track unavailable".into());
+        reduce(&mut s, failed());
+        reduce(&mut s, failed());
+        reduce(&mut s, Action::TrackEnded);
+        assert!(played(&reduce(&mut s, failed())).is_some(), "count started over");
     }
 
     #[test]
