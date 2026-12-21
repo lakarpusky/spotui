@@ -262,6 +262,10 @@ pub struct AppState {
     /// Running sum of loaded track durations. Grows as pages arrive.
     pub tracks_duration: std::time::Duration,
     pub track_cache: TrackCache,
+    /// What plays next: the list playback was started from, kept apart from
+    /// the list on screen so browsing never changes it.
+    pub playing_context: Option<Uri>,
+    pub play_queue: Paged<Track>,
 
     /// Decoded album art keyed by URL. `cover_order` tracks insertion for LRU eviction.
     pub cover_cache: HashMap<Uri, Cover>,
@@ -273,7 +277,7 @@ pub struct AppState {
     /// page boundary).
     pub pending_advance: bool,
 
-    /// Shuffled play order of the currently loaded tracks (indices).
+    /// Shuffled play order of the play queue (indices).
     /// Empty when shuffle is off. Regenerated on toggle and when more tracks arrive.
     pub shuffle_order: Vec<usize>,
     pub shuffle_cursor: usize,
@@ -306,6 +310,8 @@ impl AppState {
             tracks: Paged::default(),
             tracks_duration: std::time::Duration::ZERO,
             track_cache: TrackCache::default(),
+            playing_context: None,
+            play_queue: Paged::default(),
             cover_cache: HashMap::new(),
             cover_order: VecDeque::new(),
             queue: Vec::new(),

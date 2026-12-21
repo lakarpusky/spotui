@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::action::{Action, Effect};
 use super::model::{self, Loadable, RepeatMode, Track, Uri};
-use super::ports::LengthPage;
+use super::ports::{LengthPage, Page};
 use super::state::{step, AppState, Background, LibraryMode, Overlay, Paged, Pane};
 
 const LOAD_MARGIN: usize = 10;
@@ -199,29 +199,35 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             covers
         }
         LoadedTracks(ctx, p) => {
-            // Ignore stale pages that arrived after the user switched context.
-            if state.active_context.as_deref() != Some(ctx.as_str()) && !state.pending_advance {
+            // A page joins a list only if it continues it, so a stale page
+            // (the user switched lists meanwhile) or a repeated one is dropped.
+            let continues = |list: &Paged<Track>| p.offset as usize == list.items.len();
+            let for_view = state.active_context.as_deref() == Some(ctx.as_str()) && continues(&state.tracks);
+            let for_queue = state.playing_context.as_deref() == Some(ctx.as_str()) && continues(&state.play_queue);
+            if !for_view && !for_queue {
                 return vec![];
             }
-            let was_pending = state.pending_advance;
             let first_page = p.offset == 0;
-            state.tracks.absorb(p);
-            if state.active_context.as_deref() == Some(ctx.as_str()) {
-                remember(state, first_page);
-            }
-            state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
-            // A fully loaded playlist gives its exact stats for free.
-            if !state.tracks.has_more() {
-                if let Some(pl) = state.playlists.items.iter_mut().find(|pl| pl.uri == ctx) {
-                    pl.track_count = state.tracks.items.len() as u32;
-                    state.playlist_lengths.put(&ctx, Some(state.tracks_duration));
+            if for_queue {
+                state.play_queue.absorb(Page { items: p.items.clone(), offset: p.offset, total: p.total });
+                if state.playback.shuffle {
+                    rebuild_shuffle_order(state);
                 }
             }
-            state.last_error = None;
-            if state.playback.shuffle {
-                rebuild_shuffle_order(state);
+            if for_view {
+                state.tracks.absorb(p);
+                remember(state, first_page);
+                state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
+                // A fully loaded playlist gives its exact stats for free.
+                if !state.tracks.has_more() {
+                    if let Some(pl) = state.playlists.items.iter_mut().find(|pl| pl.uri == ctx) {
+                        pl.track_count = state.tracks.items.len() as u32;
+                        state.playlist_lengths.put(&ctx, Some(state.tracks_duration));
+                    }
+                }
+                state.last_error = None;
             }
-            if was_pending {
+            if for_queue && state.pending_advance {
                 state.pending_advance = false;
                 return advance(state);
             }
@@ -302,6 +308,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         PortFailed(msg) => {
             state.tracks.loading = false;
+            state.play_queue.loading = false;
+            state.pending_advance = false;
             state.playlists.loading = false;
             if let Overlay::Search { results, loading_more, .. } = &mut state.overlay {
                 *loading_more = false;
@@ -439,9 +447,21 @@ fn start_track(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
     effects
 }
 
-/// Upcoming tracks after the current one, in list order.
+/// Start `t` from the list on screen: that list becomes the play queue.
+fn play_from_view(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
+    state.playing_context = Some(context.clone());
+    state.play_queue = Paged { items: state.tracks.items.clone(), total: state.tracks.total, selected: 0, loading: false };
+    state.pending_advance = false;
+    state.playback.track = Some(t.clone());
+    if state.playback.shuffle {
+        rebuild_shuffle_order(state);
+    }
+    start_track(state, context, t)
+}
+
+/// Upcoming tracks after the current one, in queue order.
 fn upcoming(state: &AppState, n: usize) -> Vec<Track> {
-    let items = &state.tracks.items;
+    let items = &state.play_queue.items;
     let start = state
         .playback
         .track
@@ -452,10 +472,10 @@ fn upcoming(state: &AppState, n: usize) -> Vec<Track> {
     items.iter().skip(start).take(n).cloned().collect()
 }
 
-/// Rebuilds the shuffled index order from the currently loaded tracks.
+/// Rebuilds the shuffled index order of the play queue.
 /// Places the current track (if any) at the front so we don't immediately re-pick it.
 fn rebuild_shuffle_order(state: &mut AppState) {
-    let len = state.tracks.items.len();
+    let len = state.play_queue.items.len();
     if len == 0 {
         state.shuffle_order.clear();
         state.shuffle_cursor = 0;
@@ -468,7 +488,7 @@ fn rebuild_shuffle_order(state: &mut AppState) {
         order.swap(i, j);
     }
     if let Some(cur) = &state.playback.track {
-        if let Some(pos) = state.tracks.items.iter().position(|t| t.uri == cur.uri) {
+        if let Some(pos) = state.play_queue.items.iter().position(|t| t.uri == cur.uri) {
             if let Some(idx) = order.iter().position(|&i| i == pos) {
                 order.swap(0, idx);
             }
@@ -478,10 +498,10 @@ fn rebuild_shuffle_order(state: &mut AppState) {
     state.shuffle_cursor = 0;
 }
 
-/// The track `delta` places from the current one.
+/// The track `delta` places from the current one in the play queue.
 /// Returns None if we need more tracks from the API.
 fn next_track(state: &AppState, delta: i32) -> Option<Track> {
-    let items = &state.tracks.items;
+    let items = &state.play_queue.items;
     if items.is_empty() {
         return None;
     }
@@ -513,12 +533,12 @@ fn skip(state: &mut AppState, delta: i32) -> Vec<Effect> {
         state.shuffle_cursor = (state.shuffle_cursor + 1).min(state.shuffle_order.len().saturating_sub(1));
     }
 
-    match (state.active_context.clone(), next_track(state, delta)) {
+    match (state.playing_context.clone(), next_track(state, delta)) {
         (Some(ctx), Some(t)) => start_track(state, ctx, t),
-        (Some(ctx), None) if delta > 0 && state.tracks.has_more() && !state.tracks.loading => {
+        (Some(ctx), None) if delta > 0 && state.play_queue.has_more() && !state.play_queue.loading => {
             state.pending_advance = true;
-            state.tracks.loading = true;
-            vec![Effect::FetchTracks { context: ctx, offset: state.tracks.items.len() as u32 }]
+            state.play_queue.loading = true;
+            vec![Effect::FetchTracks { context: ctx, offset: state.play_queue.items.len() as u32 }]
         }
         _ => vec![],
     }
@@ -527,7 +547,7 @@ fn skip(state: &mut AppState, delta: i32) -> Vec<Effect> {
 /// Fired when the player finishes a track: advance per repeat mode, or stop at
 /// the end of the list. Requests the next page when the loaded list is exhausted.
 fn advance(state: &mut AppState) -> Vec<Effect> {
-    let Some(ctx) = state.active_context.clone() else { return vec![] };
+    let Some(ctx) = state.playing_context.clone() else { return vec![] };
     if state.playback.repeat == RepeatMode::Track {
         if let Some(t) = state.playback.track.clone() {
             return start_track(state, ctx, t);
@@ -539,13 +559,13 @@ fn advance(state: &mut AppState) -> Vec<Effect> {
         }
         return start_track(state, ctx, t);
     }
-    if state.tracks.has_more() && !state.tracks.loading {
+    if state.play_queue.has_more() && !state.play_queue.loading {
         state.pending_advance = true;
-        state.tracks.loading = true;
-        return vec![Effect::FetchTracks { context: ctx, offset: state.tracks.items.len() as u32 }];
+        state.play_queue.loading = true;
+        return vec![Effect::FetchTracks { context: ctx, offset: state.play_queue.items.len() as u32 }];
     }
     if state.playback.repeat == RepeatMode::Context {
-        if let Some(t) = state.tracks.items.first().cloned() {
+        if let Some(t) = state.play_queue.items.first().cloned() {
             return start_track(state, ctx, t);
         }
     }
@@ -620,7 +640,7 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                     state.tracks_duration = tracks.iter().map(|t| t.duration).sum();
                     state.active_context = Some("spotui:search".into());
                     state.overlay = Overlay::None;
-                    return start_track(state, "spotui:search".into(), t);
+                    return play_from_view(state, "spotui:search".into(), t);
                 }
             }
             crate::app::model::SearchResults::Artists(items) => {
@@ -645,7 +665,7 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
             if let (Some(ctx), Some(t)) =
                 (state.active_context.clone(), state.tracks.items.get(state.tracks.selected).cloned())
             {
-                return start_track(state, ctx, t);
+                return play_from_view(state, ctx, t);
             }
         }
         Pane::Library => {
@@ -671,9 +691,6 @@ fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     if let Some(hit) = state.track_cache.fresh(&uri).cloned() {
         state.tracks = Paged { items: hit.items, total: hit.total, selected: hit.selected, loading: false };
         state.tracks_duration = hit.duration;
-        if state.playback.shuffle {
-            rebuild_shuffle_order(state);
-        }
         return vec![];
     }
     state.tracks = Paged::default();
@@ -809,11 +826,18 @@ mod tests {
         Page { items, offset: 0, total }
     }
 
-    /// `loaded` tracks of `total` in CTX, playing index `playing`, paused at 0s.
+    fn page_at<T>(items: Vec<T>, total: u32, offset: u32) -> Page<T> {
+        Page { items, offset, total }
+    }
+
+    /// `loaded` tracks of `total` in CTX, shown and queued, playing index
+    /// `playing`, paused at 0s.
     fn state_with(loaded: usize, total: u32, playing: usize) -> AppState {
         let mut s = AppState::new();
         s.active_context = Some(CTX.into());
         s.tracks.absorb(page((0..loaded).map(track).collect(), total));
+        s.playing_context = Some(CTX.into());
+        s.play_queue.absorb(page((0..loaded).map(track).collect(), total));
         s.playback.track = Some(track(playing));
         s
     }
@@ -871,7 +895,7 @@ mod tests {
         assert_eq!(fetched_tracks_at(&fx), Some(3));
         assert!(s.pending_advance);
 
-        let fx = reduce(&mut s, Action::LoadedTracks(CTX.into(), page(vec![track(3), track(4)], 5)));
+        let fx = reduce(&mut s, Action::LoadedTracks(CTX.into(), page_at(vec![track(3), track(4)], 5, 3)));
         assert_eq!(played(&fx), Some("spotify:track:3"));
         assert!(!s.pending_advance);
     }
@@ -968,15 +992,43 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "B4: stale page is absorbed while pending_advance is set"]
     fn stale_tracks_page_is_ignored_during_pending_advance() {
         let mut s = state_with(3, 5, 2);
         reduce(&mut s, Action::TrackEnded);
         assert!(s.pending_advance);
         s.active_context = Some("spotify:playlist:other".into());
         s.tracks = Default::default();
-        reduce(&mut s, Action::LoadedTracks(CTX.into(), page(vec![track(3), track(4)], 5)));
-        assert!(s.tracks.items.is_empty());
+        let fx = reduce(&mut s, Action::LoadedTracks(CTX.into(), page_at(vec![track(3), track(4)], 5, 3)));
+        assert!(s.tracks.items.is_empty(), "the page belongs to the queue, not the list on screen");
+        assert_eq!(played(&fx), Some("spotify:track:3"));
+    }
+
+    #[test]
+    fn browsing_another_list_keeps_playing_the_queue() {
+        let other = "spotify:artist:other";
+        let mut s = state_with(3, 3, 0);
+        s.playlists.absorb(page(vec![playlist(other)], 1));
+        s.focus = Pane::Library;
+        reduce(&mut s, Action::ActivateSelection);
+        reduce(&mut s, Action::LoadedTracks(other.into(), page(vec![track(10), track(11)], 2)));
+        assert_eq!(s.tracks.items.len(), 2, "the artist is on screen");
+
+        assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:1"));
+        assert_eq!(played(&reduce(&mut s, Action::Next)), Some("spotify:track:2"));
+        assert_eq!(played(&reduce(&mut s, Action::Previous)), Some("spotify:track:1"));
+    }
+
+    #[test]
+    fn playing_from_a_list_makes_it_the_queue() {
+        let other = "spotify:artist:other";
+        let mut s = state_with(3, 3, 0);
+        s.active_context = Some(other.into());
+        s.tracks = Default::default();
+        s.tracks.absorb(page(vec![track(10), track(11)], 2));
+        s.focus = Pane::Tracks;
+        reduce(&mut s, Action::ActivateSelection);
+        assert_eq!(s.playing_context.as_deref(), Some(other));
+        assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:11"));
     }
 
     #[test]
