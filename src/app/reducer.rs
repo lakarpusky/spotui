@@ -754,6 +754,7 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                     state.tracks_duration = tracks.iter().map(|t| t.duration).sum();
                     state.active_context = Some("spotui:search".into());
                     state.overlay = Overlay::None;
+                    state.focus = Pane::Tracks;
                     return play_from_view(state, "spotui:search".into(), t);
                 }
             }
@@ -804,6 +805,8 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
 /// Esc has no artist page to go back to.
 fn open_root(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     state.back.clear();
+    // What was opened gets the keys, so the user can move in it at once.
+    state.focus = Pane::Tracks;
     if uri.starts_with("spotify:artist:") {
         open_artist(state, uri)
     } else {
@@ -1389,6 +1392,22 @@ mod tests {
     }
 
     #[test]
+    fn opening_an_item_moves_the_keys_to_it() {
+        let mut s = AppState::new();
+        s.playlists.absorb(page(vec![playlist("spotify:playlist:p")], 1));
+        s.focus = Pane::Library;
+        reduce(&mut s, Action::ActivateSelection);
+        assert_eq!(s.focus, Pane::Tracks, "a playlist");
+
+        s.artists.absorb(page(vec![artist(ARTIST)], 1));
+        s.lib_mode = LibraryMode::Artists;
+        s.focus = Pane::Library;
+        reduce(&mut s, Action::ActivateSelection);
+        assert!(matches!(s.view, View::Artist(_)));
+        assert_eq!(s.focus, Pane::Tracks, "an artist page");
+    }
+
+    #[test]
     fn g_with_nothing_playing_does_nothing() {
         let mut s = AppState::new();
         assert!(reduce(&mut s, Action::GoToPlaying).is_empty());
@@ -1672,6 +1691,7 @@ mod tests {
     }
 
     fn open(s: &mut AppState, index: usize) -> Vec<Effect> {
+        s.focus = Pane::Library;
         s.playlists.selected = index;
         reduce(s, Action::ActivateSelection)
     }
