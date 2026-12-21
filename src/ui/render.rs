@@ -337,7 +337,9 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
     let focused = state.focus == Pane::Tracks;
     let playing = state.playback.track.as_ref();
     let w = body.width as usize;
-    let (mark_w, time_w, year_w, count_w) = (2, 6, 6, 10);
+    // Same # column as the track list, so songs and releases line up with it.
+    // No ARTIST column: every song here is theirs.
+    let (mark_w, time_w, year_w, count_w) = (4, 6, 6, 10);
     let rest = w.saturating_sub(mark_w + time_w);
     let shown = &state.tracks.items[..state.tracks.items.len().min(ArtistPage::SONGS)];
     let longest = shown.iter().map(|t| t.title.width()).max().unwrap_or(0) + 1;
@@ -348,7 +350,19 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
     let mut lines: Vec<Line> = Vec::new();
     let mut sel_line = 0;
     let mut choice = 0;
+    let mut song_columns = false;
     for row in page.rows(&state.tracks.items, state.tracks.total) {
+        // The songs play in place, so they read as a track list: column header first.
+        if matches!(row, ArtistRow::Song(_)) && !std::mem::replace(&mut song_columns, true) {
+            let header = format!(
+                "{}{}{}{}",
+                cell("#", mark_w),
+                column("TITLE", title_w),
+                column("ALBUM", album_w),
+                rcell("TIME", time_w),
+            );
+            lines.push(Line::from(Span::styled(header, theme::dim())));
+        }
         let (text, is_playing) = match row {
             ArtistRow::Heading(h) => {
                 if !lines.is_empty() {
@@ -360,9 +374,10 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
             ArtistRow::Song(i) => {
                 let t = &state.tracks.items[i];
                 let on = playing.is_some_and(|p| p.uri == t.uri);
+                let num = if on { "▶".to_string() } else { (i + 1).to_string() };
                 let text = format!(
                     "{}{}{}{}",
-                    cell(if on { "▶" } else { "" }, mark_w),
+                    cell(&num, mark_w),
                     column(&t.title, title_w),
                     column(or_placeholder(&t.album), album_w),
                     rcell(&fmt_duration(t.duration), time_w),
@@ -946,6 +961,21 @@ mod tests {
         s.active_context = Some("spotify:playlist:p".into());
         assert_eq!(s.opened_list_info(uri), Some((2, Some(Duration::from_secs(600)))), "after leaving it");
         assert_eq!(s.opened_list_info("spotify:album:never"), None);
+    }
+
+    #[test]
+    fn artist_songs_read_as_a_track_list_without_an_artist_column() {
+        let mut s = AppState::new();
+        s.tracks.absorb(crate::app::ports::Page { items: vec![track(1), track(2)], offset: 0, total: 2 });
+        s.playback.track = Some(track(2));
+        s.view = View::Artist(ArtistPage::new("spotify:artist:x".into()));
+        let out = screen(&s);
+        let header = out.lines().find(|l| l.contains("TITLE")).expect("column header");
+        assert!(header.contains('#') && header.contains("ALBUM") && header.contains("TIME"), "{header}");
+        assert!(!header.contains("ARTIST"), "{header}");
+        let row = |title: &str| out.lines().find(|l| l.contains(title)).unwrap().to_string();
+        assert!(row("Song 1").contains("1 "), "numbered");
+        assert!(row("Song 2").contains('▶'), "playing one marked");
     }
 
     #[test]
