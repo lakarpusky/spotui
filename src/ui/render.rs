@@ -557,7 +557,7 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
 }
 
 /// Shuffle and repeat beside the volume: green when on, dim when off, and
-/// repeat-one carries a ¹ like Spotify's icon. Text symbols rather than emoji
+/// repeat-one carries a subscript 1. Text symbols rather than emoji
 /// (🔀 🔁 🔂), since emoji draw in their own colours and can't be dimmed.
 fn play_modes(p: &crate::app::model::Playback) -> Vec<Span<'static>> {
     use crate::app::model::RepeatMode;
@@ -565,9 +565,9 @@ fn play_modes(p: &crate::app::model::Playback) -> Vec<Span<'static>> {
     let repeat = match p.repeat {
         RepeatMode::Off => Span::styled("↻ ", theme::dim()),
         RepeatMode::Context => Span::styled("↻ ", theme::green()),
-        RepeatMode::Track => Span::styled("↻¹", theme::green()),
+        RepeatMode::Track => Span::styled("↻₁", theme::green()),
     };
-    vec![shuffle, Span::raw(" "), repeat, Span::raw("  ")]
+    vec![shuffle, Span::raw("  "), repeat, Span::raw("   ")]
 }
 
 /// A key binding as it's shown everywhere: the key stands out, its description is dimmed.
@@ -917,9 +917,9 @@ mod tests {
         s.playback.track = Some(track(1));
         let bar = |s: &AppState| screen(s).lines().rev().find(|l| l.contains('⇄')).unwrap_or_default().to_string();
         let off = bar(&s);
-        assert!(off.contains("⇄ ↻ "), "{off}");
+        assert!(off.contains("⇄  ↻ "), "{off}");
         s.playback.repeat = RepeatMode::Track;
-        assert!(bar(&s).contains("⇄ ↻¹"), "repeat one is marked");
+        assert!(bar(&s).contains("⇄  ↻₁"), "repeat one is marked");
     }
 
     #[test]
