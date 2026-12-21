@@ -455,23 +455,23 @@ fn plural(n: u32, one: &str, many: &str) -> String {
 }
 
 /// The error, word-wrapped in full, in a box floating at the bottom of `area`.
+/// "⚠ message" at the bottom of the panel, no frame; wrapped lines line up
+/// under the text.
 fn error_toast(f: &mut Frame, area: Rect, msg: &str) {
     let width = area.width.saturating_sub(2);
-    let text_w = width.saturating_sub(4) as usize; // borders + padding
-    if text_w == 0 || area.height < 3 {
+    let text_w = width.saturating_sub(2) as usize; // the icon and its space
+    if text_w == 0 || area.height == 0 {
         return;
     }
-    let lines: Vec<Line> =
-        wrap(msg, text_w).into_iter().map(|l| Line::from(Span::styled(l, theme::amber()))).collect();
-    let height = (lines.len() as u16 + 2).min(area.height);
+    let lines: Vec<Line> = wrap(msg, text_w)
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| Line::from(Span::styled(format!("{}{l}", if i == 0 { "⚠ " } else { "  " }), theme::amber())))
+        .collect();
+    let height = (lines.len() as u16).min(area.height);
     let rect = Rect { x: area.x + 1, y: area.bottom() - height, width, height };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(theme::amber())
-        .padding(Padding::horizontal(1))
-        .title(Span::styled(" ⚠ ", theme::amber()));
     f.render_widget(Clear, rect);
-    f.render_widget(Paragraph::new(lines).block(block), rect);
+    f.render_widget(Paragraph::new(lines), rect);
 }
 
 /// Render a square cover as half-block rows: each cell packs two vertical
