@@ -40,16 +40,13 @@ pub struct Artist {
     pub uri: Uri,
     pub name: String,
     pub genres: Vec<String>,
-    pub discography: Discography,
 }
 
-/// How many releases an artist has, counted in the background.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Discography {
-    #[default]
-    Unknown,
-    Counted { albums: u32, singles: u32 },
-    Unavailable,
+/// Which kind of an artist's releases to count. Singles include EPs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseGroup {
+    Albums,
+    Singles,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,9 +62,6 @@ pub struct Playlist {
     pub uri: Uri,
     pub name: String,
     pub track_count: u32,
-    /// Total length. Spotify doesn't report it, so it's summed in the
-    /// background; `None` until then. Zero means it couldn't be worked out.
-    pub duration: Option<Duration>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

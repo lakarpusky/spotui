@@ -161,7 +161,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
             for (i, p) in state.playlists.items.iter().enumerate().skip(start).take(visible_rows) {
                 let style = if focused && i == selected { theme::selected() } else { theme::green() };
                 lines.push(Line::from(Span::styled(p.name.clone(), style)));
-                lines.push(Line::from(Span::styled(playlist_info(p), theme::dim())));
+                lines.push(Line::from(Span::styled(playlist_info(p, state.playlist_lengths.get(&p.uri).copied().flatten()), theme::dim())));
                 lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider())));
             }
             if state.playlists.loading { lines.push(Line::from(Span::styled("loading…", theme::dim()))); }
@@ -175,7 +175,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
             let mut lines = Vec::new();
             for (i, a) in state.artists.items.iter().enumerate().skip(start).take(visible_rows) {
                 let style = if focused && i == selected { theme::selected() } else { theme::green() };
-                let about = artist_info(a);
+                let about = artist_info(a, state.discographies.get(&a.uri).copied().flatten());
                 lines.push(Line::from(Span::styled(a.name.clone(), style)));
                 lines.push(Line::from(Span::styled(about, theme::dim())));
                 lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider())));
@@ -582,31 +582,29 @@ fn split_at_width(s: &str, w: usize) -> (String, String) {
     (s.to_string(), String::new())
 }
 
-/// "12 albums · 8 singles" once counted; genres if counting failed.
-fn artist_info(a: &crate::app::model::Artist) -> String {
-    use crate::app::model::Discography;
+/// "12 albums · 8 singles" once counted (and cached); genres until then.
+fn artist_info(a: &crate::app::model::Artist, counts: Option<(u32, u32)>) -> String {
     let plural = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    match a.discography {
-        Discography::Unknown => "…".into(),
-        Discography::Counted { albums: 0, singles: 0 } => "No releases".into(),
-        Discography::Counted { albums, singles: 0 } => plural(albums, "album", "albums"),
-        Discography::Counted { albums: 0, singles } => plural(singles, "single", "singles"),
-        Discography::Counted { albums, singles } => {
+    match counts {
+        Some((0, 0)) => "No releases".into(),
+        Some((albums, 0)) => plural(albums, "album", "albums"),
+        Some((0, singles)) => plural(singles, "single", "singles"),
+        Some((albums, singles)) => {
             format!("{} · {}", plural(albums, "album", "albums"), plural(singles, "single", "singles"))
         }
-        Discography::Unavailable if a.genres.is_empty() => "Artist".into(),
-        Discography::Unavailable => a.genres.iter().take(2).cloned().collect::<Vec<_>>().join(", "),
+        None if a.genres.is_empty() => "Artist".into(),
+        None => a.genres.iter().take(2).cloned().collect::<Vec<_>>().join(", "),
     }
 }
 
-/// "42 tracks · 2h 41m"; the length appears once it's known.
-fn playlist_info(p: &crate::app::model::Playlist) -> String {
-    let count = match (p.track_count, p.duration) {
-        (0, None) => return "…".into(),
-        (1, _) => "1 track".to_string(),
-        (n, _) => format!("{n} tracks"),
+/// "42 tracks · 2h 41m"; the length appears once it's been worked out (and cached).
+fn playlist_info(p: &crate::app::model::Playlist, length: Option<Duration>) -> String {
+    let count = match p.track_count {
+        0 => "No tracks".to_string(),
+        1 => "1 track".to_string(),
+        n => format!("{n} tracks"),
     };
-    match p.duration {
+    match length {
         Some(d) if !d.is_zero() => format!("{count} · {}", fmt_length(d)),
         _ => count,
     }

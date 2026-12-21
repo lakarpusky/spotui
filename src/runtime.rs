@@ -24,34 +24,66 @@ use crate::ui::{keymap, render};
 const PAGE: u32 = 50;
 const TICK: Duration = Duration::from_millis(250);
 const SPACING: Duration = Duration::from_millis(300);
+/// Background calls wait until the user's own calls have been quiet this long.
+const IDLE: Duration = Duration::from_secs(2);
+/// After a 429, background calls stand down this long.
+const BACKGROUND_PAUSE: Duration = Duration::from_secs(3 * 60);
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
 /// Serializes Web API calls: a minimum spacing between any two, plus a cooldown
-/// pushed forward on 429 so every caller waits it out.
-struct RateGate(tokio::sync::Mutex<Instant>);
+/// pushed forward on 429 so every caller waits it out. Two priorities: the
+/// user's calls go first; background calls only go once those have been quiet
+/// for `IDLE`, and stand down for `BACKGROUND_PAUSE` after any 429.
+struct RateGate(tokio::sync::Mutex<GateState>);
+
+struct GateState {
+    /// Earliest time the next call may go.
+    next: Instant,
+    last_foreground: Instant,
+    background_paused_until: Instant,
+}
 
 impl RateGate {
     fn new() -> Self {
-        Self(tokio::sync::Mutex::new(Instant::now()))
+        let now = Instant::now();
+        Self(tokio::sync::Mutex::new(GateState { next: now, last_foreground: now, background_paused_until: now }))
     }
 
-    async fn wait(&self) {
-        let dur = {
-            let mut next = self.0.lock().await;
-            let now = Instant::now();
-            let at = (*next).max(now);
-            *next = at + SPACING;
-            at.saturating_duration_since(now)
-        };
-        if !dur.is_zero() {
-            time::sleep(dur).await;
+    async fn wait(&self, background: bool) {
+        loop {
+            let dur = {
+                let mut g = self.0.lock().await;
+                let now = Instant::now();
+                if background {
+                    let ready = g.next.max(g.last_foreground + IDLE).max(g.background_paused_until);
+                    if ready <= now {
+                        g.next = now + SPACING;
+                        return;
+                    }
+                    ready - now
+                } else {
+                    let at = g.next.max(now);
+                    g.next = at + SPACING;
+                    g.last_foreground = at;
+                    at - now
+                }
+            };
+            if !dur.is_zero() {
+                time::sleep(dur).await;
+            }
+            if !background {
+                return;
+            }
+            // Background: re-check, a user call may have come in meanwhile.
         }
     }
 
     async fn penalize(&self, secs: u64) {
-        let mut next = self.0.lock().await;
-        *next = (*next).max(Instant::now()) + Duration::from_secs(secs);
+        let mut g = self.0.lock().await;
+        let now = Instant::now();
+        g.next = g.next.max(now) + Duration::from_secs(secs);
+        g.background_paused_until = now + BACKGROUND_PAUSE;
     }
 }
 
@@ -138,17 +170,19 @@ impl Runtime {
             effect,
             Effect::Play { .. } | Effect::Pause | Effect::Resume | Effect::Seek { .. } | Effect::SetVolume(_)
         );
+        let background = effect.is_background();
 
         tokio::spawn(async move {
             let mut backoff = 2u64;
             loop {
                 if gated {
-                    gate.wait().await;
+                    gate.wait(background).await;
                 }
                 let action = dispatch(&effect, &api, &player).await;
-                if is_rate_limited(&action) && backoff <= 32 {
-                    gate.penalize(backoff).await;
-                    backoff *= 2;
+                // Background calls never give up on a 429: they just wait out the pause.
+                if is_rate_limited(&action) && (background || backoff <= 32) {
+                    gate.penalize(backoff.min(32)).await;
+                    backoff = (backoff * 2).min(64);
                     continue;
                 }
                 if let Some(Action::PortFailed(msg)) = &action {
@@ -181,20 +215,12 @@ async fn dispatch(
                 Err(e) => Some(Action::PortFailed(e.to_string())),
             }
         }
-        FetchArtistDiscography { uri } => {
-            let counts = api.artist_discography(uri).await;
-            if let Err(e) = &counts {
-                tracing::warn!(%uri, %e, "artist discography failed");
-            }
-            Some(Action::LoadedArtistDiscography { uri: uri.clone(), counts: counts.ok() })
-        }
-        FetchPlaylistStats { uri } => {
-            let stats = api.playlist_stats(uri).await;
-            if let Err(e) = &stats {
-                tracing::warn!(%uri, %e, "playlist stats failed");
-            }
-            Some(Action::LoadedPlaylistStats { uri: uri.clone(), stats: stats.ok() })
-        }
+        FetchPlaylistLengths { uri, offset } => background(api.playlist_lengths(uri, *offset).await, effect, |page| {
+            Action::LoadedPlaylistLengths { uri: uri.clone(), offset: *offset, page }
+        }),
+        FetchReleaseCount { uri, group } => background(api.release_count(uri, *group).await, effect, |count| {
+            Action::LoadedReleaseCount { uri: uri.clone(), group: *group, count }
+        }),
         FetchCover { url } => Some(match api.cover(url).await {
             Ok(cover) => Action::LoadedCover(url.clone(), cover),
             Err(e) => Action::PortFailed(e.to_string()),
@@ -224,6 +250,26 @@ fn result<T, E: std::fmt::Display>(r: Result<T, E>, ok: impl FnOnce(T) -> Action
     match r {
         Ok(v) => ok(v),
         Err(e) => Action::PortFailed(e.to_string()),
+    }
+}
+
+/// Background failures are logged, never shown: they come back as `None`.
+/// A 429 still returns as `PortFailed`, so `spawn` retries it.
+fn background<T, E: std::fmt::Display>(
+    r: Result<T, E>,
+    effect: &Effect,
+    done: impl FnOnce(Option<T>) -> Action,
+) -> Option<Action> {
+    match r {
+        Ok(v) => Some(done(Some(v))),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("429") {
+                return Some(Action::PortFailed(msg));
+            }
+            tracing::warn!(?effect, %msg, "background call failed");
+            Some(done(None))
+        }
     }
 }
 

@@ -93,6 +93,47 @@ impl<T> Paged<T> {
     }
 }
 
+/// Values that cost extra API calls to work out, with when each was fetched.
+/// A stale value still shows until the background refreshes it.
+pub struct Timed<V> {
+    map: HashMap<Uri, (V, Instant)>,
+    ttl: Duration,
+}
+
+impl<V> Timed<V> {
+    pub fn new(ttl: Duration) -> Self {
+        Self { map: HashMap::new(), ttl }
+    }
+
+    pub fn get(&self, uri: &str) -> Option<&V> {
+        self.map.get(uri).map(|(v, _)| v)
+    }
+
+    pub fn is_fresh(&self, uri: &str) -> bool {
+        self.map.get(uri).is_some_and(|(_, at)| at.elapsed() < self.ttl)
+    }
+
+    pub fn put(&mut self, uri: &str, value: V) {
+        self.map.insert(uri.to_string(), (value, Instant::now()));
+    }
+
+    #[cfg(test)]
+    pub fn age(&mut self, uri: &str, by: Duration) {
+        if let Some((_, at)) = self.map.get_mut(uri) {
+            *at -= by;
+        }
+    }
+}
+
+/// The one background job in flight. A job can take several calls.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Background {
+    /// Summing a playlist's track lengths, page by page.
+    PlaylistLength { uri: Uri, offset: u32, sum: Duration },
+    /// Counting an artist's releases: albums, then singles.
+    Discography { uri: Uri, albums: Option<u32> },
+}
+
 /// A track list as it was last seen, kept so re-opening it is instant.
 #[derive(Clone)]
 pub struct CachedTracks {
@@ -209,8 +250,11 @@ pub struct AppState {
 
     pub playlists: Paged<Playlist>,
     pub artists: Paged<Artist>,
-    /// A discography count is in flight (they run one at a time).
-    pub discography_busy: bool,
+    /// Playlist lengths; `None` when too long or it couldn't be worked out.
+    pub playlist_lengths: Timed<Option<Duration>>,
+    /// Artists' (albums, singles) counts; `None` when counting failed.
+    pub discographies: Timed<Option<(u32, u32)>>,
+    pub background: Option<Background>,
     pub albums: Paged<Album>,
 
     pub active_context: Option<Uri>,
@@ -253,7 +297,10 @@ impl AppState {
             np_width: 36,
             playlists: Paged::default(),
             artists: Paged::default(),
-            discography_busy: false,
+            // Playlists can be edited elsewhere; release counts rarely change.
+            playlist_lengths: Timed::new(Duration::from_secs(10 * 60)),
+            discographies: Timed::new(Duration::from_secs(24 * 60 * 60)),
+            background: None,
             albums: Paged::default(),
             active_context: None,
             tracks: Paged::default(),

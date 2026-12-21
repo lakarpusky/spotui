@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use super::action::{Action, Effect};
 use super::model::{self, Loadable, RepeatMode, Track, Uri};
-use super::state::{step, AppState, LibraryMode, Overlay, Paged, Pane};
+use super::ports::LengthPage;
+use super::state::{step, AppState, Background, LibraryMode, Overlay, Paged, Pane};
 
 const LOAD_MARGIN: usize = 10;
 /// Search pages are only 10 long, so page in a little before the end.
@@ -15,6 +16,11 @@ const SEARCH_MARGIN: usize = 3;
 const COVER_CACHE_CAP: usize = 128;
 /// How long an error stays on screen.
 const ERROR_TTL: Duration = Duration::from_secs(8);
+/// Rows either side of the cursor that background work looks at: about a
+/// screenful, never the whole list.
+const BACKGROUND_WINDOW: usize = 25;
+/// Longer playlists show their track count only: summing them costs too many calls.
+const LENGTH_MAX_TRACKS: u32 = 2000;
 
 fn set_error(state: &mut AppState, msg: String) {
     let msg = if msg.trim().is_empty() { "Something went wrong, and Spotify gave no details.".into() } else { msg };
@@ -175,36 +181,14 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
 
         LoadedPlaylists(p) => {
             state.playlists.absorb(p);
-            next_playlist_stats(state)
+            vec![]
         }
-        LoadedPlaylistStats { uri, stats } => {
-            if let Some(p) = state.playlists.items.iter_mut().find(|p| p.uri == uri) {
-                match stats {
-                    Some((count, duration)) => {
-                        p.track_count = count;
-                        p.duration = Some(duration);
-                    }
-                    None => p.duration = Some(Duration::ZERO),
-                }
-            }
-            next_playlist_stats(state)
-        }
+        LoadedPlaylistLengths { uri, offset, page } => playlist_length_page(state, uri, offset, page),
         LoadedArtists(p) => {
             state.artists.absorb(p);
-            if state.discography_busy {
-                return vec![];
-            }
-            next_artist_discography(state)
+            vec![]
         }
-        LoadedArtistDiscography { uri, counts } => {
-            if let Some(a) = state.artists.items.iter_mut().find(|a| a.uri == uri) {
-                a.discography = match counts {
-                    Some((albums, singles)) => model::Discography::Counted { albums, singles },
-                    None => model::Discography::Unavailable,
-                };
-            }
-            next_artist_discography(state)
-        }
+        LoadedReleaseCount { uri, group, count } => release_count(state, uri, group, count),
         LoadedAlbums(p) => {
             state.albums.absorb(p);
             let covers: Vec<Effect> = state.albums.items.iter()
@@ -230,7 +214,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             if !state.tracks.has_more() {
                 if let Some(pl) = state.playlists.items.iter_mut().find(|pl| pl.uri == ctx) {
                     pl.track_count = state.tracks.items.len() as u32;
-                    pl.duration = Some(state.tracks_duration);
+                    state.playlist_lengths.put(&ctx, Some(state.tracks_duration));
                 }
             }
             state.last_error = None;
@@ -314,7 +298,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             if state.last_error.is_some() && state.error_at.elapsed() >= ERROR_TTL {
                 state.last_error = None;
             }
-            vec![]
+            next_background(state)
         }
         PortFailed(msg) => {
             state.tracks.loading = false;
@@ -335,23 +319,96 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
     }
 }
 
-/// Stats are fetched one playlist at a time, so this background work never
-/// queues ahead of what the user is doing in the rate gate.
-fn next_playlist_stats(state: &AppState) -> Vec<Effect> {
-    state
-        .playlists
-        .items
-        .iter()
-        .find(|p| p.duration.is_none())
-        .map(|p| vec![Effect::FetchPlaylistStats { uri: p.uri.clone() }])
-        .unwrap_or_default()
+/// Start the next background job unless one is running: the row nearest the
+/// cursor, in the library list on screen, whose extra info isn't cached or
+/// has gone stale.
+fn next_background(state: &mut AppState) -> Vec<Effect> {
+    if state.background.is_some() {
+        return vec![];
+    }
+    let (job, effect) = match state.lib_mode {
+        LibraryMode::Playlists => {
+            let Some(p) = near_cursor(&state.playlists).find(|p| !state.playlist_lengths.is_fresh(&p.uri)) else {
+                return vec![];
+            };
+            let uri = p.uri.clone();
+            let job = Background::PlaylistLength { uri: uri.clone(), offset: 0, sum: Duration::ZERO };
+            (job, Effect::FetchPlaylistLengths { uri, offset: 0 })
+        }
+        LibraryMode::Artists => {
+            let Some(a) = near_cursor(&state.artists).find(|a| !state.discographies.is_fresh(&a.uri)) else {
+                return vec![];
+            };
+            let uri = a.uri.clone();
+            let job = Background::Discography { uri: uri.clone(), albums: None };
+            (job, Effect::FetchReleaseCount { uri, group: model::ReleaseGroup::Albums })
+        }
+        LibraryMode::Albums => return vec![],
+    };
+    state.background = Some(job);
+    vec![effect]
 }
 
-/// Like playlist stats: one artist at a time, in list order.
-fn next_artist_discography(state: &mut AppState) -> Vec<Effect> {
-    let next = state.artists.items.iter().find(|a| a.discography == model::Discography::Unknown);
-    state.discography_busy = next.is_some();
-    next.map(|a| vec![Effect::FetchArtistDiscography { uri: a.uri.clone() }]).unwrap_or_default()
+/// The list's items nearest the cursor first: the cursor, then one below,
+/// one above, and so on, up to `BACKGROUND_WINDOW` rows away.
+fn near_cursor<T>(list: &Paged<T>) -> impl Iterator<Item = &T> {
+    let (sel, len) = (list.selected, list.items.len());
+    (0..=BACKGROUND_WINDOW)
+        .flat_map(move |d| [Some(sel + d), if d > 0 { sel.checked_sub(d) } else { None }])
+        .flatten()
+        .filter(move |&i| i < len)
+        .map(move |i| &list.items[i])
+}
+
+fn playlist_length_page(state: &mut AppState, uri: Uri, offset: u32, page: Option<LengthPage>) -> Vec<Effect> {
+    let Some(Background::PlaylistLength { uri: job, offset: at, sum }) = &mut state.background else {
+        return vec![];
+    };
+    if *job != uri || *at != offset {
+        return vec![];
+    }
+    let length = match page {
+        None => None,
+        Some(page) => {
+            if let Some(p) = state.playlists.items.iter_mut().find(|p| p.uri == uri) {
+                p.track_count = page.total;
+            }
+            *sum += page.length;
+            *at += page.fetched;
+            if page.total > LENGTH_MAX_TRACKS {
+                None
+            } else if page.fetched > 0 && *at < page.total {
+                return vec![Effect::FetchPlaylistLengths { uri, offset: *at }];
+            } else {
+                Some(*sum)
+            }
+        }
+    };
+    state.playlist_lengths.put(&uri, length);
+    state.background = None;
+    next_background(state)
+}
+
+fn release_count(state: &mut AppState, uri: Uri, group: model::ReleaseGroup, count: Option<u32>) -> Vec<Effect> {
+    use model::ReleaseGroup::*;
+    let Some(Background::Discography { uri: job, albums }) = &mut state.background else {
+        return vec![];
+    };
+    if *job != uri {
+        return vec![];
+    }
+    let counts = match (group, count, *albums) {
+        (_, None, _) => None,
+        (Albums, Some(n), None) => {
+            *albums = Some(n);
+            return vec![Effect::FetchReleaseCount { uri, group: Singles }];
+        }
+        (Singles, Some(singles), Some(albums)) => Some((albums, singles)),
+        _ => return vec![],
+    };
+    state.discographies.put(&uri, counts);
+    state.background = None;
+    next_background(state)
 }
 
 /// A fetch for `url` if it's present and not already cached.
@@ -1078,7 +1135,7 @@ mod tests {
     #[test]
     fn artists_page_in_by_cursor() {
         let mut s = AppState::new();
-        let items = (0..50).map(|i| model::Artist { uri: format!("spotify:artist:a{i}"), name: String::new(), genres: vec![], discography: model::Discography::Unknown }).collect();
+        let items = (0..50).map(|i| artist(&format!("spotify:artist:a{i}"))).collect();
         s.artists.absorb(page(items, 80));
         s.focus = Pane::Library;
         s.lib_mode = LibraryMode::Artists;
@@ -1088,42 +1145,93 @@ mod tests {
     }
 
     fn playlist(uri: &str) -> Playlist {
-        Playlist { uri: uri.into(), name: String::new(), track_count: 0, duration: None }
-    }
-
-    #[test]
-    fn playlist_stats_load_one_at_a_time() {
-        let mut s = AppState::new();
-        let fx = reduce(&mut s, Action::LoadedPlaylists(page(vec![playlist("a"), playlist("b")], 2)));
-        assert!(matches!(fx.as_slice(), [Effect::FetchPlaylistStats { uri }] if uri == "a"));
-
-        let stats = Some((12, Duration::from_secs(3000)));
-        let fx = reduce(&mut s, Action::LoadedPlaylistStats { uri: "a".into(), stats });
-        assert_eq!(s.playlists.items[0].track_count, 12);
-        assert!(matches!(fx.as_slice(), [Effect::FetchPlaylistStats { uri }] if uri == "b"));
-
-        // A failure is recorded and doesn't retry forever.
-        let fx = reduce(&mut s, Action::LoadedPlaylistStats { uri: "b".into(), stats: None });
-        assert_eq!(s.playlists.items[1].duration, Some(Duration::ZERO));
-        assert!(fx.is_empty());
+        Playlist { uri: uri.into(), name: String::new(), track_count: 0 }
     }
 
     fn artist(uri: &str) -> model::Artist {
-        model::Artist { uri: uri.into(), name: String::new(), genres: vec![], discography: model::Discography::Unknown }
+        model::Artist { uri: uri.into(), name: String::new(), genres: vec![] }
+    }
+
+    fn lengths(total: u32, fetched: u32, secs: u64) -> Option<LengthPage> {
+        Some(LengthPage { total, fetched, length: Duration::from_secs(secs) })
     }
 
     #[test]
-    fn artist_discography_loads_one_at_a_time() {
+    fn background_starts_on_tick_one_job_at_a_time() {
         let mut s = AppState::new();
-        let fx = reduce(&mut s, Action::LoadedArtists(page(vec![artist("a"), artist("b")], 4)));
-        assert!(matches!(fx.as_slice(), [Effect::FetchArtistDiscography { uri }] if uri == "a"));
+        assert!(reduce(&mut s, Action::LoadedPlaylists(page(vec![playlist("a"), playlist("b")], 2))).is_empty());
+        let fx = reduce(&mut s, Action::Tick);
+        assert!(matches!(fx.as_slice(), [Effect::FetchPlaylistLengths { uri, offset: 0 }] if uri == "a"));
+        assert!(fx[0].is_background());
+        assert!(reduce(&mut s, Action::Tick).is_empty(), "one job at a time");
+    }
 
-        // A second page while one count is in flight doesn't start another.
-        assert!(reduce(&mut s, Action::LoadedArtists(page(vec![artist("c"), artist("d")], 4))).is_empty());
+    #[test]
+    fn playlist_length_pages_through_then_caches() {
+        let mut s = AppState::new();
+        reduce(&mut s, Action::LoadedPlaylists(page(vec![playlist("a"), playlist("b")], 2)));
+        reduce(&mut s, Action::Tick);
+        let fx = reduce(&mut s, Action::LoadedPlaylistLengths { uri: "a".into(), offset: 0, page: lengths(150, 100, 1000) });
+        assert!(matches!(fx.as_slice(), [Effect::FetchPlaylistLengths { uri, offset: 100 }] if uri == "a"));
+        let fx = reduce(&mut s, Action::LoadedPlaylistLengths { uri: "a".into(), offset: 100, page: lengths(150, 50, 500) });
+        assert_eq!(s.playlists.items[0].track_count, 150);
+        assert_eq!(s.playlist_lengths.get("a"), Some(&Some(Duration::from_secs(1500))));
+        assert!(matches!(fx.as_slice(), [Effect::FetchPlaylistLengths { uri, offset: 0 }] if uri == "b"));
 
-        let fx = reduce(&mut s, Action::LoadedArtistDiscography { uri: "a".into(), counts: Some((12, 8)) });
-        assert_eq!(s.artists.items[0].discography, model::Discography::Counted { albums: 12, singles: 8 });
-        assert!(matches!(fx.as_slice(), [Effect::FetchArtistDiscography { uri }] if uri == "b"));
+        // A failure is cached too, so it isn't retried until it goes stale.
+        reduce(&mut s, Action::LoadedPlaylistLengths { uri: "b".into(), offset: 0, page: None });
+        assert!(reduce(&mut s, Action::Tick).is_empty());
+        s.playlist_lengths.age("b", Duration::from_secs(3600));
+        assert!(matches!(reduce(&mut s, Action::Tick).as_slice(), [Effect::FetchPlaylistLengths { uri, .. }] if uri == "b"));
+    }
+
+    #[test]
+    fn very_long_playlists_skip_the_length() {
+        let mut s = AppState::new();
+        reduce(&mut s, Action::LoadedPlaylists(page(vec![playlist("a")], 1)));
+        reduce(&mut s, Action::Tick);
+        let fx = reduce(&mut s, Action::LoadedPlaylistLengths { uri: "a".into(), offset: 0, page: lengths(5000, 100, 1000) });
+        assert!(fx.is_empty());
+        assert_eq!(s.playlists.items[0].track_count, 5000);
+        assert_eq!(s.playlist_lengths.get("a"), Some(&None));
+    }
+
+    #[test]
+    fn background_works_near_the_cursor_only() {
+        let mut s = AppState::new();
+        let items = (0..100).map(|i| playlist(&format!("p{i}"))).collect();
+        s.playlists.absorb(page(items, 100));
+        s.playlists.selected = 60;
+        assert!(matches!(reduce(&mut s, Action::Tick).as_slice(), [Effect::FetchPlaylistLengths { uri, .. }] if uri == "p60"));
+        // With the rows around the cursor cached, the rest of the list is left alone.
+        for i in 35..=85 {
+            s.playlist_lengths.put(&format!("p{i}"), None);
+        }
+        s.background = None;
+        assert!(reduce(&mut s, Action::Tick).is_empty());
+    }
+
+    #[test]
+    fn artist_releases_count_albums_then_singles() {
+        use model::ReleaseGroup::*;
+        let mut s = AppState::new();
+        s.lib_mode = LibraryMode::Artists;
+        assert!(reduce(&mut s, Action::LoadedArtists(page(vec![artist("a"), artist("b")], 2))).is_empty());
+        let fx = reduce(&mut s, Action::Tick);
+        assert!(matches!(fx.as_slice(), [Effect::FetchReleaseCount { uri, group: Albums }] if uri == "a"));
+        let fx = reduce(&mut s, Action::LoadedReleaseCount { uri: "a".into(), group: Albums, count: Some(12) });
+        assert!(matches!(fx.as_slice(), [Effect::FetchReleaseCount { uri, group: Singles }] if uri == "a"));
+        let fx = reduce(&mut s, Action::LoadedReleaseCount { uri: "a".into(), group: Singles, count: Some(8) });
+        assert_eq!(s.discographies.get("a"), Some(&Some((12, 8))));
+        assert!(matches!(fx.as_slice(), [Effect::FetchReleaseCount { uri, group: Albums }] if uri == "b"));
+    }
+
+    #[test]
+    fn background_only_works_on_the_list_on_screen() {
+        let mut s = AppState::new();
+        s.lib_mode = LibraryMode::Artists;
+        reduce(&mut s, Action::LoadedPlaylists(page(vec![playlist("a")], 1)));
+        assert!(reduce(&mut s, Action::Tick).is_empty());
     }
 
     /// Library with playlists A and B (and an album), B's tracks already loaded.
@@ -1193,14 +1301,14 @@ mod tests {
         s.active_context = Some(CTX.into());
         reduce(&mut s, Action::LoadedTracks(CTX.into(), page((0..3).map(track).collect(), 3)));
         assert_eq!(s.playlists.items[0].track_count, 3);
-        assert_eq!(s.playlists.items[0].duration, Some(Duration::from_secs(540)));
+        assert_eq!(s.playlist_lengths.get(CTX), Some(&Some(Duration::from_secs(540))));
     }
 
     #[test]
     fn playlists_page_in_near_end() {
         let mut s = AppState::new();
         let items = (0..50)
-            .map(|i| Playlist { uri: format!("p{i}"), name: String::new(), track_count: 0, duration: None })
+            .map(|i| playlist(&format!("p{i}")))
             .collect();
         s.playlists.absorb(page(items, 120));
         s.focus = Pane::Library;

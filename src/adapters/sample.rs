@@ -21,17 +21,17 @@ fn track(uri: &str, title: &str, artist: &str, album: &str, secs: u64) -> Track 
 
 pub fn playlists() -> Vec<Playlist> {
     vec![
-        Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), track_count: 759, duration: None },
-        Playlist { uri: "spotify:playlist:ncs".into(), name: "NCS Releases".into(), track_count: 300, duration: None },
-        Playlist { uri: "spotify:playlist:edm".into(), name: "EDM Gaming Playlist".into(), track_count: 120, duration: None },
-        Playlist { uri: "spotify:playlist:dj".into(), name: "DJ".into(), track_count: 0, duration: None },
+        Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), track_count: 759 },
+        Playlist { uri: "spotify:playlist:ncs".into(), name: "NCS Releases".into(), track_count: 300 },
+        Playlist { uri: "spotify:playlist:edm".into(), name: "EDM Gaming Playlist".into(), track_count: 120 },
+        Playlist { uri: "spotify:playlist:dj".into(), name: "DJ".into(), track_count: 0 },
     ]
 }
 
 pub fn artists() -> Vec<Artist> {
     ["Void Of Vision", "Beartooth", "Invent Animate", "Northlane", "Polaris", "Knocked Loose"]
         .iter()
-        .map(|n| Artist { uri: format!("spotify:artist:{}", n.replace(' ', "")), name: (*n).into(), genres: vec!["metalcore".into()], discography: crate::app::model::Discography::Unknown })
+        .map(|n| Artist { uri: format!("spotify:artist:{}", n.replace(' ', "")), name: (*n).into(), genres: vec!["metalcore".into()] })
         .collect()
 }
 

@@ -7,8 +7,8 @@
 
 use async_trait::async_trait;
 
-use crate::app::model::{Album, Artist, Cover, Playlist, SearchCategory, Track, Uri};
-use crate::app::ports::{Page, Player, PortResult, SearchPage, SpotifyApi};
+use crate::app::model::{Album, Artist, Cover, Playlist, ReleaseGroup, SearchCategory, Track, Uri};
+use crate::app::ports::{LengthPage, Page, Player, PortResult, SearchPage, SpotifyApi};
 
 use super::sample;
 
@@ -50,14 +50,22 @@ impl SpotifyApi for MockApi {
         })
     }
     async fn create_playlist(&self, name: &str) -> PortResult<Playlist> {
-        Ok(Playlist { uri: format!("spotify:playlist:{name}"), name: name.into(), track_count: 0, duration: None })
+        Ok(Playlist { uri: format!("spotify:playlist:{name}"), name: name.into(), track_count: 0 })
     }
-    async fn artist_discography(&self, _artist: &Uri) -> PortResult<(u32, u32)> {
-        Ok((3, 2))
+    async fn release_count(&self, _artist: &Uri, group: ReleaseGroup) -> PortResult<u32> {
+        Ok(match group {
+            ReleaseGroup::Albums => 3,
+            ReleaseGroup::Singles => 2,
+        })
     }
-    async fn playlist_stats(&self, playlist: &Uri) -> PortResult<(u32, std::time::Duration)> {
+    async fn playlist_lengths(&self, playlist: &Uri, offset: u32) -> PortResult<LengthPage> {
         let tracks = sample::tracks(playlist);
-        Ok((tracks.len() as u32, tracks.iter().map(|t| t.duration).sum()))
+        let page: Vec<_> = tracks.iter().skip(offset as usize).take(100).collect();
+        Ok(LengthPage {
+            total: tracks.len() as u32,
+            fetched: page.len() as u32,
+            length: page.iter().map(|t| t.duration).sum(),
+        })
     }
     async fn add_to_playlist(&self, _p: &Uri, _t: &Uri) -> PortResult<()> {
         Ok(())
