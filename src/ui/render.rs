@@ -520,12 +520,15 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
         (Some(from), Some(_)) => format!("From {from} · Next: {next}"),
         _ => format!("Next in Queue: {next}"),
     };
-    let next_label = truncate(&label, rw.saturating_sub(12).max(8));
-    let used = next_label.chars().count() + 3 + 8;
+    let modes = play_modes(&state.playback);
+    let modes_w: usize = modes.iter().map(|s| s.content.width()).sum();
+    let next_label = truncate(&label, rw.saturating_sub(12 + modes_w).max(8));
+    let used = next_label.chars().count() + modes_w + 3 + 8;
     let mut top = vec![Span::styled(next_label, theme::dim())];
     let vmeter = gauge(8, state.playback.volume as f64 / 100.0, '▮', '▯');
     let pad = rw.saturating_sub(used).max(1);
     top.push(Span::raw(" ".repeat(pad)));
+    top.extend(modes);
     top.push(Span::styled("🔊 ", theme::green()));
     top.extend(vmeter);
 
@@ -540,6 +543,20 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
     // Top-align so the content sits tight under the separator.
     let lines = vec![Line::from(top), Line::from(bottom)];
     f.render_widget(Paragraph::new(lines), right);
+}
+
+/// Shuffle and repeat beside the volume: green when on, dim when off, and
+/// repeat-one carries a ¹ like Spotify's icon. Text symbols rather than emoji
+/// (🔀 🔁 🔂), since emoji draw in their own colours and can't be dimmed.
+fn play_modes(p: &crate::app::model::Playback) -> Vec<Span<'static>> {
+    use crate::app::model::RepeatMode;
+    let shuffle = Span::styled("⇄", if p.shuffle { theme::green() } else { theme::dim() });
+    let repeat = match p.repeat {
+        RepeatMode::Off => Span::styled("↻ ", theme::dim()),
+        RepeatMode::Context => Span::styled("↻ ", theme::green()),
+        RepeatMode::Track => Span::styled("↻¹", theme::green()),
+    };
+    vec![shuffle, Span::raw(" "), repeat, Span::raw("  ")]
 }
 
 /// A key binding as it's shown everywhere: the key stands out, its description is dimmed.
@@ -862,6 +879,29 @@ fn category_label(c: SearchCategory) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bar_shows_shuffle_and_repeat() {
+        use crate::app::model::RepeatMode;
+        let mut s = AppState::new();
+        s.playback.track = Some(track(1));
+        let bar = |s: &AppState| screen(s).lines().rev().find(|l| l.contains('⇄')).unwrap_or_default().to_string();
+        let off = bar(&s);
+        assert!(off.contains("⇄ ↻ "), "{off}");
+        s.playback.repeat = RepeatMode::Track;
+        assert!(bar(&s).contains("⇄ ↻¹"), "repeat one is marked");
+    }
+
+    #[test]
+    fn shuffle_and_repeat_light_up_when_on() {
+        use crate::app::model::{Playback, RepeatMode};
+        let lit = |p: &Playback| play_modes(p).iter().map(|s| s.style == theme::green()).collect::<Vec<_>>();
+        let mut p = Playback::default();
+        assert_eq!(lit(&p), [false, false, false, false]);
+        p.shuffle = true;
+        p.repeat = RepeatMode::Context;
+        assert_eq!(lit(&p), [true, false, true, false]);
+    }
 
     #[test]
     fn the_library_title_keeps_1_and_brackets_point_at_the_other_lists() {

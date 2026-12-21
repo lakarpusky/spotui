@@ -112,10 +112,12 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 state.shuffle_order.clear();
                 state.shuffle_cursor = 0;
             }
+            state.queue = upcoming(state, 10);
             vec![]
         }
         CycleRepeat => {
             state.playback.repeat = state.playback.repeat.cycle();
+            state.queue = upcoming(state, 10);
             vec![]
         }
 
@@ -549,17 +551,29 @@ fn play_from_view(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
     start_track(state, context, t)
 }
 
-/// Upcoming tracks after the current one, in queue order.
+/// The songs coming up, in the order they'll play: shuffle order when
+/// shuffling, and the start of the list again on repeat-all once the whole
+/// list has played. Repeat-one isn't spelled out here (↻¹ shows it), so
+/// "Next:" names the song `n` moves to.
 fn upcoming(state: &AppState, n: usize) -> Vec<Track> {
     let items = &state.play_queue.items;
-    let start = state
-        .playback
-        .track
-        .as_ref()
-        .and_then(|cur| items.iter().position(|t| t.uri == cur.uri))
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    items.iter().skip(start).take(n).cloned().collect()
+    let order: Vec<usize> = if state.playback.shuffle {
+        state.shuffle_order.iter().skip(state.shuffle_cursor + 1).copied().collect()
+    } else {
+        let start = state
+            .playback
+            .track
+            .as_ref()
+            .and_then(|cur| items.iter().position(|t| t.uri == cur.uri))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        (start..items.len()).collect()
+    };
+    let next: Vec<Track> = order.into_iter().take(n).filter_map(|i| items.get(i).cloned()).collect();
+    if next.is_empty() && state.playback.repeat == RepeatMode::Context && !state.play_queue.has_more() {
+        return items.first().cloned().into_iter().collect();
+    }
+    next
 }
 
 /// Rebuilds the shuffled index order of the play queue.
@@ -1253,9 +1267,34 @@ mod tests {
     fn shuffle_next_follows_order() {
         let mut s = state_with(10, 10, 0);
         reduce(&mut s, Action::ToggleShuffle);
-        let expected = format!("spotify:track:{}", s.shuffle_order[1]);
+        for i in 1..4 {
+            let expected = format!("spotify:track:{}", s.shuffle_order[i]);
+            let fx = reduce(&mut s, Action::Next);
+            assert_eq!(played(&fx), Some(expected.as_str()), "press {i}");
+        }
+    }
+
+    #[test]
+    fn next_up_shows_what_will_really_play() {
+        let mut s = state_with(10, 10, 0);
+        let first = |s: &AppState| s.queue.first().map(|t| t.uri.clone());
+        reduce(&mut s, Action::ToggleShuffle);
+        let shuffled = format!("spotify:track:{}", s.shuffle_order[1]);
+        assert_eq!(first(&s).as_deref(), Some(shuffled.as_str()), "shuffle order");
         let fx = reduce(&mut s, Action::Next);
-        assert_eq!(played(&fx), Some(expected.as_str()));
+        assert_eq!(played(&fx), Some(shuffled.as_str()), "and that's what Next plays");
+
+        let after = format!("spotify:track:{}", s.shuffle_order[2]);
+        reduce(&mut s, Action::CycleRepeat); // all
+        reduce(&mut s, Action::CycleRepeat); // one
+        assert_eq!(first(&s).as_deref(), Some(after.as_str()), "repeat one still names where n goes");
+    }
+
+    #[test]
+    fn repeat_all_shows_the_list_starting_over_at_its_end() {
+        let mut s = state_with(3, 3, 2);
+        reduce(&mut s, Action::CycleRepeat);
+        assert_eq!(s.queue.first().map(|t| t.uri.as_str()), Some("spotify:track:0"));
     }
 
     #[test]
