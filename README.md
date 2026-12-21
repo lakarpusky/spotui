@@ -84,10 +84,10 @@ src/
     action.rs     Action (mutates) + Effect (I/O to run)
     reducer.rs    reduce(): (state, action) -> Vec<Effect>, pure & sync
   adapters/
-    api.rs        Web API calls, minimal Wire* structs   [feature: live]
-    auth.rs       Web API OAuth + authed HTTP (reqwest)  [feature: live]
-    player.rs     in-process librespot player            [feature: live]
-    mock.rs       in-memory backend (dev/CI)             [feature: mock]
+    api.rs        Web API calls, minimal Wire* structs
+    auth.rs       Web API OAuth + authed HTTP (reqwest)
+    disk_cache.rs Web API answers kept on disk, with freshness rules
+    player.rs     in-process librespot player
   ui/             ratatui rendering + key mapping (pure)
   runtime.rs      owns AppState, drains one action channel, dispatches effects
   main.rs         terminal setup/teardown, wiring
@@ -114,16 +114,6 @@ hold only the fields used, so Spotify dropping a field doesn't break us.
 
 **Swapping the backend** is implementing two traits (`SpotifyApi`, `Player`);
 nothing in `app/` changes.
-
-## The `mock` feature
-
-Builds an in-memory backend so the full UI/core/runtime compile and run with no
-network, OAuth, or audio libraries — for development and CI only, never a real
-backend:
-
-```sh
-cargo run --no-default-features --features mock
-```
 
 ## Build pin (important)
 

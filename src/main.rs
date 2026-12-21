@@ -1,4 +1,4 @@
-//! Entry point: set up the terminal, build the backend (live by default),
+//! Entry point: set up the terminal, build the backend,
 //! run the loop, and always restore the terminal on the way out.
 
 mod adapters;
@@ -57,7 +57,6 @@ fn init_tracing() {
         .try_init();
 }
 
-#[cfg(feature = "live")]
 async fn build_backend(tx: mpsc::UnboundedSender<app::Action>, gate: Arc<gate::RateGate>) -> Result<Backend> {
     use adapters::api::LiveApi;
     use adapters::{auth, player};
@@ -77,17 +76,6 @@ async fn build_backend(tx: mpsc::UnboundedSender<app::Action>, gate: Arc<gate::R
 
     let api: Arc<dyn SpotifyApi> = Arc::new(LiveApi::new(web));
     let player: Arc<dyn Player> = controller;
-    Ok((api, player, Some(LIKED_URI.to_string())))
-}
-
-#[cfg(feature = "mock")]
-async fn build_backend(tx: mpsc::UnboundedSender<app::Action>) -> Result<Backend> {
-    let _ = tx;
-    use adapters::mock::{MockApi, MockPlayer};
-    use adapters::sample::LIKED_URI;
-
-    let api: Arc<dyn SpotifyApi> = Arc::new(MockApi);
-    let player: Arc<dyn Player> = Arc::new(MockPlayer);
     Ok((api, player, Some(LIKED_URI.to_string())))
 }
 

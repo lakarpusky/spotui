@@ -114,7 +114,6 @@ async fn refresh_token(client_id: &str, refresh: &str) -> Result<OAuthToken> {
 
 fn load_refresh(path: &PathBuf) -> Option<String> {
     // Prefer keyring.
-    #[cfg(feature = "live")]
     if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
         if let Ok(token) = entry.get_password() {
             if !token.is_empty() {
@@ -133,7 +132,6 @@ fn save_refresh(path: &PathBuf, refresh: &str) {
         return;
     }
     // Prefer keyring; always write the file as a fallback.
-    #[cfg(feature = "live")]
     if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
         let _ = entry.set_password(refresh);
     }
