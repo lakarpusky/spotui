@@ -529,20 +529,22 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
         (Some(from), Some(_)) => format!("From {from} · Next: {next}"),
         _ => format!("Next in Queue: {next}"),
     };
+    let total = state.playback.track.as_ref().map(|t| t.duration).unwrap_or_default();
+    let total_s = fmt_duration(total);
     let modes = play_modes(&state.playback);
-    let modes_w: usize = modes.iter().map(|s| s.content.width()).sum();
-    let next_label = truncate(&label, rw.saturating_sub(12 + modes_w).max(8));
-    let used = next_label.chars().count() + modes_w + 3 + 8;
+    // Drawn like the progress bar. 16 columns: one per macOS volume key step.
+    let vmeter = gauge(16, f64::from(state.playback.volume) / 100.0, '▬', '▬');
+    // Shuffle/repeat and the volume after the label, the volume ending where
+    // the progress bar below does (before the total time).
+    let right_w: usize = modes.iter().chain(&vmeter).map(|s| s.content.width()).sum::<usize>() + total_s.len() + 1;
+    let next_label = truncate(&label, rw.saturating_sub(1 + right_w).max(8));
+    let used = next_label.chars().count() + right_w;
     let mut top = vec![Span::styled(next_label, theme::dim())];
-    let vmeter = gauge(8, state.playback.volume as f64 / 100.0, '▮', '▯');
     let pad = rw.saturating_sub(used).max(1);
     top.push(Span::raw(" ".repeat(pad)));
     top.extend(modes);
-    top.push(Span::styled("🔊 ", theme::green()));
     top.extend(vmeter);
 
-    let total = state.playback.track.as_ref().map(|t| t.duration).unwrap_or_default();
-    let total_s = fmt_duration(total);
     let elapsed_s = fmt_duration(state.display_progress());
     let bar_w = rw.saturating_sub(elapsed_s.len() + total_s.len() + 2).max(1);
     let mut bottom = vec![Span::styled(format!("{elapsed_s} "), theme::green())];
