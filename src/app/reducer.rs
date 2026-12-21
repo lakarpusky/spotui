@@ -618,16 +618,13 @@ fn next_track(state: &AppState, delta: i32) -> Option<Track> {
         return None;
     }
 
-    if state.playback.shuffle && delta > 0 {
-        if state.shuffle_order.is_empty() {
+    // Shuffle walks its own order both ways, so Previous returns to the song heard before.
+    if state.playback.shuffle {
+        let idx = state.shuffle_cursor as i32 + delta;
+        if idx < 0 {
             return None;
         }
-        let next_idx = state.shuffle_cursor + 1;
-        if next_idx < state.shuffle_order.len() {
-            let item_idx = state.shuffle_order[next_idx];
-            return items.get(item_idx).cloned();
-        }
-        return None;
+        return state.shuffle_order.get(idx as usize).and_then(|&i| items.get(i).cloned());
     }
 
     let cur = state.playback.track.as_ref()?;
@@ -638,13 +635,14 @@ fn next_track(state: &AppState, delta: i32) -> Option<Track> {
     items.get(idx as usize).cloned()
 }
 
-/// Manual skip (n / p keys). Previous always goes to the prior track, and does
-/// nothing on the first one. May request more tracks when crossing a page boundary.
+/// Manual skip (n / p keys). Previous always goes to the prior track (in shuffle
+/// order while shuffling), and does nothing on the first one. May request more
+/// tracks when crossing a page boundary.
 fn skip(state: &mut AppState, delta: i32) -> Vec<Effect> {
     // Pick first, then move the cursor (as `advance` does), or each press skips one.
     let next = next_track(state, delta);
-    if next.is_some() && state.playback.shuffle && delta > 0 {
-        state.shuffle_cursor = (state.shuffle_cursor + 1).min(state.shuffle_order.len().saturating_sub(1));
+    if next.is_some() && state.playback.shuffle {
+        state.shuffle_cursor = (state.shuffle_cursor as i32 + delta) as usize;
     }
 
     match (state.playing_context.clone(), next) {
@@ -1277,6 +1275,20 @@ mod tests {
             let fx = reduce(&mut s, Action::Next);
             assert_eq!(played(&fx), Some(expected.as_str()), "press {i}");
         }
+    }
+
+    #[test]
+    fn shuffle_previous_returns_to_the_song_heard_before() {
+        let mut s = state_with(10, 10, 0);
+        reduce(&mut s, Action::ToggleShuffle);
+        let heard = |i: usize, s: &AppState| format!("spotify:track:{}", s.shuffle_order[i]);
+        reduce(&mut s, Action::Next);
+        reduce(&mut s, Action::Next);
+        let fx = reduce(&mut s, Action::Previous);
+        assert_eq!(played(&fx), Some(heard(1, &s).as_str()));
+        let fx = reduce(&mut s, Action::Previous);
+        assert_eq!(played(&fx), Some(heard(0, &s).as_str()));
+        assert!(played(&reduce(&mut s, Action::Previous)).is_none(), "nothing before the first");
     }
 
     #[test]
