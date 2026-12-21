@@ -16,7 +16,7 @@ use crate::app::AppState;
 
 use super::theme;
 
-pub fn draw(f: &mut Frame, state: &AppState) {
+pub fn draw(f: &mut Frame, state: &AppState, view: &mut Viewports) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -25,11 +25,11 @@ pub fn draw(f: &mut Frame, state: &AppState) {
         ])
         .split(f.area());
 
-    let list_area = panes(f, rows[0], state);
+    let list_area = panes(f, rows[0], state, view);
     legend(f, rows[1]);
 
     if let Overlay::Search { .. } = &state.overlay {
-        search_overlay(f, rows[0], state);
+        search_overlay(f, rows[0], state, &mut view.search);
     }
     if let Overlay::Command { input } = &state.overlay {
         command_line(f, rows[1], input);
@@ -41,7 +41,7 @@ pub fn draw(f: &mut Frame, state: &AppState) {
 }
 
 /// Draws both panes and returns the track list's area.
-fn panes(f: &mut Frame, area: Rect, state: &AppState) -> Rect {
+fn panes(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> Rect {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -50,8 +50,8 @@ fn panes(f: &mut Frame, area: Rect, state: &AppState) -> Rect {
         ])
         .split(area);
 
-    library_pane(f, cols[0], state);
-    tracks_pane(f, cols[1], state)
+    library_pane(f, cols[0], state, &mut view.library);
+    tracks_pane(f, cols[1], state, &mut view.tracks)
 }
 
 /// Album-art size shared by the queue panel and the now-playing bar.
@@ -101,7 +101,7 @@ fn pane_block(title: &str, focused: bool) -> Block<'_> {
         .title(Span::styled(format!(" {title} "), style))
 }
 
-fn library_pane(f: &mut Frame, area: Rect, state: &AppState) {
+fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usize; 3]) {
     use crate::app::state::LibraryMode;
     let focused = state.focus == Pane::Library;
     let title = match state.lib_mode {
@@ -141,7 +141,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState) {
             let selected = state.albums.selected;
             let row_h = 3usize;
             let visible_rows = (list_h / row_h).max(1);
-            let start = selected.saturating_sub(visible_rows / 2);
+            let start = scroll(&mut offsets[2], selected, state.albums.items.len(), visible_rows);
             let mut lines = Vec::new();
             for (i, a) in state.albums.items.iter().enumerate().skip(start).take(visible_rows) {
                 let style = if focused && i == selected { theme::selected() } else { theme::white() };
@@ -156,7 +156,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState) {
             let selected = state.playlists.selected;
             let row_h = 3usize;
             let visible_rows = (list_h / row_h).max(1);
-            let start = selected.saturating_sub(visible_rows / 2);
+            let start = scroll(&mut offsets[0], selected, state.playlists.items.len(), visible_rows);
             let mut lines = Vec::new();
             for (i, p) in state.playlists.items.iter().enumerate().skip(start).take(visible_rows) {
                 let style = if focused && i == selected { theme::selected() } else { theme::green() };
@@ -171,7 +171,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState) {
             let selected = state.artists.selected;
             let row_h = 3usize;
             let visible_rows = (list_h / row_h).max(1);
-            let start = selected.saturating_sub(visible_rows / 2);
+            let start = scroll(&mut offsets[1], selected, state.artists.items.len(), visible_rows);
             let mut lines = Vec::new();
             for (i, a) in state.artists.items.iter().enumerate().skip(start).take(visible_rows) {
                 let style = if focused && i == selected { theme::selected() } else { theme::green() };
@@ -186,7 +186,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState) {
     }
 }
 
-fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState) -> Rect {
+fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usize) -> Rect {
     let focused = state.focus == Pane::Tracks;
     let total = state.tracks.total.max(state.tracks.items.len() as u32);
     let dur = fmt_duration(state.tracks_duration);
@@ -206,8 +206,9 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState) -> Rect {
     let list_area = parts[0];
     let np_area = parts[1];
 
-    let visible = list_area.height.saturating_sub(1) as usize;
-    let start = state.tracks.selected.saturating_sub(visible / 2);
+    // Below the column header and its rule.
+    let visible = list_area.height.saturating_sub(2) as usize;
+    let start = scroll(offset, state.tracks.selected, state.tracks.items.len(), visible);
     let playing = state.playback.track.as_ref().map(|t| t.uri.as_str());
 
     let w = list_area.width as usize;
@@ -382,7 +383,7 @@ fn legend(f: &mut Frame, area: Rect) {
     f.render_widget(Paragraph::new(Line::from(l)).alignment(Alignment::Center), area);
 }
 
-fn search_overlay(f: &mut Frame, area: Rect, state: &AppState) {
+fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usize) {
     let Overlay::Search { query, category, results, selected, total, fetched, loading_more } = &state.overlay else { return };
     f.render_widget(Clear, area);
     let block = Block::default()
@@ -424,7 +425,7 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState) {
             }
             lines.push(Line::from(header));
             let max = inner.height.saturating_sub(4) as usize;
-            let start = selected.saturating_sub(max / 2);
+            let start = scroll(offset, *selected, res.len(), max);
             let rows: Vec<(usize, String)> = match res {
                 crate::app::model::SearchResults::Tracks(v) => v.iter().enumerate().map(|(i, t)| {
                     (i, format!("{} — {}", truncate(&t.title, 50), truncate(&t.artist_line(), 40)))
@@ -463,6 +464,31 @@ fn command_line(f: &mut Frame, area: Rect, input: &str) {
         Span::styled("▊", theme::green()),
     ]);
     f.render_widget(Paragraph::new(line), area);
+}
+
+/// Scroll positions of the on-screen lists. Display-only, so it lives in the
+/// UI layer (owned by the runtime) and the core never sees it.
+#[derive(Default)]
+pub struct Viewports {
+    /// Playlists, artists, albums.
+    library: [usize; 3],
+    tracks: usize,
+    search: usize,
+}
+
+/// First visible row, like a normal list: it moves only when the cursor would
+/// leave the view, and never scrolls past the end leaving empty rows below.
+fn scroll(offset: &mut usize, selected: usize, len: usize, height: usize) -> usize {
+    if height == 0 {
+        return 0;
+    }
+    if selected < *offset {
+        *offset = selected;
+    } else if selected >= *offset + height {
+        *offset = selected + 1 - height;
+    }
+    *offset = (*offset).min(len.saturating_sub(height));
+    *offset
 }
 
 // --- small helpers ---
@@ -655,6 +681,21 @@ mod tests {
         let lines = wrap(msg, 20);
         assert!(lines.iter().all(|l| l.width() <= 20));
         assert_eq!(lines.join(" "), msg);
+    }
+
+    #[test]
+    fn scroll_moves_only_at_the_edges_and_fills_to_the_bottom() {
+        let mut off = 0;
+        // Cursor walks the full height before the list moves.
+        assert_eq!(scroll(&mut off, 9, 50, 10), 0);
+        assert_eq!(scroll(&mut off, 10, 50, 10), 1);
+        // Last item sits on the bottom row; no empty space below it.
+        assert_eq!(scroll(&mut off, 49, 50, 10), 40);
+        // Going back up keeps the view until the cursor reaches the top edge.
+        assert_eq!(scroll(&mut off, 41, 50, 10), 40);
+        assert_eq!(scroll(&mut off, 39, 50, 10), 39);
+        // A list shorter than the panel never scrolls.
+        assert_eq!(scroll(&mut off, 4, 5, 10), 0);
     }
 
     #[test]

@@ -65,6 +65,7 @@ pub struct Runtime {
     player: Arc<dyn Player>,
     tx: UnboundedSender<Action>,
     gate: Arc<RateGate>,
+    viewports: render::Viewports,
 }
 
 impl Runtime {
@@ -73,7 +74,7 @@ impl Runtime {
         player: Arc<dyn Player>,
         tx: UnboundedSender<Action>,
     ) -> Self {
-        Self { state: AppState::new(), api, player, tx, gate: Arc::new(RateGate::new()) }
+        Self { state: AppState::new(), api, player, tx, gate: Arc::new(RateGate::new()), viewports: Default::default() }
     }
 
     pub async fn run(
@@ -90,7 +91,7 @@ impl Runtime {
         let mut events = EventStream::new();
         let mut tick = time::interval(TICK);
 
-        terminal.draw(|f| render::draw(f, &self.state))?;
+        terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports))?;
 
         loop {
             tokio::select! {
@@ -113,7 +114,7 @@ impl Runtime {
             if self.state.should_quit {
                 break;
             }
-            terminal.draw(|f| render::draw(f, &self.state))?;
+            terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports))?;
         }
         Ok(())
     }
