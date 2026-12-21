@@ -619,11 +619,13 @@ fn next_track(state: &AppState, delta: i32) -> Option<Track> {
 /// Manual skip (n / p keys). Previous always goes to the prior track, and does
 /// nothing on the first one. May request more tracks when crossing a page boundary.
 fn skip(state: &mut AppState, delta: i32) -> Vec<Effect> {
-    if state.playback.shuffle && delta > 0 && !state.shuffle_order.is_empty() {
+    // Pick first, then move the cursor (as `advance` does), or each press skips one.
+    let next = next_track(state, delta);
+    if next.is_some() && state.playback.shuffle && delta > 0 {
         state.shuffle_cursor = (state.shuffle_cursor + 1).min(state.shuffle_order.len().saturating_sub(1));
     }
 
-    match (state.playing_context.clone(), next_track(state, delta)) {
+    match (state.playing_context.clone(), next) {
         (Some(ctx), Some(t)) => start_track(state, ctx, t),
         (Some(ctx), None) if delta > 0 && state.play_queue.has_more() && !state.play_queue.loading => {
             state.pending_advance = true;
@@ -1248,7 +1250,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "B12: shuffle Next skips one entry of shuffle_order per press"]
     fn shuffle_next_follows_order() {
         let mut s = state_with(10, 10, 0);
         reduce(&mut s, Action::ToggleShuffle);
