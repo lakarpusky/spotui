@@ -47,7 +47,7 @@ fn init_tracing() {
     let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("spotui.log")) else {
         return;
     };
-    let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "spotui=info".into());
+    let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "spotui=info,librespot=warn".into());
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(false)
