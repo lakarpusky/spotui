@@ -3,12 +3,12 @@
 //! Input, the render tick, and the playback poll all become Actions.
 //!
 //! State is loop-owned: spawned tasks never touch it, they only send Actions
-//! back. All Web API traffic passes through one `RateGate` so calls are spaced,
-//! bursts are avoided, and a 429 backs everything off instead of hammering.
+//! back. Web API calls are paced by `gate::RateGate` at the HTTP layer; this
+//! file marks background effects for it and retries short rate limits.
 
 use std::io::Stdout;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crossterm::event::{Event, EventStream};
 use futures_util::StreamExt;
@@ -19,76 +19,40 @@ use tokio::time;
 
 use crate::app::ports::{Player, SpotifyApi};
 use crate::app::{bootstrap_effects, reduce, Action, AppState, Effect};
+use crate::gate::{RateGate, BACKGROUND, MAX_RETRY_WAIT};
 use crate::ui::{keymap, render};
 
 const PAGE: u32 = 50;
 const TICK: Duration = Duration::from_millis(250);
-const SPACING: Duration = Duration::from_millis(300);
-/// Background calls wait until the user's own calls have been quiet this long.
-const IDLE: Duration = Duration::from_secs(2);
-/// After a 429, background calls stand down this long.
-const BACKGROUND_PAUSE: Duration = Duration::from_secs(3 * 60);
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
-/// Serializes Web API calls: a minimum spacing between any two, plus a cooldown
-/// pushed forward on 429 so every caller waits it out. Two priorities: the
-/// user's calls go first; background calls only go once those have been quiet
-/// for `IDLE`, and stand down for `BACKGROUND_PAUSE` after any 429.
-struct RateGate(tokio::sync::Mutex<GateState>);
+/// Retries of a rate-limited call before it counts as failed (Spotify
+/// recommends three to five).
+const MAX_RETRIES: u32 = 3;
 
-struct GateState {
-    /// Earliest time the next call may go.
-    next: Instant,
-    last_foreground: Instant,
-    background_paused_until: Instant,
-}
-
-impl RateGate {
-    fn new() -> Self {
-        let now = Instant::now();
-        Self(tokio::sync::Mutex::new(GateState { next: now, last_foreground: now, background_paused_until: now }))
-    }
-
-    async fn wait(&self, background: bool) {
-        loop {
-            let dur = {
-                let mut g = self.0.lock().await;
-                let now = Instant::now();
-                if background {
-                    let ready = g.next.max(g.last_foreground + IDLE).max(g.background_paused_until);
-                    if ready <= now {
-                        g.next = now + SPACING;
-                        return;
-                    }
-                    ready - now
-                } else {
-                    let at = g.next.max(now);
-                    g.next = at + SPACING;
-                    g.last_foreground = at;
-                    at - now
-                }
-            };
-            if !dur.is_zero() {
-                time::sleep(dur).await;
-            }
-            if !background {
-                return;
-            }
-            // Background: re-check, a user call may have come in meanwhile.
-        }
-    }
-
-    async fn penalize(&self, secs: u64) {
-        let mut g = self.0.lock().await;
-        let now = Instant::now();
-        g.next = g.next.max(now) + Duration::from_secs(secs);
-        g.background_paused_until = now + BACKGROUND_PAUSE;
-    }
+/// Up to a second of spread, so retries don't land in lockstep.
+fn jitter() -> Duration {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos());
+    Duration::from_millis(u64::from(nanos.unwrap_or(0) % 1000))
 }
 
 fn is_rate_limited(action: &Option<Action>) -> bool {
     matches!(action, Some(Action::PortFailed(m)) if m.contains("429"))
+}
+
+/// The seconds in a 429 message's "retry after Ns".
+fn retry_after(action: &Option<Action>) -> Option<u64> {
+    let Some(Action::PortFailed(m)) = action else { return None };
+    m.split("retry after ").nth(1)?.trim_end_matches('s').parse().ok()
+}
+
+fn wait_label(secs: u64) -> String {
+    match secs {
+        0..=90 => "a minute".into(),
+        91..=5399 => format!("{} minutes", secs.div_ceil(60)),
+        _ => format!("{} hours", secs.div_ceil(3600)),
+    }
 }
 
 pub struct Runtime {
@@ -105,8 +69,9 @@ impl Runtime {
         api: Arc<dyn SpotifyApi>,
         player: Arc<dyn Player>,
         tx: UnboundedSender<Action>,
+        gate: Arc<RateGate>,
     ) -> Self {
-        Self { state: AppState::new(), api, player, tx, gate: Arc::new(RateGate::new()), viewports: Default::default() }
+        Self { state: AppState::new(), api, player, tx, gate, viewports: Default::default() }
     }
 
     pub async fn run(
@@ -157,33 +122,42 @@ impl Runtime {
         }
     }
 
-    /// Run one effect on a task; its result returns as an Action. Retries on a
-    /// 429 with growing backoff, pacing through the shared gate.
+    /// Run one effect on a task; its result returns as an Action. Retries a
+    /// short rate limit a few times. Each HTTP call waits its turn in the gate
+    /// inside the adapter, so cache hits and player calls never wait.
     fn spawn(&self, effect: Effect) {
         let api = self.api.clone();
         let player = self.player.clone();
         let tx = self.tx.clone();
         let gate = self.gate.clone();
-
-        // Only Web API calls share the rate gate; local player calls run at once.
-        let gated = !matches!(
-            effect,
-            Effect::Play { .. } | Effect::Pause | Effect::Resume | Effect::Seek { .. } | Effect::SetVolume(_)
-        );
         let background = effect.is_background();
 
-        tokio::spawn(async move {
+        tokio::spawn(BACKGROUND.scope(background, async move {
             let mut backoff = 2u64;
+            let mut retries = 0;
             loop {
-                if gated {
-                    gate.wait(background).await;
-                }
-                let action = dispatch(&effect, &api, &player).await;
-                // Background calls never give up on a 429: they just wait out the pause.
-                if is_rate_limited(&action) && (background || backoff <= 32) {
-                    gate.penalize(backoff.min(32)).await;
-                    backoff = (backoff * 2).min(64);
-                    continue;
+                let mut action = dispatch(&effect, &api, &player).await;
+                if is_rate_limited(&action) {
+                    // Spotify's Retry-After when it sends one, else our backoff.
+                    let wait = retry_after(&action).unwrap_or(backoff);
+                    gate.penalize(wait).await;
+                    // Spotify's guidance: a few retries, then treat it as failed.
+                    if retries < MAX_RETRIES && wait <= MAX_RETRY_WAIT {
+                        retries += 1;
+                        backoff *= 2;
+                        time::sleep(jitter()).await;
+                        continue;
+                    }
+                    if background {
+                        // The lane stays parked on this job: nothing more is
+                        // fetched in the background this session.
+                        tracing::warn!(?effect, "background call dropped after rate limits");
+                        return;
+                    }
+                    action = Some(Action::PortFailed(format!(
+                        "Spotify is limiting how often spotui can call it. Try again in {}.",
+                        wait_label(wait)
+                    )));
                 }
                 if let Some(Action::PortFailed(msg)) = &action {
                     tracing::warn!(?effect, %msg, "port call failed");
@@ -193,7 +167,7 @@ impl Runtime {
                 }
                 return;
             }
-        });
+        }));
     }
 
 }
@@ -217,9 +191,6 @@ async fn dispatch(
         }
         FetchPlaylistLengths { uri, offset } => background(api.playlist_lengths(uri, *offset).await, effect, |page| {
             Action::LoadedPlaylistLengths { uri: uri.clone(), offset: *offset, page }
-        }),
-        FetchReleaseCount { uri, group } => background(api.release_count(uri, *group).await, effect, |count| {
-            Action::LoadedReleaseCount { uri: uri.clone(), group: *group, count }
         }),
         FetchCover { url } => Some(match api.cover(url).await {
             Ok(cover) => Action::LoadedCover(url.clone(), cover),

@@ -101,8 +101,9 @@ decided in the reducer and the chosen track is loaded straight into librespot.
 A track finishing (librespot's `EndOfTrack`) advances to the next one. The Web
 API is never polled for playback state; progress is extrapolated locally.
 
-**Rate limiting:** effects pass through one shared gate (300ms spacing). A 429
-backs everything off exponentially (2s → 32s).
+**Rate limiting:** every Web API call passes one gate: 300ms spacing, at most
+20 calls per 30s, background work only when idle. A short 429 is retried at most
+3 times; a quota block is saved and respected until it lifts, across restarts.
 
 **No typed Web API SDK.** Responses are parsed into small `Wire*` structs that
 hold only the fields used, so Spotify dropping a field doesn't break us.

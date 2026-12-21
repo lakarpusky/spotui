@@ -7,7 +7,7 @@
 
 use async_trait::async_trait;
 
-use super::model::{Album, Artist, Cover, Playlist, ReleaseGroup, SearchCategory, Track, Uri};
+use super::model::{Album, Artist, Cover, Playlist, SearchCategory, Track, Uri};
 
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)] // some variants are only constructed by the live adapters
@@ -61,8 +61,6 @@ pub trait SpotifyApi: Send + Sync {
     async fn albums(&self, offset: u32, limit: u32) -> PortResult<Page<Album>>;
     async fn tracks(&self, context: &Uri, offset: u32, limit: u32) -> PortResult<Page<Track>>;
     async fn search(&self, query: &str, cat: SearchCategory, offset: u32) -> PortResult<SearchPage>;
-    /// How many releases of one kind an artist has. One call.
-    async fn release_count(&self, artist: &Uri, group: ReleaseGroup) -> PortResult<u32>;
     /// The lengths of one page of a playlist's (or Liked Songs') tracks,
     /// from `offset`. One call.
     async fn playlist_lengths(&self, playlist: &Uri, offset: u32) -> PortResult<LengthPage>;

@@ -188,7 +188,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.artists.absorb(p);
             vec![]
         }
-        LoadedReleaseCount { uri, group, count } => release_count(state, uri, group, count),
         LoadedAlbums(p) => {
             state.albums.absorb(p);
             let covers: Vec<Effect> = state.albums.items.iter()
@@ -343,15 +342,10 @@ fn next_background(state: &mut AppState) -> Vec<Effect> {
             let job = Background::PlaylistLength { uri: uri.clone(), offset: 0, sum: Duration::ZERO };
             (job, Effect::FetchPlaylistLengths { uri, offset: 0 })
         }
-        LibraryMode::Artists => {
-            let Some(a) = near_cursor(&state.artists).find(|a| !state.discographies.is_fresh(&a.uri)) else {
-                return vec![];
-            };
-            let uri = a.uri.clone();
-            let job = Background::Discography { uri: uri.clone(), albums: None };
-            (job, Effect::FetchReleaseCount { uri, group: model::ReleaseGroup::Albums })
-        }
-        LibraryMode::Albums => return vec![],
+        // Release counts cost two calls per artist on `/artists/{id}/albums`,
+        // the endpoint Spotify blocks first. They come only from an opened
+        // artist page's release list now.
+        LibraryMode::Artists | LibraryMode::Albums => return vec![],
     };
     state.background = Some(job);
     vec![effect]
@@ -393,28 +387,6 @@ fn playlist_length_page(state: &mut AppState, uri: Uri, offset: u32, page: Optio
         }
     };
     state.playlist_lengths.put(&uri, length);
-    state.background = None;
-    next_background(state)
-}
-
-fn release_count(state: &mut AppState, uri: Uri, group: model::ReleaseGroup, count: Option<u32>) -> Vec<Effect> {
-    use model::ReleaseGroup::*;
-    let Some(Background::Discography { uri: job, albums }) = &mut state.background else {
-        return vec![];
-    };
-    if *job != uri {
-        return vec![];
-    }
-    let counts = match (group, count, *albums) {
-        (_, None, _) => None,
-        (Albums, Some(n), None) => {
-            *albums = Some(n);
-            return vec![Effect::FetchReleaseCount { uri, group: Singles }];
-        }
-        (Singles, Some(singles), Some(albums)) => Some((albums, singles)),
-        _ => return vec![],
-    };
-    state.discographies.put(&uri, counts);
     state.background = None;
     next_background(state)
 }
@@ -1233,7 +1205,7 @@ mod tests {
         // A failure is cached too, so it isn't retried until it goes stale.
         reduce(&mut s, Action::LoadedPlaylistLengths { uri: "b".into(), offset: 0, page: None });
         assert!(reduce(&mut s, Action::Tick).is_empty());
-        s.playlist_lengths.age("b", Duration::from_secs(3600));
+        s.playlist_lengths.age("b", Duration::from_secs(25 * 3600));
         assert!(matches!(reduce(&mut s, Action::Tick).as_slice(), [Effect::FetchPlaylistLengths { uri, .. }] if uri == "b"));
     }
 
@@ -1261,21 +1233,6 @@ mod tests {
         }
         s.background = None;
         assert!(reduce(&mut s, Action::Tick).is_empty());
-    }
-
-    #[test]
-    fn artist_releases_count_albums_then_singles() {
-        use model::ReleaseGroup::*;
-        let mut s = AppState::new();
-        s.lib_mode = LibraryMode::Artists;
-        assert!(reduce(&mut s, Action::LoadedArtists(page(vec![artist("a"), artist("b")], 2))).is_empty());
-        let fx = reduce(&mut s, Action::Tick);
-        assert!(matches!(fx.as_slice(), [Effect::FetchReleaseCount { uri, group: Albums }] if uri == "a"));
-        let fx = reduce(&mut s, Action::LoadedReleaseCount { uri: "a".into(), group: Albums, count: Some(12) });
-        assert!(matches!(fx.as_slice(), [Effect::FetchReleaseCount { uri, group: Singles }] if uri == "a"));
-        let fx = reduce(&mut s, Action::LoadedReleaseCount { uri: "a".into(), group: Singles, count: Some(8) });
-        assert_eq!(s.discographies.get("a"), Some(&Some((12, 8))));
-        assert!(matches!(fx.as_slice(), [Effect::FetchReleaseCount { uri, group: Albums }] if uri == "b"));
     }
 
     #[test]

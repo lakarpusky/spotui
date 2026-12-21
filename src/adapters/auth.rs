@@ -9,9 +9,10 @@
 //! response fields (audio-features in 2024, `popularity` in 2026). We parse only
 //! the fields we use, so a missing field never breaks us.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, Context, Result};
 use librespot::oauth::{OAuthClientBuilder, OAuthToken};
@@ -20,6 +21,8 @@ use serde::de::DeserializeOwned;
 use tokio::sync::RwLock;
 
 use crate::app::ports::{PortError, PortResult};
+use crate::gate::RateGate;
+
 
 use super::paths::config_dir;
 
@@ -41,11 +44,19 @@ pub const WEB_SCOPES: &[&str] = &[
 const KEYRING_SERVICE: &str = "spotui";
 const KEYRING_USER: &str = "refresh_token";
 
-pub async fn login(client_id: &str) -> Result<Arc<WebAuth>> {
+pub async fn login(client_id: &str, gate: Arc<RateGate>) -> Result<Arc<WebAuth>> {
     let cache = config_dir()?.join("web.json");
     let token = reuse_or_login(client_id, &cache).await?;
     save_refresh(&cache, &token.refresh_token);
-    Ok(Arc::new(WebAuth::new(client_id.to_string(), token.access_token, token.refresh_token, cache)))
+    let dir = config_dir()?;
+    Ok(Arc::new(WebAuth::new(
+        client_id.to_string(),
+        token.access_token,
+        token.refresh_token,
+        cache,
+        dir.join("rate_limits.json"),
+        gate,
+    )))
 }
 
 /// A cached refresh token means a silent token mint; otherwise, the browser.
@@ -107,10 +118,103 @@ pub struct WebAuth {
     cache: PathBuf,
     token: RwLock<String>,
     refresh_token: RwLock<String>,
+    /// Endpoints Spotify has blocked for longer than a retry, with when the
+    /// block lifts. Saved to `blocks_file`, so a restart doesn't knock on a
+    /// blocked endpoint again: calling it during a block may extend it.
+    blocks: std::sync::Mutex<HashMap<String, SystemTime>>,
+    blocks_file: PathBuf,
+    /// Calls made this session, by endpoint.
+    calls: std::sync::Mutex<HashMap<String, u32>>,
+    /// Paces every call (shared with the runtime, which applies 429 backoff).
+    gate: Arc<RateGate>,
+}
+
+impl Drop for WebAuth {
+    fn drop(&mut self) {
+        if let Ok(calls) = self.calls.lock() {
+            let total: u32 = calls.values().sum();
+            tracing::info!(total, by_endpoint = %tally(&calls), "web api calls this session");
+        }
+    }
+}
+
+/// "/search 12, /artists/{id} 4", most-called first.
+fn tally(calls: &HashMap<String, u32>) -> String {
+    let mut v: Vec<_> = calls.iter().collect();
+    v.sort_by(|a, b| b.1.cmp(a.1));
+    v.iter().map(|(e, n)| format!("{e} {n}")).collect::<Vec<_>>().join(", ")
+}
+
+/// A 429 asking for a longer wait than this is a block, not a hiccup.
+const BLOCK_AFTER: u64 = 32;
+
+/// "/artists/3YV8…/albums" → "/artists/{id}/albums": Spotify blocks an
+/// endpoint, not one item.
+fn endpoint(path: &str) -> String {
+    let is_id = |s: &str| s.len() == 22 && s.chars().all(|c| c.is_ascii_alphanumeric());
+    path.split('/').map(|s| if is_id(s) { "{id}" } else { s }).collect::<Vec<_>>().join("/")
+}
+
+fn load_blocks(file: &Path) -> HashMap<String, SystemTime> {
+    let now = SystemTime::now();
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|s| serde_json::from_str::<HashMap<String, u64>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, secs)| (k, SystemTime::UNIX_EPOCH + Duration::from_secs(secs)))
+        .filter(|(_, until)| *until > now)
+        .collect()
+}
+
+fn save_blocks(file: &Path, blocks: &HashMap<String, SystemTime>) {
+    let secs: HashMap<&String, u64> = blocks
+        .iter()
+        .filter_map(|(k, t)| Some((k, t.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs())))
+        .collect();
+    if let Ok(json) = serde_json::to_string(&secs) {
+        let _ = std::fs::write(file, json);
+    }
+}
+
+/// What the user can't do while `endpoint` is blocked.
+fn blocked_feature(endpoint: &str) -> &'static str {
+    match endpoint {
+        "/artists/{id}/albums" => "loading artists' releases",
+        "/artists/{id}" => "loading artist profiles",
+        "/search" => "searching",
+        "/me/tracks" => "loading Liked Songs",
+        e if e.starts_with("/playlists") || e.starts_with("/me/playlists") => "loading playlists",
+        e if e.starts_with("/albums") || e.starts_with("/me/albums") => "loading albums",
+        _ => "part of the app",
+    }
+}
+
+fn blocked(endpoint: &str, left: Duration) -> PortError {
+    let secs = left.as_secs();
+    let when = match secs {
+        0..=5399 => format!("{} minutes", secs.div_ceil(60).max(1)),
+        _ => format!("about {} hours", (secs + 1800) / 3600),
+    };
+    // No "429" in the message: nothing should retry this.
+    PortError::Http {
+        status: 429,
+        message: format!(
+            "Spotify has paused {} for spotui: its usage limit is reached. Back in {when}.",
+            blocked_feature(endpoint)
+        ),
+    }
 }
 
 impl WebAuth {
-    fn new(client_id: String, token: String, refresh_token: String, cache: PathBuf) -> Self {
+    fn new(
+        client_id: String,
+        token: String,
+        refresh_token: String,
+        cache: PathBuf,
+        blocks_file: PathBuf,
+        gate: Arc<RateGate>,
+    ) -> Self {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(15))
@@ -122,6 +226,34 @@ impl WebAuth {
             cache,
             token: RwLock::new(token),
             refresh_token: RwLock::new(refresh_token),
+            blocks: std::sync::Mutex::new(load_blocks(&blocks_file)),
+            blocks_file,
+            calls: Default::default(),
+            gate,
+        }
+    }
+
+    /// Tally the call, logging the session's totals every 25 calls, so the
+    /// log shows what spends the quota.
+    fn count(&self, endpoint: &str) {
+        let Ok(mut calls) = self.calls.lock() else { return };
+        *calls.entry(endpoint.to_string()).or_default() += 1;
+        let total: u32 = calls.values().sum();
+        if total % 25 == 0 {
+            tracing::info!(total, by_endpoint = %tally(&calls), "web api calls this session");
+        }
+    }
+
+    /// How long `endpoint` stays blocked, if it is.
+    fn blocked_for(&self, endpoint: &str) -> Option<Duration> {
+        let blocks = self.blocks.lock().ok()?;
+        blocks.get(endpoint)?.duration_since(SystemTime::now()).ok()
+    }
+
+    fn block(&self, endpoint: &str, secs: u64) {
+        if let Ok(mut blocks) = self.blocks.lock() {
+            blocks.insert(endpoint.to_string(), SystemTime::now() + Duration::from_secs(secs));
+            save_blocks(&self.blocks_file, &blocks);
         }
     }
 
@@ -151,7 +283,15 @@ impl WebAuth {
         body: Option<serde_json::Value>,
     ) -> PortResult<serde_json::Value> {
         let url = format!("{API_BASE}{path}");
+        let endpoint = endpoint(path);
+        if let Some(left) = self.blocked_for(&endpoint) {
+            tracing::debug!(endpoint, "skipped: blocked by Spotify");
+            return Err(blocked(&endpoint, left));
+        }
+        self.count(&endpoint);
+        tracing::debug!(%method, endpoint, "web api call");
         for attempt in 0..2u8 {
+            self.gate.wait().await;
             let token = self.token.read().await.clone();
             let mut rb = self.http.request(method.clone(), &url).query(query).bearer_auth(token);
             if let Some(b) = &body {
@@ -169,7 +309,28 @@ impl WebAuth {
                 continue;
             }
             if status == StatusCode::TOO_MANY_REQUESTS {
-                return Err(PortError::Network("http error: status code 429".into()));
+                let wait = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok());
+                // Spotify sends 429 for two things: a short rate limit (no
+                // reason) and a used-up quota (`"reason": "QUOTA_EXCEEDED"`),
+                // shared by every app on the developer account. A quota must
+                // never be retried.
+                let body = resp.text().await.unwrap_or_default();
+                let quota = body.contains("QUOTA_EXCEEDED");
+                tracing::warn!(path, retry_after = ?wait, quota, "rate limited");
+                if quota || wait.is_some_and(|s| s > BLOCK_AFTER) {
+                    let secs = wait.unwrap_or(3600).max(60);
+                    tracing::warn!(endpoint, secs, "Spotify blocked an endpoint");
+                    self.block(&endpoint, secs);
+                    return Err(blocked(&endpoint, Duration::from_secs(secs)));
+                }
+                return Err(PortError::Network(match wait {
+                    Some(s) => format!("http error: status code 429, retry after {s}s"),
+                    None => "http error: status code 429".into(),
+                }));
             }
             if status == StatusCode::NO_CONTENT || status == StatusCode::ACCEPTED {
                 return Ok(serde_json::Value::Null);

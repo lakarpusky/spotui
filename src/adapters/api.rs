@@ -11,7 +11,7 @@ use reqwest::Method;
 use serde::Deserialize;
 
 use crate::app::model::{
-    Album, Artist, Cover, Playlist, ReleaseGroup, SearchCategory, Track, Uri, LIKED_URI,
+    Album, Artist, Cover, Playlist, SearchCategory, Track, Uri, LIKED_URI,
 };
 
 /// Album art is downscaled to this square size on decode; the UI renders it as
@@ -449,18 +449,6 @@ impl SpotifyApi for LiveApi {
         let body = serde_json::json!({ "name": name, "public": false });
         self.auth.send(Method::POST, "/me/playlists", &[], Some(body)).await?;
         Ok(Playlist { uri: String::new(), name: name.into(), track_count: 0 })
-    }
-
-    async fn release_count(&self, artist: &Uri, group: ReleaseGroup) -> PortResult<u32> {
-        // Only `total` is needed, so ask for a single item.
-        let path = format!("/artists/{}/albums", id_of(artist));
-        let group = match group {
-            ReleaseGroup::Albums => "album",
-            ReleaseGroup::Singles => "single",
-        };
-        let q = vec![("include_groups", group.to_string()), ("limit", "1".to_string())];
-        let page: Paging<serde::de::IgnoredAny> = self.auth.get_json(&path, &q).await?;
-        Ok(page.total)
     }
 
     async fn playlist_lengths(&self, playlist: &Uri, offset: u32) -> PortResult<LengthPage> {

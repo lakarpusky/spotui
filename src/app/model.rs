@@ -42,13 +42,6 @@ pub struct Artist {
     pub genres: Vec<String>,
 }
 
-/// Which kind of an artist's releases to count. Singles include EPs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReleaseGroup {
-    Albums,
-    Singles,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Album {
     pub uri: Uri,

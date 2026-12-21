@@ -3,6 +3,7 @@
 
 mod adapters;
 mod app;
+mod gate;
 mod runtime;
 mod ui;
 
@@ -28,12 +29,13 @@ async fn main() -> Result<()> {
     let (tx, rx) = mpsc::unbounded_channel();
     // Build the backend before touching the terminal, so any browser login
     // prompt isn't hidden behind the alternate screen.
-    let (api, player, initial_context) = build_backend(tx.clone()).await?;
+    let gate = Arc::new(gate::RateGate::new());
+    let (api, player, initial_context) = build_backend(tx.clone(), gate.clone()).await?;
 
     let mut terminal = setup_terminal()?;
     install_panic_hook();
 
-    let runtime = Runtime::new(api, player, tx);
+    let runtime = Runtime::new(api, player, tx, gate);
     let result = runtime.run(&mut terminal, rx, initial_context).await;
 
     restore_terminal(&mut terminal)?;
@@ -56,7 +58,7 @@ fn init_tracing() {
 }
 
 #[cfg(feature = "live")]
-async fn build_backend(tx: mpsc::UnboundedSender<app::Action>) -> Result<Backend> {
+async fn build_backend(tx: mpsc::UnboundedSender<app::Action>, gate: Arc<gate::RateGate>) -> Result<Backend> {
     use adapters::api::LiveApi;
     use adapters::{auth, player};
     use app::model::LIKED_URI;
@@ -67,7 +69,7 @@ async fn build_backend(tx: mpsc::UnboundedSender<app::Action>) -> Result<Backend
     let client_id =
         std::env::var("SPOTUI_CLIENT_ID").unwrap_or_else(|_| DEFAULT_CLIENT_ID.to_string());
 
-    let web = auth::login(&client_id).await?;
+    let web = auth::login(&client_id, gate).await?;
     // Own the playback: drive librespot's player directly and advance on its
     // end-of-track events, rather than remote-controlling a Connect device.
     let (controller, events) = player::start(tx.clone()).await?;

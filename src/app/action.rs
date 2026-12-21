@@ -1,7 +1,7 @@
 //! Actions (everything that can change state) and Effects (I/O the runtime
 //! performs). The reducer maps Action -> Effects; it never does I/O itself.
 
-use super::model::{Album, Artist, Cover, Playlist, ReleaseGroup, SearchCategory, Track, Uri};
+use super::model::{Album, Artist, Cover, Playlist, SearchCategory, Track, Uri};
 use super::ports::{LengthPage, Page, SearchPage};
 use super::state::Pane;
 
@@ -40,7 +40,6 @@ pub enum Action {
     LoadedTracks(Uri, Page<Track>),
     /// Background results: `None` when the call failed (logged, not shown).
     LoadedPlaylistLengths { uri: Uri, offset: u32, page: Option<LengthPage> },
-    LoadedReleaseCount { uri: Uri, group: ReleaseGroup, count: Option<u32> },
     LoadedCover(Uri, Cover),
     LoadedSearch { query: String, cat: SearchCategory, offset: u32, page: SearchPage },
     /// The librespot player finished the current track → advance.
@@ -64,7 +63,7 @@ impl Effect {
     /// lets them through only when the app is idle, so they never delay
     /// what the user is doing or push it into Spotify's rate limit.
     pub fn is_background(&self) -> bool {
-        matches!(self, Self::FetchPlaylistLengths { .. } | Self::FetchReleaseCount { .. })
+        matches!(self, Self::FetchPlaylistLengths { .. })
     }
 }
 
@@ -78,7 +77,6 @@ pub enum Effect {
     FetchTracks { context: Uri, offset: u32 },
     /// Background work (see `is_background`).
     FetchPlaylistLengths { uri: Uri, offset: u32 },
-    FetchReleaseCount { uri: Uri, group: ReleaseGroup },
     FetchCover { url: Uri },
     Search { query: String, cat: SearchCategory, offset: u32 },
     CreatePlaylist { name: String },

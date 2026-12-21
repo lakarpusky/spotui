@@ -130,8 +130,6 @@ impl<V> Timed<V> {
 pub enum Background {
     /// Summing a playlist's track lengths, page by page.
     PlaylistLength { uri: Uri, offset: u32, sum: Duration },
-    /// Counting an artist's releases: albums, then singles.
-    Discography { uri: Uri, albums: Option<u32> },
 }
 
 /// A track list as it was last seen, kept so re-opening it is instant.
@@ -302,7 +300,9 @@ impl AppState {
             playlists: Paged::default(),
             artists: Paged::default(),
             // Playlists can be edited elsewhere; release counts rarely change.
-            playlist_lengths: Timed::new(Duration::from_secs(10 * 60)),
+            // Long: opening a playlist refreshes it for free, so this only
+            // keeps the background lane from re-polling every row.
+            playlist_lengths: Timed::new(Duration::from_secs(24 * 60 * 60)),
             discographies: Timed::new(Duration::from_secs(24 * 60 * 60)),
             background: None,
             albums: Paged::default(),
