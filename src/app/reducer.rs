@@ -709,13 +709,15 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
 
 fn activate(state: &mut AppState) -> Vec<Effect> {
     // Search overlay has priority when open.
-    if let Overlay::Search { results: Loadable::Loaded(res), selected, .. } = &state.overlay {
+    if let Overlay::Search { results: Loadable::Loaded(res), selected, query, .. } = &state.overlay {
         let selected = *selected;
         match res {
             crate::app::model::SearchResults::Tracks(tracks) => {
                 if let Some(t) = tracks.get(selected).cloned() {
                     let tracks = tracks.clone();
+                    let query = query.clone();
                     park_view(state);
+                    state.search_query = Some(query);
                     state.back.clear();
                     remember(state, false);
                     state.tracks.items = tracks.clone();

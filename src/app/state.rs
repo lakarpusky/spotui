@@ -389,6 +389,8 @@ pub struct AppState {
     pub artist_pages: HashMap<Uri, ArtistPage>,
 
     pub active_context: Option<Uri>,
+    /// The query whose results are the `spotui:search` track list.
+    pub search_query: Option<String>,
     pub tracks: Paged<Track>,
     /// Running sum of loaded track durations. Grows as pages arrive.
     pub tracks_duration: std::time::Duration,
@@ -450,6 +452,7 @@ impl AppState {
             back: Vec::new(),
             artist_pages: HashMap::new(),
             active_context: None,
+            search_query: None,
             tracks: Paged::default(),
             tracks_duration: std::time::Duration::ZERO,
             track_cache: TrackCache::default(),

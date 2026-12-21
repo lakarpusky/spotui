@@ -231,6 +231,12 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
 /// Where the list sits in the trail: "Artist › Album" when opened from an
 /// artist page, otherwise "TRACKS".
 fn list_name(state: &AppState) -> String {
+    if state.active_context.as_deref() == Some("spotui:search") {
+        return match &state.search_query {
+            Some(q) => format!("SEARCH RESULTS · “{q}”"),
+            None => "SEARCH RESULTS".into(),
+        };
+    }
     let Some(page) = state.back.last().and_then(|a| state.artist_pages.get(a)) else {
         return "TRACKS".into();
     };
@@ -877,6 +883,14 @@ mod tests {
         assert_eq!(fmt_length(Duration::from_secs(30)), "<1m");
         assert_eq!(fmt_length(Duration::from_secs(45 * 60)), "45m");
         assert_eq!(fmt_length(Duration::from_secs(9670)), "2h 41m");
+    }
+
+    #[test]
+    fn search_results_list_names_its_query() {
+        let mut s = AppState::new();
+        s.active_context = Some("spotui:search".into());
+        s.search_query = Some("bring me".into());
+        assert_eq!(list_name(&s), "SEARCH RESULTS · “bring me”");
     }
 
     #[test]
