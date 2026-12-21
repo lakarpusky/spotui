@@ -183,6 +183,8 @@ struct WireAlbum {
     #[serde(default)]
     name: String,
     #[serde(default)]
+    total_tracks: Option<u32>,
+    #[serde(default)]
     artists: Vec<Named>,
     #[serde(default)]
     images: Vec<WireImage>,
@@ -421,6 +423,7 @@ impl SpotifyApi for LiveApi {
                 name: s.album.name,
                 artist: s.album.artists.into_iter().map(|a| a.name).collect::<Vec<_>>().join(", "),
                 cover_url: smallest_cover(&s.album.images),
+                track_count: s.album.total_tracks,
             })
             .collect();
         Ok(Page { items, offset, total: page.total })
@@ -524,7 +527,8 @@ impl SpotifyApi for LiveApi {
                     let artist = v.get("artists").and_then(|a| a.as_array()).map(|arr| {
                         arr.iter().filter_map(|x| x.get("name").and_then(|n| n.as_str())).collect::<Vec<_>>().join(", ")
                     }).unwrap_or_default();
-                    Some(Album { uri: format!("spotify:album:{id}"), name, artist, cover_url: None })
+                    let track_count = v.get("total_tracks").and_then(|n| n.as_u64()).map(|n| n as u32);
+                    Some(Album { uri: format!("spotify:album:{id}"), name, artist, cover_url: None, track_count })
                 }).collect();
                 SearchResults::Albums(albums)
             }

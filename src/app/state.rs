@@ -344,6 +344,11 @@ impl TrackCache {
         }
     }
 
+    /// Read without touching LRU order or freshness: for showing what's known.
+    pub fn peek(&self, uri: &str) -> Option<&CachedTracks> {
+        self.entries.get(uri)
+    }
+
     pub fn remove(&mut self, uri: &str) {
         self.entries.remove(uri);
         self.order.retain(|u| u != uri);
@@ -495,6 +500,20 @@ impl AppState {
             error_at: Instant::now(),
             should_quit: false,
         }
+    }
+
+    /// What an opened list told us: its song count, and its length once every
+    /// song is loaded. From the list on screen or the track cache: 0 calls.
+    pub fn opened_list_info(&self, uri: &str) -> Option<(u32, Option<Duration>)> {
+        let on_screen = matches!(self.view, View::Tracks) && self.active_context.as_deref() == Some(uri);
+        let (total, loaded, length) = if on_screen {
+            (self.tracks.total, self.tracks.items.len(), self.tracks_duration)
+        } else {
+            let c = self.track_cache.peek(uri)?;
+            (c.total, c.items.len(), c.duration)
+        };
+        let complete = total > 0 && loaded as u32 >= total;
+        Some((total, complete.then_some(length)))
     }
 
     /// A list's name for display, from whatever is loaded: Liked Songs, the

@@ -77,6 +77,8 @@ pub struct Album {
     pub name: String,
     pub artist: String,
     pub cover_url: Option<Uri>,
+    /// From the list itself (`total_tracks`); None if Spotify left it out.
+    pub track_count: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

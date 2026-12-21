@@ -159,7 +159,10 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
             for (i, a) in state.albums.items.iter().enumerate().skip(start).take(visible_rows) {
                 let style = if focused && i == selected { theme::selected() } else { theme::white() };
                 lines.push(Line::from(Span::styled(a.name.clone(), style)));
-                lines.push(Line::from(Span::styled(a.artist.clone(), theme::dim())));
+                let opened = state.opened_list_info(&a.uri);
+                let count = a.track_count.or(opened.map(|(n, _)| n));
+                let info = album_info(&a.artist, count, opened.and_then(|(_, d)| d), list_area.width as usize);
+                lines.push(Line::from(Span::styled(info, theme::dim())));
                 lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider())));
             }
             if state.albums.loading { lines.push(Line::from(Span::styled("loading…", theme::dim()))); }
@@ -812,12 +815,30 @@ fn artist_info(a: &crate::app::model::Artist, counts: Option<(u32, u32)>) -> Str
 }
 
 /// "42 tracks · 2h 41m"; the length appears once it's been worked out (and cached).
-fn playlist_info(p: &crate::app::model::Playlist, length: Option<Duration>) -> String {
-    let count = match p.track_count {
+fn track_count_label(n: u32) -> String {
+    match n {
         0 => "No tracks".to_string(),
         1 => "1 track".to_string(),
         n => format!("{n} tracks"),
-    };
+    }
+}
+
+/// `Artist · 12 tracks · 45m`. The artist is cut to fit, so the count stays visible.
+fn album_info(artist: &str, count: Option<u32>, length: Option<Duration>, width: usize) -> String {
+    let Some(n) = count else { return artist.to_string() };
+    let mut info = track_count_label(n);
+    if let Some(d) = length.filter(|d| !d.is_zero()) {
+        info = format!("{info} · {}", fmt_length(d));
+    }
+    let room = width.saturating_sub(info.width() + 3);
+    if room < 4 {
+        return info;
+    }
+    format!("{} · {info}", truncate(artist, room))
+}
+
+fn playlist_info(p: &crate::app::model::Playlist, length: Option<Duration>) -> String {
+    let count = track_count_label(p.track_count);
     match length {
         Some(d) if !d.is_zero() => format!("{count} · {}", fmt_length(d)),
         _ => count,
@@ -901,6 +922,30 @@ mod tests {
         p.shuffle = true;
         p.repeat = RepeatMode::Context;
         assert_eq!(lit(&p), [true, false, true, false]);
+    }
+
+    #[test]
+    fn album_rows_show_the_count_beside_the_artist_and_the_length_once_opened() {
+        let mins = |m: u64| Some(Duration::from_secs(m * 60));
+        assert_eq!(album_info("Black Moon", Some(19), None, 40), "Black Moon · 19 tracks");
+        assert_eq!(album_info("Black Moon", Some(19), mins(52), 40), "Black Moon · 19 tracks · 52m");
+        assert_eq!(album_info("Black Moon", None, None, 40), "Black Moon", "no count known");
+        let narrow = album_info("The Kount, Kaelin Ellis", Some(12), None, 22);
+        assert!(narrow.ends_with("· 12 tracks") && narrow.width() <= 22, "{narrow}");
+    }
+
+    #[test]
+    fn an_opened_album_is_known_from_the_cache() {
+        let mut s = AppState::new();
+        let uri = "spotify:album:a";
+        s.active_context = Some(uri.into());
+        s.tracks.absorb(crate::app::ports::Page { items: vec![track(1), track(2)], offset: 0, total: 2 });
+        s.tracks_duration = Duration::from_secs(600);
+        assert_eq!(s.opened_list_info(uri), Some((2, Some(Duration::from_secs(600)))), "on screen");
+        s.track_cache.put(uri, &s.tracks, s.tracks_duration, true);
+        s.active_context = Some("spotify:playlist:p".into());
+        assert_eq!(s.opened_list_info(uri), Some((2, Some(Duration::from_secs(600)))), "after leaving it");
+        assert_eq!(s.opened_list_info("spotify:album:never"), None);
     }
 
     #[test]
