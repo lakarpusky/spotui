@@ -398,6 +398,9 @@ pub struct AppState {
     /// What plays next: the list playback was started from, kept apart from
     /// the list on screen so browsing never changes it.
     pub playing_context: Option<Uri>,
+    /// The playing list's name, saved when playback starts, so it's right
+    /// even after browsing away (search results, an album from search).
+    pub playing_name: Option<String>,
     pub play_queue: Paged<Track>,
     /// Tracks that failed to load in a row. Playback stops at a limit instead
     /// of running through the whole list (e.g. while offline).
@@ -459,6 +462,7 @@ impl AppState {
             playing_context: None,
             play_queue: Paged::default(),
             failed_in_row: 0,
+            playing_name: None,
             connection: Connection::Online,
             resume_on_reconnect: false,
             cover_cache: HashMap::new(),
@@ -473,6 +477,47 @@ impl AppState {
             error_at: Instant::now(),
             should_quit: false,
         }
+    }
+
+    /// A list's name for display, from whatever is loaded: Liked Songs, the
+    /// search, a playlist, album or artist. An album opened from search
+    /// falls back to its tracks' album name while it's on screen.
+    pub fn context_name(&self, uri: &str) -> Option<String> {
+        if uri == super::model::LIKED_URI {
+            return Some("Liked Songs".into());
+        }
+        if uri == "spotui:search" {
+            return Some(match &self.search_query {
+                Some(q) => format!("search “{q}”"),
+                None => "search".into(),
+            });
+        }
+        let named = |name: &str| Some(name.to_string());
+        if let Some(p) = self.playlists.items.iter().find(|p| p.uri == uri) {
+            return named(&p.name);
+        }
+        if let Some(a) = self.albums.items.iter().find(|a| a.uri == uri) {
+            return named(&a.name);
+        }
+        if let Some(a) = self.artists.items.iter().find(|a| a.uri == uri) {
+            return named(&a.name);
+        }
+        let shown = match &self.view {
+            View::Artist(p) => Some(p),
+            View::Tracks => None,
+        };
+        for page in self.artist_pages.values().chain(shown) {
+            if page.uri == uri {
+                return page.profile.as_ref().map(|p| p.name.clone());
+            }
+            if let Some(r) = page.releases.items.iter().find(|r| r.uri == uri) {
+                return named(&r.name);
+            }
+        }
+        if uri.starts_with("spotify:album:") && self.active_context.as_deref() == Some(uri) {
+            return self.tracks.items.first().map(|t| t.album.clone()).filter(|a| !a.is_empty());
+        }
+        None
     }
 
     /// Progress to show = last known progress + time since the last push,

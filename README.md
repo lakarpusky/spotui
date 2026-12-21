@@ -57,6 +57,7 @@ n / p       next / previous (p does nothing on the first track)
 + / -       volume ±5 (the system volume, on macOS)
 s / r       shuffle / repeat (off → context → track)
 R           fresh connection to Spotify (logs in again in the browser if the saved login was rejected)
+g           go to the list that's playing (shown as "From …" in the player bar)
 /           search      (Tab switches category, Esc closes)
 :           command     (see below)
 Ctrl-C      quit

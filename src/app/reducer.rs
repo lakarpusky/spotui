@@ -319,6 +319,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             clamp_artist_cursor(state);
             vec![]
         }
+        GoToPlaying => go_to_playing(state),
         Back => match state.back.pop() {
             Some(uri) => open_artist(state, uri),
             None => vec![],
@@ -518,9 +519,36 @@ fn connection_changed(state: &mut AppState, c: Connection) -> Vec<Effect> {
     }]
 }
 
+/// Show the list that's playing with the cursor on the current song. Rebuilt
+/// from the play queue, so it costs no calls and works for search results
+/// too (which aren't cached). An artist's songs reopen their page.
+fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
+    let Some(ctx) = state.playing_context.clone() else { return vec![] };
+    state.focus = Pane::Tracks;
+    if ctx.starts_with("spotify:artist:") {
+        return open_root(state, ctx);
+    }
+    let on_screen = matches!(state.view, View::Tracks) && state.active_context.as_deref() == Some(ctx.as_str());
+    if !on_screen {
+        park_view(state);
+        state.back.clear();
+        remember(state, false);
+        state.active_context = Some(ctx);
+        let q = &state.play_queue;
+        state.tracks = Paged { items: q.items.clone(), total: q.total, selected: 0, loading: false };
+        state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
+    }
+    let playing = state.playback.track.as_ref().map(|t| t.uri.as_str());
+    if let Some(i) = state.tracks.items.iter().position(|t| Some(t.uri.as_str()) == playing) {
+        state.tracks.selected = i;
+    }
+    vec![]
+}
+
 /// Start `t` from the list on screen: that list becomes the play queue.
 fn play_from_view(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
     state.failed_in_row = 0;
+    state.playing_name = state.context_name(&context);
     state.playing_context = Some(context.clone());
     state.play_queue = Paged { items: state.tracks.items.clone(), total: state.tracks.total, selected: 0, loading: false };
     state.pending_advance = false;
@@ -1331,6 +1359,40 @@ mod tests {
         reduce(&mut s, failed());
         reduce(&mut s, Action::TrackEnded);
         assert!(played(&reduce(&mut s, failed())).is_some(), "count started over");
+    }
+
+    #[test]
+    fn g_shows_the_playing_list_from_the_queue_without_calls() {
+        let mut s = state_with(5, 5, 3);
+        s.playlists.absorb(page(vec![playlist(CTX)], 1));
+        s.active_context = Some("spotify:playlist:other".into());
+        s.tracks = Paged { items: vec![track(9)], total: 1, selected: 0, loading: false };
+        s.focus = Pane::Library;
+
+        let fx = reduce(&mut s, Action::GoToPlaying);
+        assert!(fx.is_empty(), "{fx:?}");
+        assert_eq!(s.active_context.as_deref(), Some(CTX));
+        assert_eq!(s.tracks.items.len(), 5);
+        assert_eq!(s.tracks.selected, 3, "cursor on the playing song");
+        assert_eq!(s.focus, Pane::Tracks);
+    }
+
+    #[test]
+    fn playing_saves_where_it_plays_from() {
+        let mut s = state_with(3, 3, 0);
+        s.playlists.absorb(page(vec![playlist(CTX)], 1));
+        s.focus = Pane::Tracks;
+        s.tracks.selected = 1;
+        reduce(&mut s, Action::ActivateSelection);
+        assert!(s.playing_name.is_some());
+        assert_eq!(s.playing_name, s.context_name(CTX));
+    }
+
+    #[test]
+    fn g_with_nothing_playing_does_nothing() {
+        let mut s = AppState::new();
+        assert!(reduce(&mut s, Action::GoToPlaying).is_empty());
+        assert!(s.active_context.is_none());
     }
 
     #[test]

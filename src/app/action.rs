@@ -47,6 +47,8 @@ pub enum Action {
     LoadedReleases(Uri, Page<Release>),
     /// Esc: back to the artist page the current list was opened from.
     Back,
+    /// g: show the list that's playing, cursor on the current song.
+    GoToPlaying,
     /// Background results: `None` when the call failed (logged, not shown).
     LoadedPlaylistLengths { uri: Uri, offset: u32, page: Option<LengthPage> },
     LoadedCover(Uri, Cover),

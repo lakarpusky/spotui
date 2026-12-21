@@ -238,7 +238,7 @@ fn list_name(state: &AppState) -> String {
         };
     }
     let Some(page) = state.back.last().and_then(|a| state.artist_pages.get(a)) else {
-        return "TRACKS".into();
+        return state.active_context.as_deref().and_then(|c| state.context_name(c)).unwrap_or_else(|| "TRACKS".into());
     };
     let artist = page.profile.as_ref().map(|p| p.name.as_str()).unwrap_or("Artist");
     let ctx = state.active_context.as_deref();
@@ -512,7 +512,11 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
     let rw = right.width as usize;
 
     let next = state.queue.first().map(|t| t.title.as_str()).unwrap_or("—");
-    let next_label = format!("Next in Queue: {}", truncate(next, rw.saturating_sub(20).max(8)));
+    let label = match (&state.playing_name, track) {
+        (Some(from), Some(_)) => format!("From {from} · Next: {next}"),
+        _ => format!("Next in Queue: {next}"),
+    };
+    let next_label = truncate(&label, rw.saturating_sub(12).max(8));
     let used = next_label.chars().count() + 3 + 8;
     let mut top = vec![Span::styled(next_label, theme::dim())];
     let vmeter = gauge(8, state.playback.volume as f64 / 100.0, '▮', '▯');
@@ -544,6 +548,13 @@ fn legend(f: &mut Frame, area: Rect, state: &AppState) {
     // Going back leads, so it's never cut off on a narrow terminal.
     if !state.back.is_empty() {
         l.extend(key_hint("Esc", "Back"));
+    }
+    // While the playing list isn't the one on screen.
+    let playing_shown = matches!(state.view, crate::app::state::View::Tracks)
+        && state.active_context.is_some()
+        && state.active_context == state.playing_context;
+    if state.playing_context.is_some() && !playing_shown {
+        l.extend(key_hint("g", "Now playing"));
     }
     // Resize's place goes to Reconnect while offline.
     let (k7, v7) =
@@ -847,6 +858,44 @@ fn category_label(c: SearchCategory) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn screen(state: &AppState) -> String {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();
+        term.draw(|f| draw(f, state, &mut Viewports::default())).unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn track(n: u32) -> crate::app::model::Track {
+        crate::app::model::Track {
+            uri: format!("spotify:track:{n}"),
+            title: format!("Song {n}"),
+            artists: vec!["Band".into()],
+            artist_uri: None,
+            album: "Record".into(),
+            cover_url: None,
+            duration: std::time::Duration::from_secs(200),
+        }
+    }
+
+    #[test]
+    fn the_bar_says_where_the_song_plays_from_and_g_returns_to_it() {
+        let mut s = AppState::new();
+        s.playback.track = Some(track(1));
+        s.playing_context = Some(crate::app::model::LIKED_URI.into());
+        s.playing_name = Some("Liked Songs".into());
+        s.active_context = Some("spotify:album:x".into());
+        let out = screen(&s);
+        assert!(out.contains("From Liked Songs"), "{out}");
+        assert!(out.contains("g Now playing"), "{out}");
+
+        // Back on the playing list: no hint needed.
+        s.active_context = s.playing_context.clone();
+        assert!(!screen(&s).contains("g Now playing"));
+    }
 
     #[test]
     fn column_is_exact_width_with_wide_chars() {

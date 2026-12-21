@@ -43,6 +43,7 @@ fn pane_keys(_state: &AppState, key: KeyEvent) -> Option<Action> {
         Char('r') => Action::CycleRepeat,
         Char('R') => Action::Reconnect,
 
+        Char('g') => Action::GoToPlaying,
         Char('/') => Action::OpenSearch,
         Char(':') => Action::OpenCommand,
         _ if ctrl(key, 'c') => Action::Quit,
