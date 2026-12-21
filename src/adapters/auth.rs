@@ -331,6 +331,11 @@ impl WebAuth {
         serde_json::from_value(v).map_err(|e| PortError::Network(format!("json parse error: {e}")))
     }
 
+    /// The stored answer if it's fresh; never goes to the network.
+    pub fn cached_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)], fresh: Fresh<'_>) -> Option<T> {
+        serde_json::from_value(self.disk.get(&cache_key(path, query), fresh)?).ok()
+    }
+
     pub async fn send(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<serde_json::Value>) -> PortResult<()> {
         self.request(method, path, query, body).await.map(|_| ())
     }

@@ -239,6 +239,27 @@ impl ArtistPage {
 
 /// Values that cost extra API calls to work out, with when each was fetched.
 /// A stale value still shows until the background refreshes it.
+/// What an artist's library row says about their catalog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Catalog {
+    /// Every release is listed, so albums and singles can be counted.
+    Counts { albums: u32, singles: u32 },
+    /// Only part is listed: the release call's total.
+    Releases(u32),
+}
+
+impl Catalog {
+    /// From one artist's listed releases and the call's total.
+    pub fn of(releases: &[crate::app::model::Release], total: u32) -> Option<Self> {
+        use crate::app::model::ReleaseKind;
+        if releases.len() as u32 >= total {
+            let count = |k| releases.iter().filter(|r| r.kind == k).count() as u32;
+            return Some(Self::Counts { albums: count(ReleaseKind::Album), singles: count(ReleaseKind::Single) });
+        }
+        (total > 0).then_some(Self::Releases(total))
+    }
+}
+
 pub struct Timed<V> {
     map: HashMap<Uri, (V, Instant)>,
     ttl: Duration,
@@ -400,7 +421,7 @@ pub struct AppState {
     /// Playlist lengths; `None` when too long or it couldn't be worked out.
     pub playlist_lengths: Timed<Option<Duration>>,
     /// Artists' (albums, singles) counts; `None` when counting failed.
-    pub discographies: Timed<Option<(u32, u32)>>,
+    pub discographies: Timed<Catalog>,
     pub background: Option<Background>,
     pub albums: Paged<Album>,
 

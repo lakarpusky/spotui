@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use super::action::{Action, Effect};
 use super::model::{self, Connection, Loadable, RepeatMode, Track, Uri};
 use super::ports::{ArtistSongs, LengthPage, Page};
-use super::state::{step, AppState, ArtistPage, ArtistRow, Background, LibraryMode, Overlay, Paged, Pane, View};
+use super::state::{step, AppState, ArtistPage, ArtistRow, Background, Catalog, LibraryMode, Overlay, Paged, Pane, View};
 
 const LOAD_MARGIN: usize = 10;
 /// Search pages are only 10 long, so page in a little before the end.
@@ -187,6 +187,19 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         LoadedPlaylistLengths { uri, offset, page } => playlist_length_page(state, uri, offset, page),
         LoadedArtists(p) => {
             state.artists.absorb(p);
+            // Rows show what's already on disk from earlier visits: no HTTP.
+            let uris: Vec<Uri> =
+                state.artists.items.iter().map(|a| a.uri.clone()).filter(|u| state.discographies.get(u).is_none()).collect();
+            if uris.is_empty() { vec![] } else { vec![Effect::PeekReleases { uris }] }
+        }
+        PeekedReleases(found) => {
+            for (uri, page) in found {
+                if state.discographies.get(&uri).is_none() {
+                    if let Some(c) = Catalog::of(&page.items, page.total) {
+                        state.discographies.put(&uri, c);
+                    }
+                }
+            }
             vec![]
         }
         LoadedAlbums(p) => {
@@ -301,11 +314,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             if let Some(page) = artist_page_mut(state, &uri) {
                 page.busy = false;
                 page.add_releases(releases);
-                // Fully listed: the library row's release counts come for free.
-                if !page.releases.has_more() {
-                    let count = |k| page.releases.items.iter().filter(|r| r.kind == k).count() as u32;
-                    let counts = (count(model::ReleaseKind::Album), count(model::ReleaseKind::Single));
-                    state.discographies.put(&uri, Some(counts));
+                // The library row's catalog line comes free with the page.
+                if let Some(c) = Catalog::of(&page.releases.items, page.releases.total) {
+                    state.discographies.put(&uri, c);
                 }
             }
             clamp_artist_cursor(state);
@@ -1438,6 +1449,34 @@ mod tests {
     }
 
     #[test]
+    fn a_partly_listed_catalog_still_fills_the_artist_row() {
+        let releases = vec![release("a1", model::ReleaseKind::Album)];
+        let mut s = on_artist_page(1, vec![]);
+        reduce(&mut s, Action::LoadedReleases(ARTIST.into(), page(releases, 60)));
+        assert_eq!(s.discographies.get(ARTIST), Some(&Catalog::Releases(60)));
+    }
+
+    #[test]
+    fn artist_rows_fill_from_disk_without_calls_and_keep_fresher_info() {
+        let mut s = AppState::new();
+        s.discographies.put("spotify:artist:known", Catalog::Releases(3));
+        let fx = reduce(
+            &mut s,
+            Action::LoadedArtists(page(vec![artist("spotify:artist:known"), artist("spotify:artist:new")], 2)),
+        );
+        // Only a disk peek, and only for rows without info.
+        assert!(matches!(&fx[..], [Effect::PeekReleases { uris }] if uris == &["spotify:artist:new".to_string()]), "{fx:?}");
+
+        let on_disk = |n| page(vec![release("x", model::ReleaseKind::Single)], n);
+        reduce(
+            &mut s,
+            Action::PeekedReleases(vec![("spotify:artist:new".into(), on_disk(1)), ("spotify:artist:known".into(), on_disk(1))]),
+        );
+        assert_eq!(s.discographies.get("spotify:artist:new"), Some(&Catalog::Counts { albums: 0, singles: 1 }));
+        assert_eq!(s.discographies.get("spotify:artist:known"), Some(&Catalog::Releases(3)), "not overwritten");
+    }
+
+    #[test]
     fn g_with_nothing_playing_does_nothing() {
         let mut s = AppState::new();
         assert!(reduce(&mut s, Action::GoToPlaying).is_empty());
@@ -1934,7 +1973,7 @@ mod tests {
     fn fully_listed_releases_fill_the_artist_row_counts() {
         use model::ReleaseKind::*;
         let s = on_artist_page(0, vec![release("a1", Album), release("a2", Album), release("s1", Single)]);
-        assert_eq!(s.discographies.get(ARTIST), Some(&Some((2, 1))));
+        assert_eq!(s.discographies.get(ARTIST), Some(&Catalog::Counts { albums: 2, singles: 1 }));
     }
 
     #[test]

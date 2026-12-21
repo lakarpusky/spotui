@@ -45,6 +45,8 @@ pub enum Action {
     LoadedArtistSongs { uri: Uri, offset: u32, page: ArtistSongs },
     /// A page of the artist's (first field) releases.
     LoadedReleases(Uri, Page<Release>),
+    /// First pages of releases already on disk, per artist: fills library rows.
+    PeekedReleases(Vec<(Uri, Page<Release>)>),
     /// Esc: back to the artist page the current list was opened from.
     Back,
     /// g: show the list that's playing, cursor on the current song.
@@ -96,6 +98,8 @@ pub enum Effect {
     FetchArtist { uri: Uri },
     FetchArtistSongs { uri: Uri, name: String, offset: u32 },
     FetchReleases { uri: Uri, offset: u32 },
+    /// Read these artists' first release pages from the disk cache only; never HTTP.
+    PeekReleases { uris: Vec<Uri> },
     /// Background work (see `is_background`).
     FetchPlaylistLengths { uri: Uri, offset: u32 },
     FetchCover { url: Uri },

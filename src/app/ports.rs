@@ -79,6 +79,8 @@ pub trait SpotifyApi: Send + Sync {
     /// One page of an artist's releases: albums, singles, compilations and
     /// releases they appear on.
     async fn artist_releases(&self, artist: &Uri, offset: u32) -> PortResult<Page<Release>>;
+    /// The first page of releases if it's on disk and fresh. Never a call.
+    async fn cached_releases(&self, artist: &Uri) -> Option<Page<Release>>;
     /// The lengths of one page of a playlist's (or Liked Songs') tracks,
     /// from `offset`. One call.
     async fn playlist_lengths(&self, playlist: &Uri, offset: u32) -> PortResult<LengthPage>;

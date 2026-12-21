@@ -207,6 +207,15 @@ async fn dispatch(
             Ok(page) => Action::LoadedReleases(uri.clone(), page),
             Err(e) => Action::PortFailed(e.to_string()),
         }),
+        PeekReleases { uris } => {
+            let mut found = Vec::new();
+            for uri in uris {
+                if let Some(page) = api.cached_releases(uri).await {
+                    found.push((uri.clone(), page));
+                }
+            }
+            Some(Action::PeekedReleases(found))
+        }
         FetchCover { url } => Some(match api.cover(url).await {
             Ok(cover) => Action::LoadedCover(url.clone(), cover),
             Err(e) => Action::PortFailed(e.to_string()),

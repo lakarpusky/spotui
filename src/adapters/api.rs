@@ -579,6 +579,13 @@ impl SpotifyApi for LiveApi {
         Ok(Page { items, offset, total: page.total })
     }
 
+    async fn cached_releases(&self, artist: &Uri) -> Option<Page<Release>> {
+        let id = id_of(artist);
+        let page: Paging<WireRelease> = self.auth.cached_json(&format!("/artists/{id}/albums"), &releases_query(0), RELEASES)?;
+        let items = page.items.into_iter().map(|r| to_release(r, id)).collect();
+        Some(Page { items, offset: 0, total: page.total })
+    }
+
     async fn playlist_lengths(&self, playlist: &Uri, offset: u32) -> PortResult<LengthPage> {
         let tag = self.list_tag(playlist).await;
         let (ms, fetched, total) = if playlist == LIKED_URI {

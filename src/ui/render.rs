@@ -191,7 +191,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
             let mut lines = Vec::new();
             for (i, a) in state.artists.items.iter().enumerate().skip(start).take(visible_rows) {
                 let style = if focused && i == selected { theme::selected() } else { theme::green() };
-                let about = artist_info(a, state.discographies.get(&a.uri).copied().flatten());
+                let about = catalog_label(state.discographies.get(&a.uri)).unwrap_or_else(|| "Artist".into());
                 lines.push(Line::from(Span::styled(a.name.clone(), style)));
                 lines.push(Line::from(Span::styled(about, theme::dim())));
                 lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider())));
@@ -441,18 +441,8 @@ fn artist_header(f: &mut Frame, area: Rect, photo: Option<&Cover>, rows: [(Strin
 
 /// "7 albums · 14 singles · Following": whatever is known so far.
 fn artist_counts(state: &AppState, page: &ArtistPage) -> String {
-    let mut parts = Vec::new();
-    if let Some(Some((albums, singles))) = state.discographies.get(&page.uri) {
-        if *albums > 0 {
-            parts.push(plural(*albums, "album", "albums"));
-        }
-        if *singles > 0 {
-            parts.push(plural(*singles, "single", "singles"));
-        }
-    } else if page.releases.total > 0 {
-        // Not all listed yet: the one release call's total, no extra calls.
-        parts.push(plural(page.releases.total, "release", "releases"));
-    }
+    // Same line as the artist's library row.
+    let mut parts: Vec<String> = catalog_label(state.discographies.get(&page.uri)).into_iter().collect();
     if state.artists.items.iter().any(|a| a.uri == page.uri) {
         parts.push("Following".into());
     }
@@ -815,18 +805,19 @@ fn split_at_width(s: &str, w: usize) -> (String, String) {
 }
 
 /// "12 albums · 8 singles" once counted (and cached); genres until then.
-fn artist_info(a: &crate::app::model::Artist, counts: Option<(u32, u32)>) -> String {
-    let plural = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    match counts {
-        Some((0, 0)) => "No releases".into(),
-        Some((albums, 0)) => plural(albums, "album", "albums"),
-        Some((0, singles)) => plural(singles, "single", "singles"),
-        Some((albums, singles)) => {
+/// "7 albums · 14 singles", or "60 releases" while only part is listed.
+/// None until the artist's catalog has been seen (the row shows "Artist").
+fn catalog_label(c: Option<&crate::app::state::Catalog>) -> Option<String> {
+    use crate::app::state::Catalog;
+    Some(match *c? {
+        Catalog::Counts { albums: 0, singles: 0 } => "No releases".into(),
+        Catalog::Counts { albums, singles: 0 } => plural(albums, "album", "albums"),
+        Catalog::Counts { albums: 0, singles } => plural(singles, "single", "singles"),
+        Catalog::Counts { albums, singles } => {
             format!("{} · {}", plural(albums, "album", "albums"), plural(singles, "single", "singles"))
         }
-        None if a.genres.is_empty() => "Artist".into(),
-        None => a.genres.iter().take(2).cloned().collect::<Vec<_>>().join(", "),
-    }
+        Catalog::Releases(n) => plural(n, "release", "releases"),
+    })
 }
 
 /// "42 tracks · 2h 41m"; the length appears once it's been worked out (and cached).
@@ -976,6 +967,26 @@ mod tests {
         let row = |title: &str| out.lines().find(|l| l.contains(title)).unwrap().to_string();
         assert!(row("Song 1").contains("1 "), "numbered");
         assert!(row("Song 2").contains('▶'), "playing one marked");
+    }
+
+    #[test]
+    fn artist_rows_say_artist_until_their_catalog_is_known() {
+        use crate::app::state::Catalog;
+        assert_eq!(catalog_label(None), None, "row shows the placeholder");
+        assert_eq!(catalog_label(Some(&Catalog::Releases(60))).as_deref(), Some("60 releases"));
+        let c = Catalog::Counts { albums: 7, singles: 14 };
+        assert_eq!(catalog_label(Some(&c)).as_deref(), Some("7 albums · 14 singles"));
+
+        let mut s = AppState::new();
+        s.lib_mode = crate::app::state::LibraryMode::Artists;
+        s.artists.absorb(crate::app::ports::Page {
+            items: vec![crate::app::model::Artist { uri: "spotify:artist:a".into(), name: "Nas".into(), genres: vec!["rap".into()] }],
+            offset: 0,
+            total: 1,
+        });
+        assert!(screen(&s).contains("Artist"), "placeholder, not genres");
+        s.discographies.put("spotify:artist:a", c);
+        assert!(screen(&s).contains("7 albums · 14 singles"));
     }
 
     #[test]
