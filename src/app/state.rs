@@ -93,6 +93,97 @@ impl<T> Paged<T> {
     }
 }
 
+/// A track list as it was last seen, kept so re-opening it is instant.
+#[derive(Clone)]
+pub struct CachedTracks {
+    pub items: Vec<Track>,
+    pub total: u32,
+    pub selected: usize,
+    pub duration: Duration,
+    /// When its first page was fetched; freshness is measured from here.
+    stored: Instant,
+}
+
+/// In-memory cache of opened track lists, keyed by context uri, least
+/// recently used first out. How long an entry stays fresh depends on what
+/// it is (`ttl`).
+#[derive(Default)]
+pub struct TrackCache {
+    entries: HashMap<Uri, CachedTracks>,
+    order: VecDeque<Uri>,
+}
+
+impl TrackCache {
+    const CAP: usize = 32;
+
+    /// Catalog albums never change. Artist tracks drift slowly. Playlists and
+    /// Liked Songs can be edited in other apps, so they go stale quickly.
+    fn ttl(uri: &str) -> Option<Duration> {
+        if uri.starts_with("spotify:album:") {
+            None
+        } else if uri.starts_with("spotify:artist:") {
+            Some(Duration::from_secs(30 * 60))
+        } else {
+            Some(Duration::from_secs(10 * 60))
+        }
+    }
+
+    pub fn fresh(&mut self, uri: &str) -> Option<&CachedTracks> {
+        let entry = self.entries.get(uri)?;
+        if Self::ttl(uri).is_some_and(|ttl| entry.stored.elapsed() >= ttl) {
+            self.remove(uri);
+            return None;
+        }
+        self.touch(uri);
+        self.entries.get(uri)
+    }
+
+    /// Store the list's current state. `fetched_now` restarts its freshness
+    /// (a first page just arrived); otherwise the original fetch time is kept.
+    pub fn put(&mut self, uri: &str, tracks: &Paged<Track>, duration: Duration, fetched_now: bool) {
+        let stored = match self.entries.get(uri) {
+            Some(old) if !fetched_now => old.stored,
+            _ => Instant::now(),
+        };
+        let entry = CachedTracks {
+            items: tracks.items.clone(),
+            total: tracks.total,
+            selected: tracks.selected,
+            duration,
+            stored,
+        };
+        self.entries.insert(uri.to_string(), entry);
+        self.touch(uri);
+        while self.order.len() > Self::CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            }
+        }
+    }
+
+    pub fn remove(&mut self, uri: &str) {
+        self.entries.remove(uri);
+        self.order.retain(|u| u != uri);
+    }
+
+    fn touch(&mut self, uri: &str) {
+        self.order.retain(|u| u != uri);
+        self.order.push_back(uri.to_string());
+    }
+
+    #[cfg(test)]
+    pub fn age(&mut self, uri: &str, by: Duration) {
+        if let Some(e) = self.entries.get_mut(uri) {
+            e.stored -= by;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn contains(&self, uri: &str) -> bool {
+        self.entries.contains_key(uri)
+    }
+}
+
 /// Move a list cursor by `delta`. Wrapping past either end is allowed only once
 /// the whole list is loaded (`wrap`); until then both ends are hard stops.
 pub fn step(selected: usize, len: usize, delta: i32, wrap: bool) -> usize {
@@ -126,6 +217,7 @@ pub struct AppState {
     pub tracks: Paged<Track>,
     /// Running sum of loaded track durations. Grows as pages arrive.
     pub tracks_duration: std::time::Duration,
+    pub track_cache: TrackCache,
 
     /// Decoded album art keyed by URL. `cover_order` tracks insertion for LRU eviction.
     pub cover_cache: HashMap<Uri, Cover>,
@@ -166,6 +258,7 @@ impl AppState {
             active_context: None,
             tracks: Paged::default(),
             tracks_duration: std::time::Duration::ZERO,
+            track_cache: TrackCache::default(),
             cover_cache: HashMap::new(),
             cover_order: VecDeque::new(),
             queue: Vec::new(),

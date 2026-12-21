@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::action::{Action, Effect};
 use super::model::{self, Loadable, RepeatMode, Track, Uri};
-use super::state::{step, AppState, LibraryMode, Overlay, Pane};
+use super::state::{step, AppState, LibraryMode, Overlay, Paged, Pane};
 
 const LOAD_MARGIN: usize = 10;
 /// Search pages are only 10 long, so page in a little before the end.
@@ -220,7 +220,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 return vec![];
             }
             let was_pending = state.pending_advance;
+            let first_page = p.offset == 0;
             state.tracks.absorb(p);
+            if state.active_context.as_deref() == Some(ctx.as_str()) {
+                remember(state, first_page);
+            }
             state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
             // A fully loaded playlist gives its exact stats for free.
             if !state.tracks.has_more() {
@@ -551,6 +555,8 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
         match res {
             crate::app::model::SearchResults::Tracks(tracks) => {
                 if let Some(t) = tracks.get(selected).cloned() {
+                    let tracks = tracks.clone();
+                    remember(state, false);
                     state.tracks.items = tracks.clone();
                     state.tracks.total = tracks.len() as u32;
                     state.tracks.selected = selected;
@@ -564,22 +570,14 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                 if let Some(a) = items.get(selected) {
                     let uri = a.uri.clone();
                     state.overlay = Overlay::None;
-                    state.active_context = Some(uri.clone());
-                    state.tracks = Default::default();
-                    state.tracks.loading = true;
-                    state.tracks_duration = std::time::Duration::ZERO;
-                    return vec![Effect::FetchTracks { context: uri, offset: 0 }];
+                    return open_context(state, uri);
                 }
             }
             crate::app::model::SearchResults::Albums(items) => {
                 if let Some(a) = items.get(selected) {
                     let uri = a.uri.clone();
                     state.overlay = Overlay::None;
-                    state.active_context = Some(uri.clone());
-                    state.tracks = Default::default();
-                    state.tracks.loading = true;
-                    state.tracks_duration = std::time::Duration::ZERO;
-                    return vec![Effect::FetchTracks { context: uri, offset: 0 }];
+                    return open_context(state, uri);
                 }
             }
         }
@@ -593,38 +591,48 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                 return start_track(state, ctx, t);
             }
         }
-        Pane::Library => match state.lib_mode {
-            crate::app::state::LibraryMode::Playlists => {
-                if let Some(p) = state.playlists.items.get(state.playlists.selected).cloned() {
-                    state.active_context = Some(p.uri.clone());
-                    state.tracks = Default::default();
-                    state.tracks.loading = true;
-                    state.tracks_duration = std::time::Duration::ZERO;
-                    return vec![Effect::FetchTracks { context: p.uri, offset: 0 }];
-                }
+        Pane::Library => {
+            let uri = match state.lib_mode {
+                LibraryMode::Playlists => state.playlists.items.get(state.playlists.selected).map(|p| p.uri.clone()),
+                LibraryMode::Artists => state.artists.items.get(state.artists.selected).map(|a| a.uri.clone()),
+                LibraryMode::Albums => state.albums.items.get(state.albums.selected).map(|a| a.uri.clone()),
+            };
+            if let Some(uri) = uri {
+                return open_context(state, uri);
             }
-            crate::app::state::LibraryMode::Artists => {
-                if let Some(a) = state.artists.items.get(state.artists.selected).cloned() {
-                    state.active_context = Some(a.uri.clone());
-                    state.tracks = Default::default();
-                    state.tracks.loading = true;
-                    state.tracks_duration = std::time::Duration::ZERO;
-                    return vec![Effect::FetchTracks { context: a.uri, offset: 0 }];
-                }
-            }
-            crate::app::state::LibraryMode::Albums => {
-                if let Some(a) = state.albums.items.get(state.albums.selected).cloned() {
-                    state.active_context = Some(a.uri.clone());
-                    state.tracks = Default::default();
-                    state.tracks.loading = true;
-                    state.tracks_duration = std::time::Duration::ZERO;
-                    return vec![Effect::FetchTracks { context: a.uri, offset: 0 }];
-                }
-            }
-        },
+        }
         Pane::NowPlaying => {}
     }
     vec![]
+}
+
+/// Switch the track list to `uri`: from the cache when it's fresh (instant,
+/// cursor where it was left), otherwise fetched.
+fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+    remember(state, false);
+    state.active_context = Some(uri.clone());
+    if let Some(hit) = state.track_cache.fresh(&uri).cloned() {
+        state.tracks = Paged { items: hit.items, total: hit.total, selected: hit.selected, loading: false };
+        state.tracks_duration = hit.duration;
+        if state.playback.shuffle {
+            rebuild_shuffle_order(state);
+        }
+        return vec![];
+    }
+    state.tracks = Paged::default();
+    state.tracks.loading = true;
+    state.tracks_duration = Duration::ZERO;
+    vec![Effect::FetchTracks { context: uri, offset: 0 }]
+}
+
+/// Save the current track list (and its cursor) to the cache. Search results
+/// are a throwaway context and aren't kept.
+fn remember(state: &mut AppState, fetched_now: bool) {
+    let Some(uri) = state.active_context.as_deref() else { return };
+    if uri.starts_with("spotui:") && uri != model::LIKED_URI || state.tracks.items.is_empty() {
+        return;
+    }
+    state.track_cache.put(uri, &state.tracks, state.tracks_duration, fetched_now);
 }
 
 fn request_more_tracks(state: &mut AppState) -> Vec<Effect> {
@@ -1116,6 +1124,66 @@ mod tests {
         let fx = reduce(&mut s, Action::LoadedArtistDiscography { uri: "a".into(), counts: Some((12, 8)) });
         assert_eq!(s.artists.items[0].discography, model::Discography::Counted { albums: 12, singles: 8 });
         assert!(matches!(fx.as_slice(), [Effect::FetchArtistDiscography { uri }] if uri == "b"));
+    }
+
+    /// Library with playlists A and B (and an album), B's tracks already loaded.
+    fn library_with(uris: &[&str]) -> AppState {
+        let mut s = AppState::new();
+        s.playlists.absorb(page(uris.iter().map(|u| playlist(u)).collect(), uris.len() as u32));
+        s.focus = Pane::Library;
+        s
+    }
+
+    fn open(s: &mut AppState, index: usize) -> Vec<Effect> {
+        s.playlists.selected = index;
+        reduce(s, Action::ActivateSelection)
+    }
+
+    fn load(s: &mut AppState, uri: &str, n: usize) {
+        reduce(s, Action::LoadedTracks(uri.into(), page((0..n).map(track).collect(), n as u32)));
+    }
+
+    #[test]
+    fn reopening_a_list_is_instant_and_keeps_the_cursor() {
+        let (a, b) = ("spotify:playlist:a", "spotify:playlist:b");
+        let mut s = library_with(&[a, b]);
+        assert_eq!(fetched_tracks_at(&open(&mut s, 0)), Some(0));
+        load(&mut s, a, 5);
+        s.tracks.selected = 3;
+
+        assert_eq!(fetched_tracks_at(&open(&mut s, 1)), Some(0));
+        load(&mut s, b, 2);
+
+        // Back to A: no request, same tracks, cursor where it was.
+        assert!(open(&mut s, 0).is_empty());
+        assert_eq!(s.tracks.items.len(), 5);
+        assert_eq!(s.tracks.selected, 3);
+        assert_eq!(s.active_context.as_deref(), Some(a));
+    }
+
+    #[test]
+    fn playlists_go_stale_but_albums_dont() {
+        let (pl, al) = ("spotify:playlist:a", "spotify:album:x");
+        let mut s = library_with(&[pl, al]);
+        open(&mut s, 0);
+        load(&mut s, pl, 3);
+        open(&mut s, 1);
+        load(&mut s, al, 3);
+        open(&mut s, 0); // leave the album so it's saved
+
+        let hour = Duration::from_secs(3600);
+        s.track_cache.age(pl, hour);
+        s.track_cache.age(al, hour);
+        assert!(open(&mut s, 1).is_empty(), "album served from cache");
+        assert_eq!(fetched_tracks_at(&open(&mut s, 0)), Some(0), "stale playlist refetched");
+    }
+
+    #[test]
+    fn search_results_are_not_cached() {
+        let mut s = AppState::new();
+        s.active_context = Some("spotui:search".into());
+        load(&mut s, "spotui:search", 3);
+        assert!(!s.track_cache.contains("spotui:search"));
     }
 
     #[test]

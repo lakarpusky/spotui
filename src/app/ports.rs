@@ -32,7 +32,6 @@ pub type PortResult<T> = Result<T, PortError>;
 #[derive(Debug)]
 pub struct Page<T> {
     pub items: Vec<T>,
-    #[allow(dead_code)] // set by adapters for symmetry; consumers page by len
     pub offset: u32,
     pub total: u32,
 }
