@@ -23,6 +23,7 @@ use tokio::sync::RwLock;
 use crate::app::ports::{PortError, PortResult};
 use crate::gate::RateGate;
 
+use super::disk_cache::{DiskCache, Fresh};
 
 use super::paths::config_dir;
 
@@ -56,6 +57,7 @@ pub async fn login(client_id: &str, gate: Arc<RateGate>) -> Result<Arc<WebAuth>>
         cache,
         dir.join("rate_limits.json"),
         gate,
+        DiskCache::open(&dir.join("cache")),
     )))
 }
 
@@ -127,6 +129,7 @@ pub struct WebAuth {
     calls: std::sync::Mutex<HashMap<String, u32>>,
     /// Paces every call (shared with the runtime, which applies 429 backoff).
     gate: Arc<RateGate>,
+    disk: DiskCache,
 }
 
 impl Drop for WebAuth {
@@ -143,6 +146,11 @@ fn tally(calls: &HashMap<String, u32>) -> String {
     let mut v: Vec<_> = calls.iter().collect();
     v.sort_by(|a, b| b.1.cmp(a.1));
     v.iter().map(|(e, n)| format!("{e} {n}")).collect::<Vec<_>>().join(", ")
+}
+
+fn cache_key(path: &str, query: &[(&str, String)]) -> String {
+    let q: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    format!("{path}?{}", q.join("&"))
 }
 
 /// A 429 asking for a longer wait than this is a block, not a hiccup.
@@ -214,6 +222,7 @@ impl WebAuth {
         cache: PathBuf,
         blocks_file: PathBuf,
         gate: Arc<RateGate>,
+        disk: DiskCache,
     ) -> Self {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(8))
@@ -230,6 +239,7 @@ impl WebAuth {
             blocks_file,
             calls: Default::default(),
             gate,
+            disk,
         }
     }
 
@@ -257,8 +267,21 @@ impl WebAuth {
         }
     }
 
-    pub async fn get_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> PortResult<T> {
-        let v = self.request(Method::GET, path, query, None).await?;
+    /// A GET answered from the disk cache when `fresh` allows, else fetched
+    /// and stored. A cached answer costs no call and no wait.
+    pub async fn get_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)], fresh: Fresh<'_>) -> PortResult<T> {
+        let key = cache_key(path, query);
+        let v = match self.disk.get(&key, fresh) {
+            Some(v) => {
+                tracing::debug!(key, "from disk cache");
+                v
+            }
+            None => {
+                let v = self.request(Method::GET, path, query, None).await?;
+                self.disk.put(&key, fresh, &v);
+                v
+            }
+        };
         serde_json::from_value(v).map_err(|e| PortError::Network(format!("json parse error: {e}")))
     }
 

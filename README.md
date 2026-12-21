@@ -104,6 +104,7 @@ API is never polled for playback state; progress is extrapolated locally.
 **Rate limiting:** every Web API call passes one gate: 300ms spacing, at most
 20 calls per 30s, background work only when idle. A short 429 is retried at most
 3 times; a quota block is saved and respected until it lifts, across restarts.
+Repeat requests are answered from a disk cache.
 
 **No typed Web API SDK.** Responses are parsed into small `Wire*` structs that
 hold only the fields used, so Spotify dropping a field doesn't break us.

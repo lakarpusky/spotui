@@ -29,6 +29,31 @@ const ARTIST_TRACKS: u32 = 30;
 const PLAYLISTS_MAX: u32 = 1000;
 
 use super::auth::WebAuth;
+use super::disk_cache::Fresh;
+
+// How long a cached answer counts, by what it holds. Every call costs
+// Personal Tier quota, so anything that rarely changes is kept long.
+const DAY: Duration = Duration::from_secs(86_400);
+/// The playlist list and Liked Songs' count: what tells the cache whether
+/// a list changed.
+const LIBRARY: Fresh = Fresh::For(Duration::from_secs(10 * 60));
+/// Followed artists and saved albums.
+const FOLLOWED: Fresh = Fresh::For(Duration::from_secs(60 * 60));
+/// Albums never change; neither does the user's id.
+const CATALOG: Fresh = Fresh::For(Duration::from_secs(30 * 86_400));
+const ARTIST: Fresh = Fresh::For(Duration::from_secs(7 * 86_400));
+const SEARCH: Fresh = Fresh::For(DAY);
+/// A list's items stay valid while its tag matches, up to this long.
+const LIST_MAX: Duration = Duration::from_secs(30 * 86_400);
+/// A list's items with no tag known yet.
+const LIST_UNTAGGED: Fresh = Fresh::For(Duration::from_secs(10 * 60));
+
+fn list_fresh(tag: &Option<String>) -> Fresh<'_> {
+    match tag {
+        Some(tag) => Fresh::While { tag, max: LIST_MAX },
+        None => LIST_UNTAGGED,
+    }
+}
 
 fn id_of(uri: &str) -> &str {
     uri.rsplit(':').next().unwrap_or(uri)
@@ -134,6 +159,9 @@ struct WirePlaylist {
     name: String,
     #[serde(default)]
     owner: Named,
+    /// Changes whenever the playlist does; validates its cached items.
+    #[serde(default)]
+    snapshot_id: Option<String>,
     /// Track count. Spotify renamed `tracks` to `items` (Feb 2026); read both.
     #[serde(default)]
     items: Total,
@@ -218,17 +246,29 @@ pub struct LiveApi {
     auth: Arc<WebAuth>,
     /// The logged-in user's id, fetched once.
     me: tokio::sync::OnceCell<String>,
+    /// Each playlist's `snapshot_id` from the latest playlist list, by id.
+    snapshots: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// Liked Songs' track count from the latest playlist list.
+    liked_total: std::sync::Mutex<Option<u32>>,
+    /// Set after a write, so the next playlist list is fetched fresh.
+    library_changed: std::sync::atomic::AtomicBool,
 }
 
 impl LiveApi {
     pub fn new(auth: Arc<WebAuth>) -> Self {
-        Self { auth, me: tokio::sync::OnceCell::new() }
+        Self {
+            auth,
+            me: tokio::sync::OnceCell::new(),
+            snapshots: Default::default(),
+            liked_total: Default::default(),
+            library_changed: Default::default(),
+        }
     }
 
     async fn me_id(&self) -> PortResult<&str> {
         self.me
             .get_or_try_init(|| async {
-                let me: Me = self.auth.get_json("/me", &[]).await?;
+                let me: Me = self.auth.get_json("/me", &[], CATALOG).await?;
                 Ok::<_, PortError>(me.id)
             })
             .await
@@ -239,7 +279,7 @@ impl LiveApi {
     /// Stand in with the artist's most relevant tracks from search, keeping only
     /// tracks that credit this artist. Returned as one complete page.
     async fn artist_tracks(&self, id: &str) -> PortResult<Page<Track>> {
-        let artist: WireArtist = self.auth.get_json(&format!("/artists/{id}"), &[]).await?;
+        let artist: WireArtist = self.auth.get_json(&format!("/artists/{id}"), &[], ARTIST).await?;
         if artist.name.is_empty() {
             return Err(PortError::Other("artist not found".into()));
         }
@@ -252,7 +292,7 @@ impl LiveApi {
                 ("limit", SEARCH_PAGE.to_string()),
                 ("offset", offset.to_string()),
             ];
-            let res: SearchTracks = self.auth.get_json("/search", &q).await?;
+            let res: SearchTracks = self.auth.get_json("/search", &q, ARTIST).await?;
             let got = res.tracks.items.len() as u32;
             items.extend(
                 res.tracks
@@ -269,6 +309,23 @@ impl LiveApi {
         let total = items.len() as u32;
         Ok(Page { items, offset: 0, total })
     }
+
+    /// What a list's cached items are checked against: a playlist's
+    /// `snapshot_id`, or Liked Songs' count. At startup Liked Songs can load
+    /// before the playlist list, so its count is read here if still unknown
+    /// (from the same cached call the list makes).
+    async fn list_tag(&self, uri: &str) -> Option<String> {
+        if uri != LIKED_URI {
+            return self.snapshots.lock().ok()?.get(id_of(uri)).cloned();
+        }
+        if let Some(n) = *self.liked_total.lock().ok()? {
+            return Some(n.to_string());
+        }
+        let liked: Paging<serde::de::IgnoredAny> =
+            self.auth.get_json("/me/tracks", &page_query(0, 1), LIBRARY).await.ok()?;
+        *self.liked_total.lock().ok()? = Some(liked.total);
+        Some(liked.total.to_string())
+    }
 }
 
 #[async_trait]
@@ -278,13 +335,29 @@ impl SpotifyApi for LiveApi {
     /// offset paging, so the whole (small) list is returned as one page.
     async fn playlists(&self, _offset: u32, limit: u32) -> PortResult<Page<Playlist>> {
         let me = self.me_id().await?.to_string();
+        let fresh = if self.library_changed.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            Fresh::Refetch
+        } else {
+            LIBRARY
+        };
         // One cheap call so Liked Songs shows its count like the others.
-        let liked: Paging<serde::de::IgnoredAny> = self.auth.get_json("/me/tracks", &page_query(0, 1)).await?;
+        let liked: Paging<serde::de::IgnoredAny> = self.auth.get_json("/me/tracks", &page_query(0, 1), fresh).await?;
+        if let Ok(mut t) = self.liked_total.lock() {
+            *t = Some(liked.total);
+        }
         let mut items = vec![Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), track_count: liked.total }];
         let mut api_offset = 0;
         loop {
-            let page: Paging<WirePlaylist> = self.auth.get_json("/me/playlists", &page_query(api_offset, limit)).await?;
+            let page: Paging<WirePlaylist> =
+                self.auth.get_json("/me/playlists", &page_query(api_offset, limit), fresh).await?;
             let got = page.items.len() as u32;
+            if let Ok(mut snaps) = self.snapshots.lock() {
+                for p in &page.items {
+                    if let Some(s) = &p.snapshot_id {
+                        snaps.insert(p.id.clone(), s.clone());
+                    }
+                }
+            }
             items.extend(
                 page.items
                     .into_iter()
@@ -309,7 +382,7 @@ impl SpotifyApi for LiveApi {
         if let Some(after) = after {
             q.push(("after", id_of(after).to_string()));
         }
-        let res: Followed = self.auth.get_json("/me/following", &q).await?;
+        let res: Followed = self.auth.get_json("/me/following", &q, FOLLOWED).await?;
         let total = res.artists.total;
         let items = res
             .artists
@@ -325,7 +398,7 @@ impl SpotifyApi for LiveApi {
     }
 
     async fn albums(&self, offset: u32, limit: u32) -> PortResult<Page<Album>> {
-        let page: Paging<SavedAlbum> = self.auth.get_json("/me/albums", &page_query(offset, limit)).await?;
+        let page: Paging<SavedAlbum> = self.auth.get_json("/me/albums", &page_query(offset, limit), FOLLOWED).await?;
         let items = page
             .items
             .into_iter()
@@ -342,7 +415,9 @@ impl SpotifyApi for LiveApi {
     async fn tracks(&self, context: &Uri, offset: u32, limit: u32) -> PortResult<Page<Track>> {
         if context == LIKED_URI || context == "spotui:search" {
             if context == LIKED_URI {
-                let page: Paging<SavedTrack> = self.auth.get_json("/me/tracks", &page_query(offset, limit)).await?;
+                let tag = self.list_tag(context).await;
+                let page: Paging<SavedTrack> =
+                    self.auth.get_json("/me/tracks", &page_query(offset, limit), list_fresh(&tag)).await?;
                 let items = page.items.into_iter().map(|s| to_track(s.track)).collect();
                 return Ok(Page { items, offset, total: page.total });
             }
@@ -352,11 +427,11 @@ impl SpotifyApi for LiveApi {
             return self.artist_tracks(id).await;
         }
         if let Some(id) = context.strip_prefix("spotify:album:") {
-            let album: WireFullAlbum = self.auth.get_json(&format!("/albums/{id}"), &[]).await?;
+            let album: WireFullAlbum = self.auth.get_json(&format!("/albums/{id}"), &[], CATALOG).await?;
             let page = if offset == 0 {
                 album.tracks
             } else {
-                self.auth.get_json(&format!("/albums/{id}/tracks"), &page_query(offset, limit)).await?
+                self.auth.get_json(&format!("/albums/{id}/tracks"), &page_query(offset, limit), CATALOG).await?
             };
             let cover_url = smallest_cover(&album.images);
             let items = page
@@ -372,7 +447,8 @@ impl SpotifyApi for LiveApi {
         q.push(("fields", "total,items(item(uri,name,duration_ms,artists(name,id),album(name,images)))".to_string()));
         // Development-mode apps may only read playlists the user owns or
         // collaborates on (403), and never Spotify's editorial ones (404).
-        let page: Paging<PlaylistItem> = self.auth.get_json(&path, &q).await.map_err(|e| match e {
+        let tag = self.list_tag(context).await;
+        let page: Paging<PlaylistItem> = self.auth.get_json(&path, &q, list_fresh(&tag)).await.map_err(|e| match e {
             PortError::Http { status: 403, .. } => PortError::Other(
                 "Spotify only lets this app open playlists you own or collaborate on.".into(),
             ),
@@ -398,7 +474,7 @@ impl SpotifyApi for LiveApi {
             ("limit", SEARCH_PAGE.to_string()),
             ("offset", offset.to_string()),
         ];
-        let res: serde_json::Value = self.auth.get_json("/search", &q).await?;
+        let res: serde_json::Value = self.auth.get_json("/search", &q, SEARCH).await?;
         let section = res.get(match cat {
             SearchCategory::Songs => "tracks",
             SearchCategory::Artists => "artists",
@@ -448,19 +524,21 @@ impl SpotifyApi for LiveApi {
     async fn create_playlist(&self, name: &str) -> PortResult<Playlist> {
         let body = serde_json::json!({ "name": name, "public": false });
         self.auth.send(Method::POST, "/me/playlists", &[], Some(body)).await?;
+        self.library_changed.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(Playlist { uri: String::new(), name: name.into(), track_count: 0 })
     }
 
     async fn playlist_lengths(&self, playlist: &Uri, offset: u32) -> PortResult<LengthPage> {
+        let tag = self.list_tag(playlist).await;
         let (ms, fetched, total) = if playlist == LIKED_URI {
-            let page: Paging<SavedTrack> = self.auth.get_json("/me/tracks", &page_query(offset, 50)).await?;
+            let page: Paging<SavedTrack> = self.auth.get_json("/me/tracks", &page_query(offset, 50), list_fresh(&tag)).await?;
             let ms = page.items.iter().map(|s| s.track.duration_ms).sum::<u64>();
             (ms, page.items.len() as u32, page.total)
         } else {
             let path = format!("/playlists/{}/items", id_of(playlist));
             let mut q = page_query(offset, 100);
             q.push(("fields", "total,items(item(duration_ms))".to_string()));
-            let page: Paging<PlaylistItem> = self.auth.get_json(&path, &q).await?;
+            let page: Paging<PlaylistItem> = self.auth.get_json(&path, &q, list_fresh(&tag)).await?;
             let ms = page.items.iter().filter_map(|i| i.item.as_ref()).map(|t| t.duration_ms).sum::<u64>();
             (ms, page.items.len() as u32, page.total)
         };
@@ -470,7 +548,10 @@ impl SpotifyApi for LiveApi {
     async fn add_to_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()> {
         let path = format!("/playlists/{}/items", id_of(playlist));
         let body = serde_json::json!({ "uris": [track] });
-        self.auth.send(Method::POST, &path, &[], Some(body)).await
+        self.auth.send(Method::POST, &path, &[], Some(body)).await?;
+        // Its snapshot changed: the next playlist list brings the new one.
+        self.library_changed.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     async fn cover(&self, url: &Uri) -> PortResult<Cover> {

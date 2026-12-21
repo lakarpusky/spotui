@@ -6,7 +6,7 @@ description = "A commander-style terminal Spotify client"
 
 [features]
 default = ["live"]
-live = ["dep:librespot", "dep:reqwest", "dep:serde", "dep:serde_json", "dep:image", "dep:keyring"]
+live = ["dep:librespot", "dep:reqwest", "dep:image", "dep:keyring"]
 mock = []
 
 [dependencies]
@@ -26,8 +26,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Live backend (feature = "live")
 librespot = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots", "rodio-backend"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate", "zstd"], optional = true }
-serde = { version = "1", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 # Album-art decode only (Spotify covers are JPEG); kept minimal for a light build.
 image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
 keyring = { version = "3", optional = true }
