@@ -183,3 +183,18 @@ fn an_unavailable_song_doesnt_shift_the_pages_after_it() {
     let list = now(r.api().tracks(&format!("spotify:playlist:{ID}"), 0, PAGE));
     assert_eq!((list.items.len() as u32, list.skipped), (2 * PAGE - 1, 1), "both stored pages");
 }
+
+#[test]
+fn liked_songs_is_read_again_when_one_was_liked_and_another_removed() {
+    let r = Replies::new("liked");
+    let song = |id: &str| json!({"track": {"uri": format!("spotify:track:{id}"), "name": id}});
+    let newest = |id: &str| r.store("/me/tracks", &page(1, 0), json!({"items": [song(id)], "total": 2}));
+    let api = |r: &Replies| r.api().tracks(&LIKED_URI.to_string(), 0, PAGE).now_or_never().unwrap();
+    newest("b");
+    let tag = Fresh::While { tag: "2 spotify:track:b", max: Duration::MAX };
+    r.disk.put(&cache_key("/me/tracks", &page(PAGE, 0)), tag, &json!({"items": [song("b"), song("a")], "total": 2}));
+    assert_eq!(api(&r).unwrap().items.len(), 2, "unchanged: from disk");
+
+    newest("c");
+    assert!(api(&r).is_err(), "same count, another song: Spotify is asked");
+}

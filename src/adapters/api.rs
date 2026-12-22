@@ -34,8 +34,8 @@ use super::disk_cache::Fresh;
 // How long a cached answer counts, by what it holds. Every call costs
 // Personal Tier quota, so anything that rarely changes is kept long.
 const DAY: Duration = Duration::from_secs(86_400);
-/// The playlist list and Liked Songs' count: what tells the cache whether
-/// a list changed.
+/// The playlist list, and Liked Songs' count and newest song: what tells the
+/// cache whether a list changed.
 const LIBRARY: Fresh = Fresh::For(Duration::from_secs(10 * 60));
 /// Followed artists, saved albums, and whether an album is saved.
 const FOLLOWED: Fresh = Fresh::For(Duration::from_secs(60 * 60));
@@ -375,14 +375,42 @@ fn decode_cover(bytes: &[u8]) -> Option<Cover> {
     Some(Cover { side: COVER_SIDE as u16, pixels })
 }
 
+/// What tells Liked Songs changed: its count and its newest song. The count
+/// alone misses one song liked and another removed.
+#[derive(Clone)]
+struct Liked {
+    total: u32,
+    newest: String,
+}
+
+impl Liked {
+    fn read(page: Paging<SavedTrack>) -> Self {
+        let newest = page.items.into_iter().next().and_then(|s| s.track).and_then(|t| t.uri).unwrap_or_default();
+        Self { total: page.total, newest }
+    }
+
+    fn tag(&self) -> String {
+        format!("{} {}", self.total, self.newest)
+    }
+
+    /// After a song was liked (it goes on top) or removed. With the newest
+    /// gone, the next one isn't known here.
+    fn edited(&self, uri: &str, added: bool) -> Option<Self> {
+        if added {
+            return Some(Self { total: self.total + 1, newest: uri.to_string() });
+        }
+        (self.newest != uri).then(|| Self { total: self.total.saturating_sub(1), newest: self.newest.clone() })
+    }
+}
+
 pub struct LiveApi {
     auth: Arc<WebAuth>,
     /// The logged-in user's id, fetched once.
     me: tokio::sync::OnceCell<String>,
     /// Each playlist's `snapshot_id` from the latest playlist list, by id.
     snapshots: std::sync::Mutex<std::collections::HashMap<String, String>>,
-    /// Liked Songs' track count from the latest playlist list.
-    liked_total: std::sync::Mutex<Option<u32>>,
+    /// Liked Songs as last read or edited; `None` when that isn't known.
+    liked: std::sync::Mutex<Option<Liked>>,
     /// Set after a write, so the next playlist list is fetched fresh.
     library_changed: std::sync::atomic::AtomicBool,
 }
@@ -401,22 +429,22 @@ impl LiveApi {
             auth,
             me: tokio::sync::OnceCell::new(),
             snapshots: Default::default(),
-            liked_total: Default::default(),
+            liked: Default::default(),
             library_changed: Default::default(),
         }
     }
 
     /// After a library change, the stored lists it touched are dropped, so
     /// neither this session nor the next start reads the old ones.
-    fn library_edited(&self, uri: &str, delta: i64) {
+    fn library_edited(&self, uri: &str, added: bool) {
         self.auth.forget("/me/library/contains", &[("uris", uri.to_string())]);
         let kind = uri.split(':').nth(1).unwrap_or_default();
         match kind {
             "track" => {
-                // Liked Songs' stored pages are tagged with its count.
-                if let Ok(mut n) = self.liked_total.lock() {
-                    *n = n.map(|n| (i64::from(n) + delta).max(0) as u32);
+                if let Ok(mut liked) = self.liked.lock() {
+                    *liked = liked.as_ref().and_then(|l| l.edited(uri, added));
                 }
+                self.forget_pages("/me/tracks", |o| page_query(o, PAGE));
                 self.forget_playlists();
             }
             "playlist" => self.forget_playlists(),
@@ -479,20 +507,20 @@ impl LiveApi {
     }
 
     /// What a list's cached items are checked against: a playlist's
-    /// `snapshot_id`, or Liked Songs' count. At startup Liked Songs can load
-    /// before the playlist list, so its count is read here if still unknown
+    /// `snapshot_id`, or Liked Songs' count and newest song. At startup Liked Songs
+    /// can load before the playlist list, so they're read here if still unknown
     /// (from the same cached call the list makes).
     async fn list_tag(&self, uri: &str) -> Option<String> {
         if uri != LIKED_URI {
             return self.snapshots.lock().ok()?.get(id_of(uri)).cloned();
         }
-        if let Some(n) = *self.liked_total.lock().ok()? {
-            return Some(n.to_string());
+        if let Some(liked) = self.liked.lock().ok()?.as_ref() {
+            return Some(liked.tag());
         }
-        let liked: Paging<serde::de::IgnoredAny> =
-            self.auth.get_json("/me/tracks", &page_query(0, 1), LIBRARY).await.ok()?;
-        *self.liked_total.lock().ok()? = Some(liked.total);
-        Some(liked.total.to_string())
+        let liked = Liked::read(self.auth.get_json("/me/tracks", &page_query(0, 1), LIBRARY).await.ok()?);
+        let tag = liked.tag();
+        *self.liked.lock().ok()? = Some(liked);
+        Some(tag)
     }
 }
 
@@ -509,12 +537,12 @@ impl SpotifyApi for LiveApi {
             LIBRARY
         };
         // One cheap call so Liked Songs shows its count like the others.
-        let liked: Paging<serde::de::IgnoredAny> = self.auth.get_json("/me/tracks", &page_query(0, 1), fresh).await?;
-        if let Ok(mut t) = self.liked_total.lock() {
-            *t = Some(liked.total);
+        let liked = Liked::read(self.auth.get_json("/me/tracks", &page_query(0, 1), fresh).await?);
+        let track_count = liked.total;
+        if let Ok(mut known) = self.liked.lock() {
+            *known = Some(liked);
         }
-        let mut items =
-            vec![Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), track_count: liked.total, owned: true }];
+        let mut items = vec![Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), track_count, owned: true }];
         let mut api_offset = 0;
         loop {
             let page: Paging<WirePlaylist> =
@@ -841,13 +869,13 @@ impl SpotifyApi for LiveApi {
 
     async fn save_to_library(&self, uri: &Uri) -> PortResult<()> {
         self.auth.send(Method::PUT, "/me/library", &[("uris", uri.clone())], None).await?;
-        self.library_edited(uri, 1);
+        self.library_edited(uri, true);
         Ok(())
     }
 
     async fn remove_from_library(&self, uri: &Uri) -> PortResult<()> {
         self.auth.send(Method::DELETE, "/me/library", &[("uris", uri.clone())], None).await?;
-        self.library_edited(uri, -1);
+        self.library_edited(uri, false);
         Ok(())
     }
 
