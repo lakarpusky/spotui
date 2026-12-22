@@ -37,7 +37,7 @@ fn track(i: usize) -> Track {
 }
 
 fn page<T>(items: Vec<T>, total: u32) -> Page<T> {
-    Page { items, offset: 0, total }
+    Page { items, offset: 0, total, skipped: 0 }
 }
 
 /// `loaded` tracks of `total` in CTX, shown and queued, playing index
@@ -104,5 +104,5 @@ fn command(s: &mut AppState, line: &str) -> Vec<Effect> {
 }
 
 fn page_at<T>(items: Vec<T>, total: u32, offset: u32) -> Page<T> {
-    Page { items, offset, total }
+    Page { items, offset, total, skipped: 0 }
 }

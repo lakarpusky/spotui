@@ -28,11 +28,14 @@ pub enum PortError {
 
 pub type PortResult<T> = Result<T, PortError>;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Page<T> {
     pub items: Vec<T>,
     pub offset: u32,
+    /// Spotify's own count, `skipped` rows included.
     pub total: u32,
+    /// Rows left out: songs no longer available. They still count for paging.
+    pub skipped: u32,
 }
 
 /// One page of a playlist's track lengths: how many tracks the page covered,

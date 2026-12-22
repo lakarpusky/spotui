@@ -273,7 +273,7 @@ pub(crate) fn assemble_releases(
             break;
         }
     }
-    Some(Page { items, offset: 0, total })
+    Some(Page { items, offset: 0, total, skipped: 0 })
 }
 
 /// `first` and the stored pages after it, read on while each is there (`next`
@@ -289,7 +289,7 @@ pub(crate) fn assemble_pages<T>(
             None => break,
         }
     }
-    Some(Page { items, offset: 0, total })
+    Some(Page { items, offset: 0, total, skipped: 0 })
 }
 
 fn to_artists(res: Followed) -> (Vec<Artist>, u32) {
@@ -336,7 +336,9 @@ fn to_release(r: WireRelease) -> Release {
 
 #[derive(Deserialize)]
 struct SavedTrack {
-    track: WireTrack,
+    /// Null when the song is unavailable.
+    #[serde(default)]
+    track: Option<WireTrack>,
 }
 #[derive(Deserialize)]
 struct PlaylistItem {
@@ -348,6 +350,13 @@ struct PlaylistItem {
 #[derive(Deserialize)]
 struct Followed {
     artists: Paging<Named>,
+}
+
+/// Rows as a page of songs, the unavailable ones left out but counted.
+fn available(rows: Page<Option<Track>>) -> Page<Track> {
+    let count = rows.items.len();
+    let items: Vec<Track> = rows.items.into_iter().flatten().collect();
+    Page { skipped: (count - items.len()) as u32, items, offset: rows.offset, total: rows.total }
 }
 
 /// Decode JPEG bytes and downscale to a square RGB grid for half-block render.
@@ -526,7 +535,7 @@ impl SpotifyApi for LiveApi {
             }
         }
         let total = items.len() as u32;
-        Ok(Page { items, offset: 0, total })
+        Ok(Page { items, offset: 0, total, skipped: 0 })
     }
 
     async fn artists(&self, after: Option<&Uri>, limit: u32) -> PortResult<Page<Artist>> {
@@ -546,7 +555,7 @@ impl SpotifyApi for LiveApi {
         }
         let res: Followed = self.auth.get_json("/me/following", &query(after.map(|a| id_of(a))), FOLLOWED).await?;
         let (items, total) = to_artists(res);
-        Ok(Page { items, offset: 0, total })
+        Ok(Page { items, offset: 0, total, skipped: 0 })
     }
 
     async fn albums(&self, offset: u32, limit: u32) -> PortResult<Page<Album>> {
@@ -560,30 +569,31 @@ impl SpotifyApi for LiveApi {
         }
         let page = self.auth.get_json("/me/albums", &page_query(offset, limit), FOLLOWED).await?;
         let (items, total) = to_albums(page);
-        Ok(Page { items, offset, total })
+        Ok(Page { items, offset, total, skipped: 0 })
     }
 
     async fn tracks(&self, context: &Uri, offset: u32, limit: u32) -> PortResult<Page<Track>> {
         if context == "spotui:search" {
-            return Ok(Page { items: vec![], offset, total: 0 });
+            return Ok(Page { items: vec![], offset, total: 0, skipped: 0 });
         }
         // A reopen gets every stored page at once (0 calls), so playing it
         // queues, and shuffles, the whole list.
         if context == LIKED_URI {
             let tag = self.list_tag(context).await;
-            let read =
-                |p: Paging<SavedTrack>| (p.items.into_iter().map(|s| to_track(s.track)).collect::<Vec<_>>(), p.total);
+            let read = |p: Paging<SavedTrack>| {
+                (p.items.into_iter().map(|s| s.track.map(to_track)).collect::<Vec<_>>(), p.total)
+            };
             if offset == 0 {
                 let stored = |o: usize| {
                     self.auth.cached_json("/me/tracks", &page_query(o as u32, limit), list_fresh(&tag)).map(read)
                 };
                 if let Some(page) = assemble_pages(stored(0), |have| stored(have.len())) {
-                    return Ok(page);
+                    return Ok(available(page));
                 }
             }
             let (items, total) =
                 read(self.auth.get_json("/me/tracks", &page_query(offset, limit), list_fresh(&tag)).await?);
-            return Ok(Page { items, offset, total });
+            return Ok(available(Page { items, offset, total, skipped: 0 }));
         }
         if let Some(id) = context.strip_prefix("spotify:album:") {
             let (album_path, tracks_path) = (format!("/albums/{id}"), format!("/albums/{id}/tracks"));
@@ -621,18 +631,17 @@ impl SpotifyApi for LiveApi {
                 self.auth.get_json(&tracks_path, &page_query(offset, limit), CATALOG).await?
             };
             let (items, total) = read(&album, page);
-            return Ok(Page { items, offset, total });
+            return Ok(Page { items, offset, total, skipped: 0 });
         }
         let path = format!("/playlists/{}/items", id_of(context));
-        let read = |p: Paging<PlaylistItem>| {
-            (p.items.into_iter().filter_map(|i| i.item).map(to_track).collect::<Vec<_>>(), p.total)
-        };
+        let read =
+            |p: Paging<PlaylistItem>| (p.items.into_iter().map(|i| i.item.map(to_track)).collect::<Vec<_>>(), p.total);
         let tag = self.list_tag(context).await;
         if offset == 0 {
             let stored =
                 |o: usize| self.auth.cached_json(&path, &tracks_query(o as u32, limit), list_fresh(&tag)).map(read);
             if let Some(page) = assemble_pages(stored(0), |have| stored(have.len())) {
-                return Ok(page);
+                return Ok(available(page));
             }
         }
         // Development-mode apps may only read playlists the user owns or
@@ -648,7 +657,7 @@ impl SpotifyApi for LiveApi {
                 e => e,
             })?;
         let (items, total) = read(page);
-        Ok(Page { items, offset, total })
+        Ok(available(Page { items, offset, total, skipped: 0 }))
     }
 
     async fn search(&self, query: &str, cat: SearchCategory, offset: u32) -> PortResult<SearchPage> {
@@ -746,7 +755,7 @@ impl SpotifyApi for LiveApi {
         }
         let page: Paging<WireRelease> = self.auth.get_json(&path, &releases_query(group, offset), RELEASES).await?;
         let items = page.items.into_iter().map(to_release).collect();
-        Ok(Page { items, offset, total: page.total })
+        Ok(Page { items, offset, total: page.total, skipped: 0 })
     }
 
     async fn cached_release_total(&self, artist: &Uri) -> Option<u32> {
@@ -760,7 +769,7 @@ impl SpotifyApi for LiveApi {
         let (ms, fetched, total) = if playlist == LIKED_URI {
             let page: Paging<SavedTrack> =
                 self.auth.get_json("/me/tracks", &page_query(offset, 50), list_fresh(&tag)).await?;
-            let ms = page.items.iter().map(|s| s.track.duration_ms).sum::<u64>();
+            let ms = page.items.iter().filter_map(|s| s.track.as_ref()).map(|t| t.duration_ms).sum::<u64>();
             (ms, page.items.len() as u32, page.total)
         } else {
             let path = format!("/playlists/{}/items", id_of(playlist));
@@ -794,7 +803,7 @@ impl SpotifyApi for LiveApi {
         let mut offset = 0;
         loop {
             let page = read(self.auth.get_json(&path, &lengths_query(offset), list_fresh(&tag)).await?);
-            let page = Page { items: page.0, offset, total: page.1 };
+            let page = Page { items: page.0, offset, total: page.1, skipped: 0 };
             let got = page.items.len() as u32;
             if holds(&page.items) {
                 return Ok(true);

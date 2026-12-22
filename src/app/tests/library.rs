@@ -173,7 +173,7 @@ fn an_opened_album_is_known_from_the_cache() {
     let mut s = AppState::new();
     let uri = "spotify:album:a";
     s.active_context = Some(uri.into());
-    s.tracks.absorb(Page { items: vec![track(1), track(2)], offset: 0, total: 2 });
+    s.tracks.absorb(Page { items: vec![track(1), track(2)], offset: 0, total: 2, skipped: 0 });
     s.tracks_duration = Duration::from_secs(600);
     assert_eq!(s.opened_list_info(uri), Some((2, Some(Duration::from_secs(600)))), "on screen");
     s.track_cache.put(uri, &s.tracks, s.tracks_duration, true);
@@ -333,4 +333,22 @@ fn a_track_filter_clears_when_another_list_opens_or_on_g() {
     reduce(&mut s, Action::GoToPlaying);
     assert_eq!(s.tracks_filter, "", "the playing song must show");
     assert_eq!(s.tracks.selected, 0);
+}
+
+#[test]
+fn a_song_left_out_still_counts_where_the_next_page_starts() {
+    let mut s = AppState::new();
+    s.active_context = Some(CTX.into());
+    let first = Page { skipped: 1, ..page((0..49).map(track).collect(), 60) };
+    reduce(&mut s, Action::LoadedTracks(CTX.into(), first));
+    s.tracks.selected = 48;
+    reduce(&mut s, Action::ActivateSelection);
+    reduce(&mut s, Action::MoveSelection(1));
+    assert_eq!(fetched_tracks_at(&settle(&mut s)), Some(50));
+
+    reduce(&mut s, Action::LoadedTracks(CTX.into(), page_at((50..60).map(track).collect(), 60, 50)));
+    for list in [&s.tracks, &s.play_queue] {
+        assert_eq!((list.items.len(), list.total), (59, 59), "no song twice, on screen or in the queue");
+        assert!(!list.has_more(), "and nothing more to ask for");
+    }
 }

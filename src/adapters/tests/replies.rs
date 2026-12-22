@@ -159,7 +159,6 @@ fn a_stored_reply_that_cant_be_read_is_asked_for_again() {
 }
 
 #[test]
-#[ignore = "B14: a playlist with an unavailable song loses its place between pages"]
 fn an_unavailable_song_doesnt_shift_the_pages_after_it() {
     let r = Replies::new("unavailable");
     let path = format!("/playlists/{ID}/items");
@@ -171,5 +170,5 @@ fn an_unavailable_song_doesnt_shift_the_pages_after_it() {
         r.store(&path, &tracks_query(offset, PAGE), body);
     }
     let list = now(r.api().tracks(&format!("spotify:playlist:{ID}"), 0, PAGE));
-    assert_eq!(list.items.len() as u32, 2 * PAGE - 1, "both stored pages");
+    assert_eq!((list.items.len() as u32, list.skipped), (2 * PAGE - 1, 1), "both stored pages");
 }

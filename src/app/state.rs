@@ -81,7 +81,10 @@ pub enum Overlay {
 pub struct Paged<T> {
     pub items: Vec<T>,
     pub selected: usize,
+    /// Without the `skipped` rows.
     pub total: u32,
+    /// Rows left out of `items` so far (`Page::skipped`).
+    pub skipped: u32,
     pub loading: bool,
     /// Its first page couldn't be read: empty, but not known to be.
     pub failed: bool,
@@ -89,14 +92,15 @@ pub struct Paged<T> {
 
 impl<T> Default for Paged<T> {
     fn default() -> Self {
-        Self { items: Vec::new(), selected: 0, total: 0, loading: false, failed: false }
+        Self { items: Vec::new(), selected: 0, total: 0, skipped: 0, loading: false, failed: false }
     }
 }
 
 impl<T> Paged<T> {
     pub fn absorb(&mut self, page: Page<T>) {
         self.items.extend(page.items);
-        self.total = page.total;
+        self.skipped += page.skipped;
+        self.total = page.total.saturating_sub(self.skipped);
         self.loading = false;
         self.failed = false;
     }
@@ -104,6 +108,11 @@ impl<T> Paged<T> {
     pub fn load_failed(&mut self) {
         self.loading = false;
         self.failed = self.items.is_empty();
+    }
+
+    /// Where the next page starts, as Spotify counts.
+    pub fn next_offset(&self) -> u32 {
+        self.items.len() as u32 + self.skipped
     }
 
     pub fn has_more(&self) -> bool {
@@ -433,10 +442,24 @@ pub enum Background {
 pub struct CachedTracks {
     pub items: Vec<Track>,
     pub total: u32,
+    pub skipped: u32,
     pub selected: usize,
     pub duration: Duration,
     /// When its first page was fetched; freshness is measured from here.
     stored: Instant,
+}
+
+impl From<CachedTracks> for Paged<Track> {
+    fn from(c: CachedTracks) -> Self {
+        Self { items: c.items, total: c.total, skipped: c.skipped, selected: c.selected, ..Default::default() }
+    }
+}
+
+impl Paged<Track> {
+    /// The same songs as a list of their own, cursor on the first.
+    pub fn songs(&self) -> Self {
+        Self { items: self.items.clone(), total: self.total, skipped: self.skipped, ..Default::default() }
+    }
 }
 
 /// In-memory cache of opened track lists, keyed by context uri, least
@@ -481,6 +504,7 @@ impl TrackCache {
         let entry = CachedTracks {
             items: tracks.items.clone(),
             total: tracks.total,
+            skipped: tracks.skipped,
             selected: tracks.selected,
             duration,
             stored,
