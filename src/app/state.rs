@@ -128,6 +128,7 @@ impl<T> Paged<T> {
 
 /// What the main panel shows.
 #[derive(Default)]
+#[expect(clippy::large_enum_variant, reason = "only one exists at a time")]
 pub enum View {
     #[default]
     Tracks,

@@ -48,21 +48,11 @@ const KEYRING_SERVICE: &str = "spotui";
 const KEYRING_USER: &str = "refresh_token";
 
 pub async fn login(client_id: &str, gate: Arc<RateGate>) -> Result<Arc<WebAuth>> {
-    let cache = config_dir()?.join("web.json");
+    let dir = config_dir()?;
+    let cache = dir.join("web.json");
     let token = reuse_or_login(client_id, &cache).await?;
     save_refresh(&cache, &token.refresh_token);
-    let expires = expiry(&token);
-    let dir = config_dir()?;
-    let auth = Arc::new(WebAuth::new(
-        client_id.to_string(),
-        token.access_token,
-        token.refresh_token,
-        expires,
-        cache,
-        dir.join("rate_limits.json"),
-        gate,
-        DiskCache::open(&dir.join("cache")),
-    ));
+    let auth = Arc::new(WebAuth::new(client_id.to_string(), token, &dir, gate));
     keep_fresh(&auth);
     Ok(auth)
 }
@@ -265,16 +255,9 @@ fn blocked(endpoint: &str, left: Duration) -> PortError {
 }
 
 impl WebAuth {
-    fn new(
-        client_id: String,
-        token: String,
-        refresh_token: String,
-        expires: SystemTime,
-        cache: PathBuf,
-        blocks_file: PathBuf,
-        gate: Arc<RateGate>,
-        disk: DiskCache,
-    ) -> Self {
+    /// Keeps its files in `dir`.
+    fn new(client_id: String, token: OAuthToken, dir: &Path, gate: Arc<RateGate>) -> Self {
+        let blocks_file = dir.join("rate_limits.json");
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(15))
@@ -283,16 +266,16 @@ impl WebAuth {
         Self {
             http,
             client_id,
-            cache,
-            token: RwLock::new(token),
-            refresh_token: RwLock::new(refresh_token),
-            expires: RwLock::new(expires),
+            cache: dir.join("web.json"),
+            expires: RwLock::new(expiry(&token)),
+            token: RwLock::new(token.access_token),
+            refresh_token: RwLock::new(token.refresh_token),
             refreshing: tokio::sync::Mutex::new(()),
             blocks: std::sync::Mutex::new(load_blocks(&blocks_file)),
             blocks_file,
             calls: Default::default(),
             gate,
-            disk,
+            disk: DiskCache::open(&dir.join("cache")),
         }
     }
 
@@ -302,7 +285,7 @@ impl WebAuth {
         let Ok(mut calls) = self.calls.lock() else { return };
         *calls.entry(endpoint.to_string()).or_default() += 1;
         let total: u32 = calls.values().sum();
-        if total % 25 == 0 {
+        if total.is_multiple_of(25) {
             tracing::info!(total, by_endpoint = %tally(&calls), "web api calls this session");
         }
     }
