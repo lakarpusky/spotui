@@ -851,6 +851,8 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
     let before = cursor(state);
     if let Overlay::Search { results: Loadable::Loaded(res), selected, total, fetched, .. } = &mut state.overlay {
         *selected = step(*selected, res.len(), delta, fetched >= total);
+    } else if searching(state) {
+        return vec![];
     } else {
         match state.focus {
             Pane::Library => {
@@ -874,6 +876,11 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
         }
     }
     rest_then_page(state, before)
+}
+
+/// The search is open: its keys never reach the list hidden behind it.
+fn searching(state: &AppState) -> bool {
+    matches!(state.overlay, Overlay::Search { .. })
 }
 
 fn cursor(state: &AppState) -> (u8, usize) {
@@ -915,6 +922,9 @@ fn page_in(state: &mut AppState) -> Vec<Effect> {
             *loading_more = true;
             return vec![Effect::Search { query: search_terms(query), cat: *category, offset: *fetched }];
         }
+        return vec![];
+    }
+    if searching(state) {
         return vec![];
     }
     let f = &state.lib_filters[state.lib_mode.index()];
@@ -1001,6 +1011,9 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                 }
             }
         }
+    }
+    if searching(state) {
+        return vec![];
     }
 
     match state.focus {

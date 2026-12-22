@@ -219,3 +219,29 @@ fn a_query_never_outgrows_what_spotify_accepts() {
     let fx = reduce(&mut s, Action::ActivateSelection);
     assert!(matches!(&fx[..], [Effect::Search { query, .. }] if query.chars().count() == 250), "{fx:?}");
 }
+
+#[test]
+fn keys_without_results_never_reach_the_list_behind() {
+    let mut s = state_with(45, 100, 0);
+    s.focus = Pane::Tracks;
+    s.tracks.selected = 40;
+    let untouched = |s: &mut AppState, when: &str| {
+        for key in [Action::MoveSelection(1), Action::ActivateSelection, Action::PlaySelection] {
+            assert!(reduce(s, key).is_empty(), "{when}");
+        }
+        s.page_due = Some(Instant::now());
+        assert_eq!(fetched_tracks_at(&reduce(s, Action::Tick)), None, "{when}");
+        assert_eq!(s.tracks.selected, 40, "{when}");
+    };
+
+    search_for(&mut s, "ab");
+    untouched(&mut s, "loading");
+    reduce(&mut s, loaded_search("ab", model::SearchCategory::Songs, 0, songs(0..0), 0));
+    untouched(&mut s, "no results");
+
+    reduce(&mut s, Action::CloseSearch);
+    search_for(&mut s, "ab");
+    let sent = Effect::Search { query: "ab".into(), cat: model::SearchCategory::Songs, offset: 0 };
+    reduce(&mut s, Action::PortFailed(sent, "no".into()));
+    untouched(&mut s, "failed");
+}
