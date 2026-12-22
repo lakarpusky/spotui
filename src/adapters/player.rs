@@ -71,6 +71,10 @@ const RETRY_DELAYS: [u64; 4] = [0, 5, 15, 30];
 /// How long a browser login may take before it's called off.
 const LOGIN_WAIT: Duration = Duration::from_secs(3 * 60);
 
+/// How long one connection attempt may take: librespot waits forever for an
+/// answer to its login, and R can't help until the attempt ends.
+const CONNECT_WAIT: Duration = Duration::from_secs(30);
+
 const LOGIN_REJECTED: &str =
     "Spotify rejected the saved streaming login, so songs can't play. Press R to log in again in your browser.";
 
@@ -182,8 +186,10 @@ fn watch_connection(controller: &Arc<Controller>) {
 
 async fn connect(credentials: Credentials) -> Result<Session, librespot::core::Error> {
     let session = Session::new(SessionConfig::default(), None);
-    session.connect(credentials, false).await?;
-    Ok(session)
+    match tokio::time::timeout(CONNECT_WAIT, session.connect(credentials, false)).await {
+        Ok(connected) => connected.map(|()| session),
+        Err(_) => Err(librespot::core::Error::deadline_exceeded("no answer")),
+    }
 }
 
 /// Start playback: connect the session (first run logs in via the browser;
