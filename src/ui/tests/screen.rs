@@ -109,3 +109,25 @@ fn a_filtered_track_list_names_its_filter_and_says_when_nothing_matches() {
     s.tracks_filter = "zz".into();
     assert!(screen(&s).contains("No matches"));
 }
+
+#[test]
+fn a_saved_album_is_marked_in_its_title() {
+    let mut s = AppState::new();
+    s.active_context = Some("spotify:album:x".into());
+    s.tracks.absorb(crate::app::ports::Page { items: vec![track(1)], offset: 0, total: 1 });
+    assert!(!screen(&s).contains('✓'));
+    s.saved.insert("spotify:album:x".into(), true);
+    let out = screen(&s);
+    assert!(out.lines().any(|l| l.contains("[2]") && l.contains(" ✓ · 1 tracks")), "{out}");
+}
+
+#[test]
+fn a_confirmation_floats_like_an_error_with_its_action_icon() {
+    let mut s = AppState::new();
+    s.notice = Some(("♥", "Liked “Song 1”".into()));
+    let out = screen(&s);
+    assert!(out.contains("♥ Liked “Song 1”") && !out.contains('⚠'), "{out}");
+    s.last_error = Some("Spotify said no".into());
+    let out = screen(&s);
+    assert!(out.contains("⚠ Spotify said no") && !out.contains("Liked"), "an error wins: {out}");
+}

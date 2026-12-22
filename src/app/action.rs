@@ -81,6 +81,11 @@ pub enum Action {
     VolumeSynced(u8),
     Tick,
     PortFailed(String),
+    /// A library change went through.
+    Edited(Edit),
+    /// Whether an album is saved or an artist followed; `None` when the check
+    /// failed (logged).
+    CheckedSaved(Uri, Option<bool>),
 
     Quit,
 }
@@ -91,6 +96,30 @@ impl Effect {
     /// what the user is doing or push it into Spotify's rate limit.
     pub fn is_background(&self) -> bool {
         matches!(self, Self::FetchPlaylistLengths { .. })
+    }
+}
+
+/// A change to the user's library, one call each. It carries the item so the
+/// lists in memory can follow without a refetch.
+#[derive(Clone, Debug)]
+pub enum Edit {
+    Like(Track),
+    Unlike(Track),
+    Save(Album),
+    Unsave(Album),
+    Follow(Artist),
+    Unfollow(Artist),
+    /// A song out of a playlist the user owns.
+    Remove { playlist: Uri, track: Track },
+}
+
+impl Edit {
+    pub fn uri(&self) -> &str {
+        match self {
+            Self::Like(t) | Self::Unlike(t) | Self::Remove { track: t, .. } => &t.uri,
+            Self::Save(a) | Self::Unsave(a) => &a.uri,
+            Self::Follow(a) | Self::Unfollow(a) => &a.uri,
+        }
     }
 }
 
@@ -111,6 +140,9 @@ pub enum Effect {
     Search { query: String, cat: SearchCategory, offset: u32 },
     CreatePlaylist { name: String },
     AddToPlaylist { playlist: Uri, track: Uri },
+    Edit(Edit),
+    /// Ask Spotify whether this album is saved or artist followed, for its ✓.
+    CheckSaved { uri: Uri },
 
     /// Load `track` at `position_ms`; `paused` loads it without playing.
     Play { context: Uri, track: Uri, position_ms: u32, paused: bool },

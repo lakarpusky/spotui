@@ -39,7 +39,9 @@ pub const WEB_SCOPES: &[&str] = &[
     "playlist-modify-private",
     "playlist-modify-public",
     "user-library-read",
+    "user-library-modify",
     "user-follow-read",
+    "user-follow-modify",
 ];
 
 const KEYRING_SERVICE: &str = "spotui";
@@ -90,19 +92,39 @@ fn keep_fresh(auth: &Arc<WebAuth>) {
 /// A cached refresh token means a silent token mint; otherwise, the browser.
 /// Prefers the system keyring; falls back to the plaintext file.
 async fn reuse_or_login(client_id: &str, cache: &PathBuf) -> Result<OAuthToken> {
-    if let Some(refresh) = load_refresh(cache) {
-        if let Ok(tok) = refresh_token(client_id, &refresh).await {
-            return Ok(tok);
+    // A refresh keeps the scopes of the login it came from, so a new scope
+    // needs a browser login once.
+    if has_every_scope(cache) {
+        if let Some(refresh) = load_refresh(cache) {
+            if let Ok(tok) = refresh_token(client_id, &refresh).await {
+                return Ok(tok);
+            }
         }
     }
     let client = OAuthClientBuilder::new(client_id, WEB_REDIRECT, WEB_SCOPES.to_vec())
         .open_in_browser()
         .build()
         .context("building OAuth client")?;
-    client
+    let tok = client
         .get_access_token_async()
         .await
-        .context("Web API login failed — check your client id and that the redirect URI is registered")
+        .context("Web API login failed — check your client id and that the redirect URI is registered")?;
+    write_cache(cache, &tok.refresh_token, WEB_SCOPES);
+    Ok(tok)
+}
+
+/// The saved login was granted every scope in `WEB_SCOPES`.
+fn has_every_scope(path: &PathBuf) -> bool {
+    let granted: Vec<String> = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| serde_json::from_value(v.get("scopes")?.clone()).ok())
+        .unwrap_or_default();
+    WEB_SCOPES.iter().all(|s| granted.iter().any(|g| g == s))
+}
+
+fn write_cache(path: &PathBuf, refresh: &str, scopes: &[&str]) {
+    let _ = std::fs::write(path, serde_json::json!({ "refresh_token": refresh, "scopes": scopes }).to_string());
 }
 
 async fn refresh_token(client_id: &str, refresh: &str) -> Result<OAuthToken> {
@@ -131,11 +153,13 @@ fn save_refresh(path: &PathBuf, refresh: &str) {
     if refresh.is_empty() {
         return;
     }
-    // Prefer keyring; always write the file as a fallback.
+    // Prefer keyring; always write the file as a fallback. A refresh keeps the
+    // login's scopes.
     if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
         let _ = entry.set_password(refresh);
     }
-    let _ = std::fs::write(path, serde_json::json!({ "refresh_token": refresh }).to_string());
+    let scopes: Vec<&str> = WEB_SCOPES.iter().copied().filter(|_| has_every_scope(path)).collect();
+    write_cache(path, refresh, &scopes);
 }
 
 pub struct WebAuth {
@@ -335,6 +359,16 @@ impl WebAuth {
 
     pub async fn send(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<serde_json::Value>) -> PortResult<()> {
         self.request(method, path, query, body).await.map(|_| ())
+    }
+
+    /// `send`, keeping the reply.
+    pub async fn send_json(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<serde_json::Value>) -> PortResult<serde_json::Value> {
+        self.request(method, path, query, body).await
+    }
+
+    /// Drop a stored answer, so the next read fetches it; false if there was none.
+    pub fn forget(&self, path: &str, query: &[(&str, String)]) -> bool {
+        self.disk.forget(&cache_key(path, query))
     }
 
     /// Fetch raw bytes from an absolute URL (album art on i.scdn.co — no auth).

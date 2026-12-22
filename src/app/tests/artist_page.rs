@@ -69,8 +69,21 @@ fn an_artist_from_search_takes_its_name_from_the_result() {
     };
     let fx = reduce(&mut s, Action::ActivateSelection);
     assert!(matches!(s.overlay, Overlay::None));
-    assert!(matches!(api_calls(&fx)[..], [Effect::FetchReleases { .. }]), "{fx:?}");
+    assert!(matches!(api_calls(&fx)[..], [Effect::FetchReleases { .. }, Effect::CheckSaved { uri }] if uri == ARTIST), "{fx:?}");
     assert_eq!(artist_page(&s).name, "X");
+}
+
+#[test]
+fn an_artist_not_in_the_loaded_list_is_checked_once_for_its_mark() {
+    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
+    s.artists = Default::default();
+    reduce(&mut s, Action::ActivateSelection);
+    let fx = reduce(&mut s, Action::Back);
+    assert!(matches!(fx[..], [Effect::CheckSaved { .. }]), "{fx:?}");
+    reduce(&mut s, Action::CheckedSaved(ARTIST.into(), Some(true)));
+    assert!(s.in_library(ARTIST));
+    reduce(&mut s, Action::ActivateSelection);
+    assert!(reduce(&mut s, Action::Back).is_empty(), "known: 0 calls");
 }
 
 #[test]
@@ -151,7 +164,10 @@ fn enter_on_an_album_opens_it_and_esc_returns_to_the_artist() {
     let fx = reduce(&mut s, Action::ActivateSelection);
     assert!(matches!(s.view, View::Tracks));
     assert_eq!(s.active_context.as_deref(), Some(a1));
-    assert!(matches!(api_calls(&fx)[..], [Effect::FetchTracks { context, offset: 0 }] if context == a1), "{fx:?}");
+    assert!(
+        matches!(api_calls(&fx)[..], [Effect::FetchTracks { context, offset: 0 }, Effect::CheckSaved { uri }] if context == a1 && uri == a1),
+        "{fx:?}"
+    );
     assert!(s.playing_context.is_none(), "opening doesn't play");
 
     // Esc: the page from memory, cursor where it was, no call.
@@ -287,6 +303,31 @@ fn opening_an_album_on_its_way_to_play_sends_no_second_call() {
     let fx = reduce(&mut s, Action::LoadedTracks(a1.into(), page((1..4).map(track).collect(), 3)));
     assert_eq!(played(&fx), Some("spotify:track:1"));
     assert_eq!(s.tracks.items.len(), 3, "the same reply fills the open album");
+}
+
+#[test]
+fn an_album_opened_is_checked_once_for_its_mark() {
+    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
+    let fx = reduce(&mut s, Action::ActivateSelection);
+    let checks = |fx: &[Effect]| fx.iter().filter(|e| matches!(e, Effect::CheckSaved { .. })).count();
+    assert_eq!(checks(&fx), 1, "{fx:?}");
+    reduce(&mut s, Action::Back);
+    assert_eq!(checks(&reduce(&mut s, Action::ActivateSelection)), 0, "still on its way");
+
+    reduce(&mut s, Action::CheckedSaved("spotify:album:a1".into(), Some(true)));
+    assert!(s.in_library("spotify:album:a1"));
+    reduce(&mut s, Action::Back);
+    assert_eq!(checks(&reduce(&mut s, Action::ActivateSelection)), 0, "known: 0 calls");
+}
+
+#[test]
+fn an_album_in_the_loaded_albums_list_needs_no_check() {
+    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
+    let other = model::Album { uri: "spotify:album:b".into(), name: "B".into(), artist: String::new(), cover_url: None, track_count: None };
+    s.albums.absorb(page(vec![other], 1));
+    let fx = reduce(&mut s, Action::ActivateSelection);
+    assert!(!fx.iter().any(|e| matches!(e, Effect::CheckSaved { .. })), "every saved album is here: {fx:?}");
+    assert!(!s.in_library("spotify:album:a1"));
 }
 
 #[test]

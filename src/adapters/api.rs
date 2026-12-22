@@ -18,7 +18,7 @@ use crate::app::model::{
 /// Album art is downscaled to this square size on decode; the UI renders it as
 /// half-blocks, so a small grid is plenty and keeps memory/CPU trivial.
 const COVER_SIDE: u32 = 64;
-use crate::app::ports::{LengthPage, Page, PortError, PortResult, SearchPage, SpotifyApi};
+use crate::app::ports::{LengthPage, Page, PortError, PortResult, SearchPage, SpotifyApi, PAGE};
 
 /// Spotify rejects search offsets past 1000, so treat that as the end.
 const SEARCH_MAX: u32 = 1000;
@@ -38,7 +38,7 @@ const DAY: Duration = Duration::from_secs(86_400);
 /// The playlist list and Liked Songs' count: what tells the cache whether
 /// a list changed.
 const LIBRARY: Fresh = Fresh::For(Duration::from_secs(10 * 60));
-/// Followed artists and saved albums.
+/// Followed artists, saved albums, and whether an album is saved.
 const FOLLOWED: Fresh = Fresh::For(Duration::from_secs(60 * 60));
 /// Albums never change; neither does the user's id.
 const CATALOG: Fresh = Fresh::For(Duration::from_secs(30 * 86_400));
@@ -379,6 +379,58 @@ impl LiveApi {
         }
     }
 
+    /// After a library change, the stored lists it touched are dropped, so
+    /// neither this session nor the next start reads the old ones.
+    fn library_edited(&self, uri: &str, delta: i64) {
+        self.auth.forget("/me/library/contains", &[("uris", uri.to_string())]);
+        let kind = uri.split(':').nth(1).unwrap_or_default();
+        match kind {
+            "track" => {
+                // Liked Songs' stored pages are tagged with its count.
+                if let Ok(mut n) = self.liked_total.lock() {
+                    *n = n.map(|n| (i64::from(n) + delta).max(0) as u32);
+                }
+                self.forget_playlists();
+            }
+            "album" => self.forget_pages("/me/albums", |o| page_query(o, PAGE)),
+            "artist" => {
+                // Cursor-paged: follow the stored chain.
+                let mut after: Option<String> = None;
+                loop {
+                    let mut q = vec![("type", "artist".to_string()), ("limit", PAGE.to_string())];
+                    q.extend(after.clone().map(|id| ("after", id)));
+                    let next = self
+                        .auth
+                        .cached_json::<Followed>("/me/following", &q, Fresh::For(Duration::MAX))
+                        .and_then(|f| f.artists.items.last().and_then(|a| a.id.clone()));
+                    if !self.auth.forget("/me/following", &q) {
+                        break;
+                    }
+                    match next {
+                        Some(id) => after = Some(id),
+                        None => break,
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The playlist list and Liked Songs' count.
+    fn forget_playlists(&self) {
+        self.auth.forget("/me/tracks", &page_query(0, 1));
+        self.forget_pages("/me/playlists", |o| page_query(o, PAGE));
+        self.library_changed.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Every stored page of an offset-paged list.
+    fn forget_pages(&self, path: &str, query: impl Fn(u32) -> Vec<(&'static str, String)>) {
+        let mut offset = 0;
+        while self.auth.forget(path, &query(offset)) {
+            offset += PAGE;
+        }
+    }
+
     async fn me_id(&self) -> PortResult<&str> {
         self.me
             .get_or_try_init(|| async {
@@ -672,6 +724,35 @@ impl SpotifyApi for LiveApi {
         self.auth.send(Method::POST, &path, &[], Some(body)).await?;
         // Its snapshot changed: the next playlist list brings the new one.
         self.library_changed.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    async fn save_to_library(&self, uri: &Uri) -> PortResult<()> {
+        self.auth.send(Method::PUT, "/me/library", &[("uris", uri.clone())], None).await?;
+        self.library_edited(uri, 1);
+        Ok(())
+    }
+
+    async fn remove_from_library(&self, uri: &Uri) -> PortResult<()> {
+        self.auth.send(Method::DELETE, "/me/library", &[("uris", uri.clone())], None).await?;
+        self.library_edited(uri, -1);
+        Ok(())
+    }
+
+    async fn in_library(&self, uri: &Uri) -> PortResult<bool> {
+        let found: Vec<bool> = self.auth.get_json("/me/library/contains", &[("uris", uri.clone())], FOLLOWED).await?;
+        Ok(found.first().copied().unwrap_or(false))
+    }
+
+    async fn remove_from_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()> {
+        let path = format!("/playlists/{}/items", id_of(playlist));
+        let body = serde_json::json!({ "items": [{ "uri": track }] });
+        let reply = self.auth.send_json(Method::DELETE, &path, &[], Some(body)).await?;
+        // The new snapshot makes its stored pages stale at once.
+        if let (Some(snap), Ok(mut snaps)) = (reply.get("snapshot_id").and_then(|s| s.as_str()), self.snapshots.lock()) {
+            snaps.insert(id_of(playlist).to_string(), snap.to_string());
+        }
+        self.forget_playlists();
         Ok(())
     }
 

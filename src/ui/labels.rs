@@ -22,13 +22,19 @@ pub fn list_name(state: &AppState) -> String {
             None => "SEARCH RESULTS".into(),
         };
     }
+    let ctx = state.active_context.as_deref();
+    // ✓ on a saved album, as on a followed artist's page.
+    let mark = match ctx {
+        Some(c) if c.starts_with("spotify:album:") && state.in_library(c) => " ✓",
+        _ => "",
+    };
     let Some(page) = state.back.last().and_then(|a| state.artist_pages.get(a)) else {
-        return state.active_context.as_deref().and_then(|c| state.context_name(c)).unwrap_or_else(|| "TRACKS".into());
+        let name = ctx.and_then(|c| state.context_name(c)).unwrap_or_else(|| "TRACKS".into());
+        return format!("{name}{mark}");
     };
     let artist = if page.name.is_empty() { "Artist" } else { page.name.as_str() };
-    let ctx = state.active_context.as_deref();
     let leaf = ctx.and_then(|c| page.release(c)).map(|r| r.name.as_str()).unwrap_or("TRACKS");
-    format!("{artist} › {leaf}")
+    format!("{artist} › {leaf}{mark}")
 }
 
 /// "21 releases" (albums + singles). None until the artist's releases have

@@ -33,7 +33,9 @@ pub fn draw(f: &mut Frame, state: &AppState, view: &mut Viewports) {
     }
     // Drawn last so it floats over the list and any overlay.
     if let Some(msg) = connection_notice(state).or(state.last_error.as_deref()) {
-        error_toast(f, list_area, msg);
+        toast(f, list_area, "⚠", msg, theme::amber());
+    } else if let Some((icon, msg)) = &state.notice {
+        toast(f, list_area, icon, msg, theme::green());
     }
 }
 
@@ -346,8 +348,7 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
 /// user follows.
 fn artist_title(state: &AppState, page: &ArtistPage) -> String {
     let name = state.context_name(&page.uri).unwrap_or_else(|| "Artist".into());
-    let following = state.artists.items.iter().any(|a| a.uri == page.uri);
-    let mut parts = vec![if following { format!("{name} ✓") } else { name }];
+    let mut parts = vec![if state.in_library(&page.uri) { format!("{name} ✓") } else { name }];
     parts.extend(filter_label(page).or_else(|| catalog_label(state.release_totals.get(&page.uri))));
     if !page.name_filter.is_empty() {
         parts.push(format!("“{}”", page.name_filter));
@@ -447,10 +448,9 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
     f.render_widget(Paragraph::new(lines), area);
 }
 
-/// The error, word-wrapped in full, in a box floating at the bottom of `area`.
-/// "⚠ message" at the bottom of the panel, no frame; wrapped lines line up
-/// under the text.
-fn error_toast(f: &mut Frame, area: Rect, msg: &str) {
+/// A message floating at the bottom of `area`, no frame: "icon text", the
+/// wrapped lines lined up under the text.
+fn toast(f: &mut Frame, area: Rect, icon: &str, msg: &str, style: Style) {
     let width = area.width.saturating_sub(2);
     let text_w = width.saturating_sub(2) as usize; // the icon and its space
     if text_w == 0 || area.height == 0 {
@@ -459,7 +459,7 @@ fn error_toast(f: &mut Frame, area: Rect, msg: &str) {
     let lines: Vec<Line> = wrap(msg, text_w)
         .into_iter()
         .enumerate()
-        .map(|(i, l)| Line::from(Span::styled(format!("{}{l}", if i == 0 { "⚠ " } else { "  " }), theme::amber())))
+        .map(|(i, l)| Line::from(Span::styled(if i == 0 { format!("{icon} {l}") } else { format!("  {l}") }, style)))
         .collect();
     let height = (lines.len() as u16).min(area.height);
     let rect = Rect { x: area.x + 1, y: area.bottom() - height, width, height };

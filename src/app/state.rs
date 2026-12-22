@@ -467,6 +467,10 @@ impl<V> Timed<V> {
         self.map.get(uri).is_some_and(|(_, at)| at.elapsed() < self.ttl)
     }
 
+    pub fn remove(&mut self, uri: &str) {
+        self.map.remove(uri);
+    }
+
     pub fn put(&mut self, uri: &str, value: V) {
         self.map.insert(uri.to_string(), (value, Instant::now()));
     }
@@ -688,8 +692,17 @@ pub struct AppState {
     pub last_sync: Instant,
 
     pub last_error: Option<String>,
-    /// When `last_error` was set; it's hidden after `ERROR_TTL`.
+    /// When `last_error` or `notice` was set; hidden after `ERROR_TTL`.
     pub error_at: Instant,
+    /// A confirmation (`:like` …): its action icon and text. An error replaces it.
+    pub notice: Option<(&'static str, String)>,
+    /// Library edits on their way, by uri: a repeat sends nothing.
+    pub editing: HashSet<Uri>,
+    /// Albums saved and artists followed (true) or not (false), as checked or
+    /// edited this session; the loaded lists answer the rest.
+    pub saved: HashMap<Uri, bool>,
+    /// Albums whose saved check is on its way.
+    pub checking: HashSet<Uri>,
     pub should_quit: bool,
 }
 
@@ -743,6 +756,10 @@ impl AppState {
             last_sync: Instant::now(),
             last_error: None,
             error_at: Instant::now(),
+            notice: None,
+            editing: HashSet::new(),
+            saved: HashMap::new(),
+            checking: HashSet::new(),
             should_quit: false,
         }
     }
@@ -759,6 +776,13 @@ impl AppState {
         };
         let complete = total > 0 && loaded as u32 >= total;
         Some((total, complete.then_some(length)))
+    }
+
+    /// An album saved or an artist followed, as far as anything here says.
+    pub fn in_library(&self, uri: &str) -> bool {
+        self.saved.get(uri).copied().unwrap_or_else(|| {
+            self.albums.items.iter().any(|a| a.uri == uri) || self.artists.items.iter().any(|a| a.uri == uri)
+        })
     }
 
     /// A list's name for display, from whatever is loaded: Liked Songs, the

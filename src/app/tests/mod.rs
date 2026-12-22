@@ -13,6 +13,7 @@ use crate::app::state::{AppState, ArtistPage, LibraryMode, Overlay, Paged, Pane,
 mod artist_page;
 mod background;
 mod commands;
+mod edits;
 mod errors;
 mod library;
 mod playback;

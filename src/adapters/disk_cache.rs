@@ -100,6 +100,11 @@ impl DiskCache {
         }
     }
 
+    /// Drop a stored answer; false if there was none.
+    pub fn forget(&self, key: &str) -> bool {
+        std::fs::remove_file(self.file(key)).is_ok()
+    }
+
     /// Keep the newest `MAX_ENTRIES`.
     fn prune(&self) {
         let Ok(dir) = std::fs::read_dir(&self.dir) else { return };

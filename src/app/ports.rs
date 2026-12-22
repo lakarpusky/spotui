@@ -54,6 +54,10 @@ pub struct SearchPage {
     pub total: u32,
 }
 
+/// Items per page of a list (playlists, artists, albums, tracks); the stored
+/// pages are keyed by it.
+pub const PAGE: u32 = 50;
+
 /// Read side: metadata, library, and current playback — the Web API.
 #[async_trait]
 pub trait SpotifyApi: Send + Sync {
@@ -73,6 +77,14 @@ pub trait SpotifyApi: Send + Sync {
     async fn playlist_lengths(&self, playlist: &Uri, offset: u32) -> PortResult<LengthPage>;
     async fn create_playlist(&self, name: &str) -> PortResult<Playlist>;
     async fn add_to_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()>;
+    /// Like a song, save an album or follow an artist, by its uri. One call.
+    async fn save_to_library(&self, uri: &Uri) -> PortResult<()>;
+    /// Undo `save_to_library`. One call.
+    async fn remove_from_library(&self, uri: &Uri) -> PortResult<()>;
+    /// Whether the user saved this album (or liked, followed…). One call.
+    async fn in_library(&self, uri: &Uri) -> PortResult<bool>;
+    /// Take a song out of a playlist the user owns. One call.
+    async fn remove_from_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()>;
     /// Decode an album-art thumbnail from its URL.
     async fn cover(&self, url: &Uri) -> PortResult<Cover>;
 }

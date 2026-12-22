@@ -66,10 +66,14 @@ g           go to the list that's playing (shown as "From …" in the player bar
 Ctrl-C      quit
 ```
 
-Commands (`:`):
+Commands (`:`). The library edits need two permissions added in 0.10.0, so the first start after updating opens the browser to log in again once.
 
 ```
 new <name>      create a playlist
+like / ulike    like the picked song (else the one playing), or unlike it
+save / usave    save the album picked on an artist page, or the open one; or unsave it
+follow / ufollow  follow the artist page shown, or unfollow it
+remove          take the picked song out of the open playlist (in Liked Songs: unlike)
 vol <0-100>     set volume
 play / pause
 shuffle / repeat

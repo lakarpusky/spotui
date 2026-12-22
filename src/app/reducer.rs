@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::action::{Action, Effect};
+use super::action::{Action, Edit, Effect};
 use super::model::{self, Connection, Loadable, ReleaseFilter, RepeatMode, Track, Uri};
 use super::ports::{LengthPage, Page};
 use super::state::{shows, step, AppState, ArtistPage, Background, LibraryMode, Overlay, Paged, Pane, View};
@@ -35,6 +35,13 @@ const MAX_FAILED_IN_ROW: u8 = 3;
 fn set_error(state: &mut AppState, msg: String) {
     let msg = if msg.trim().is_empty() { "Something went wrong, and Spotify gave no details.".into() } else { msg };
     state.last_error = Some(msg);
+    state.notice = None;
+    state.error_at = Instant::now();
+}
+
+fn set_notice(state: &mut AppState, icon: &'static str, msg: String) {
+    state.notice = Some((icon, msg));
+    state.last_error = None;
     state.error_at = Instant::now();
 }
 
@@ -362,8 +369,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         Tick => {
-            if state.last_error.is_some() && state.error_at.elapsed() >= ERROR_TTL {
+            if state.error_at.elapsed() >= ERROR_TTL {
                 state.last_error = None;
+                state.notice = None;
             }
             let mut fx = due_search(state);
             if state.page_due.is_some_and(|due| Instant::now() >= due) {
@@ -373,7 +381,17 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             fx.extend(next_background(state));
             fx
         }
+        Edited(edit) => edited(state, edit),
+        CheckedSaved(uri, saved) => {
+            state.checking.remove(&uri);
+            // An edit since then knows better.
+            if let Some(saved) = saved {
+                state.saved.entry(uri).or_insert(saved);
+            }
+            vec![]
+        }
         PortFailed(msg) => {
+            state.editing.clear();
             state.tracks.loading = false;
             state.play_queue.loading = false;
             state.pending_advance = false;
@@ -595,7 +613,8 @@ fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     if let Some(i) = state.tracks.items.iter().position(|t| Some(t.uri.as_str()) == playing) {
         state.tracks.selected = i;
     }
-    vec![]
+    let ctx = state.active_context.clone().unwrap_or_default();
+    check_saved(state, &ctx).into_iter().collect()
 }
 
 /// Start `t` from the list on screen: that list becomes the play queue.
@@ -989,6 +1008,7 @@ fn open_artist(state: &mut AppState, uri: Uri, keep_filter: bool) -> Vec<Effect>
     clamp_artist_cursor(state);
     let mut fx = release_covers(state);
     fx.extend(load_releases(state));
+    fx.extend(check_saved(state, &uri));
     fx
 }
 
@@ -1147,19 +1167,38 @@ fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     remember(state, false);
     state.active_context = Some(uri.clone());
     state.tracks_filter.clear();
+    let check: Vec<Effect> = check_saved(state, &uri).into_iter().collect();
     if let Some(hit) = state.track_cache.fresh(&uri).cloned() {
         state.tracks = Paged { items: hit.items, total: hit.total, selected: hit.selected, loading: false };
         state.tracks_duration = hit.duration;
-        return vec![];
+        return check;
     }
     state.tracks = Paged::default();
     state.tracks.loading = true;
     state.tracks_duration = Duration::ZERO;
     // Being fetched to play (Ctrl+Enter): that reply fills the list too.
     if state.pending_album.as_ref().is_some_and(|(u, _)| *u == uri) {
-        return vec![];
+        return check;
     }
-    vec![Effect::FetchTracks { context: uri, offset: 0 }]
+    let mut fx = vec![Effect::FetchTracks { context: uri, offset: 0 }];
+    fx.extend(check);
+    fx
+}
+
+/// An album or artist opened, when nothing here says whether it's saved or
+/// followed: one check.
+fn check_saved(state: &mut AppState, uri: &str) -> Option<Effect> {
+    let (listed, complete) = if uri.starts_with("spotify:album:") {
+        let l = &state.albums;
+        (l.items.iter().any(|a| a.uri == uri), !l.items.is_empty() && !l.has_more())
+    } else if uri.starts_with("spotify:artist:") {
+        let l = &state.artists;
+        (l.items.iter().any(|a| a.uri == uri), !l.items.is_empty() && !l.has_more())
+    } else {
+        return None;
+    };
+    let known = state.saved.contains_key(uri) || listed || complete;
+    (!known && state.checking.insert(uri.to_string())).then(|| Effect::CheckSaved { uri: uri.to_string() })
 }
 
 /// Save the current track list (and its cursor) to the cache. Search results
@@ -1324,6 +1363,13 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
             state.should_quit = true;
             vec![]
         }
+        cmd @ ("like" | "ulike" | "save" | "usave" | "follow" | "ufollow" | "remove") => {
+            if parts.len() > 1 {
+                set_error(state, format!("Usage: :{cmd} (no arguments)"));
+                return vec![];
+            }
+            library_command(state, cmd)
+        }
         word => match ReleaseFilter::parse(&word.to_lowercase()) {
             Some(filter) if parts.len() == 1 => set_release_filter(state, filter),
             _ => {
@@ -1342,4 +1388,235 @@ pub fn bootstrap_effects(initial_context: Option<String>) -> Vec<Effect> {
         effects.push(Effect::FetchTracks { context: ctx, offset: 0 });
     }
     effects
+}
+
+/// `:like` `:ulike` `:save` `:usave` `:follow` `:ufollow` `:remove`: one call,
+/// none when the lists here already show it's done.
+fn library_command(state: &mut AppState, cmd: &str) -> Vec<Effect> {
+    let edit = match cmd {
+        "like" | "ulike" => match song_target(state) {
+            Some(t) if cmd == "like" => Edit::Like(t),
+            Some(t) => Edit::Unlike(t),
+            None => return fail(state, "Pick a song, or play one."),
+        },
+        "save" | "usave" => match album_target(state) {
+            Some(a) if cmd == "save" => Edit::Save(a),
+            Some(a) => Edit::Unsave(a),
+            None => return fail(state, "Open an album, or pick one on an artist page."),
+        },
+        "follow" | "ufollow" => match &state.view {
+            View::Artist(p) => {
+                let a = model::Artist { uri: p.uri.clone(), name: p.name.clone() };
+                if cmd == "follow" { Edit::Follow(a) } else { Edit::Unfollow(a) }
+            }
+            View::Tracks => return fail(state, "Open an artist page to follow."),
+        },
+        _ => match remove_target(state) {
+            Some(edit) => edit,
+            None => return fail(state, "Open one of your playlists to remove a song."),
+        },
+    };
+    if let Some(msg) = already_done(state, &edit) {
+        set_notice(state, edit_icon(&edit), msg);
+        return vec![];
+    }
+    if !state.editing.insert(edit.uri().to_string()) {
+        return vec![];
+    }
+    vec![Effect::Edit(edit)]
+}
+
+fn fail(state: &mut AppState, msg: &str) -> Vec<Effect> {
+    set_error(state, msg.into());
+    vec![]
+}
+
+/// The song picked in the track list in `[2]`, else the one playing.
+fn song_target(state: &AppState) -> Option<Track> {
+    let picked = (state.focus == Pane::Tracks && matches!(state.view, View::Tracks))
+        .then(|| state.tracks.picked(&state.tracks_filter).cloned())
+        .flatten();
+    picked.or_else(|| state.playback.track.clone())
+}
+
+/// The card picked on an artist page, or the album open in `[2]`.
+fn album_target(state: &AppState) -> Option<model::Album> {
+    match &state.view {
+        View::Artist(page) => {
+            let r = page.shown()?.items.get(*page.choices().get(page.selected)?)?;
+            Some(model::Album {
+                uri: r.uri.clone(),
+                name: r.name.clone(),
+                artist: page.name.clone(),
+                cover_url: r.cover_url.clone(),
+                track_count: Some(r.track_count),
+            })
+        }
+        View::Tracks => {
+            let uri = state.active_context.clone().filter(|c| c.starts_with("spotify:album:"))?;
+            let first = state.tracks.items.first();
+            Some(model::Album {
+                name: state.context_name(&uri).or_else(|| first.map(|t| t.album.clone())).unwrap_or_default(),
+                artist: first.map(|t| t.artist_line()).unwrap_or_default(),
+                cover_url: first.and_then(|t| t.cover_url.clone()),
+                track_count: Some(state.tracks.total),
+                uri,
+            })
+        }
+    }
+}
+
+/// The song picked in an open playlist; in Liked Songs, `:remove` unlikes it.
+fn remove_target(state: &AppState) -> Option<Edit> {
+    let ctx = state.active_context.clone()?;
+    if !matches!(state.view, View::Tracks) {
+        return None;
+    }
+    let track = state.tracks.picked(&state.tracks_filter)?.clone();
+    if ctx == model::LIKED_URI {
+        Some(Edit::Unlike(track))
+    } else if ctx.starts_with("spotify:playlist:") {
+        Some(Edit::Remove { playlist: ctx, track })
+    } else {
+        None
+    }
+}
+
+/// The loaded lists already show the edit is done. A list not fully loaded
+/// can't tell "not there", so that case still sends the call.
+fn already_done(state: &AppState, edit: &Edit) -> Option<String> {
+    let liked = || -> Option<(&[Track], bool)> {
+        if state.active_context.as_deref() == Some(model::LIKED_URI) {
+            return Some((&state.tracks.items, !state.tracks.has_more()));
+        }
+        state.track_cache.peek(model::LIKED_URI).map(|c| (c.items.as_slice(), c.items.len() as u32 >= c.total))
+    };
+    let all_in = |n: usize, more: bool| n > 0 && !more;
+    match edit {
+        Edit::Like(t) => liked()
+            .filter(|(items, _)| items.iter().any(|i| i.uri == t.uri))
+            .map(|_| format!("“{}” is already in Liked Songs", t.title)),
+        Edit::Unlike(t) => liked()
+            .filter(|(items, all)| *all && !items.iter().any(|i| i.uri == t.uri))
+            .map(|_| format!("“{}” isn't in Liked Songs", t.title)),
+        Edit::Save(a) => state.in_library(&a.uri).then(|| format!("“{}” is already in your library", a.name)),
+        Edit::Unsave(a) => (state.saved.get(&a.uri) == Some(&false)
+            || all_in(state.albums.items.len(), state.albums.has_more()) && !state.in_library(&a.uri))
+        .then(|| format!("“{}” isn't in your library", a.name)),
+        Edit::Follow(a) => state.in_library(&a.uri).then(|| format!("Already following {}", a.name)),
+        Edit::Unfollow(a) => (state.saved.get(&a.uri) == Some(&false)
+            || all_in(state.artists.items.len(), state.artists.has_more()) && !state.in_library(&a.uri))
+        .then(|| format!("Not following {}", a.name)),
+        Edit::Remove { .. } => None,
+    }
+}
+
+fn edit_icon(edit: &Edit) -> &'static str {
+    match edit {
+        Edit::Like(_) => "♥",
+        Edit::Unlike(_) => "♡",
+        Edit::Save(_) => "+",
+        Edit::Unsave(_) | Edit::Remove { .. } => "−",
+        Edit::Follow(_) => "✓",
+        Edit::Unfollow(_) => "✕",
+    }
+}
+
+/// The call went through: the lists in memory follow, no refetch.
+fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
+    state.editing.remove(edit.uri());
+    let saved = match &edit {
+        Edit::Save(_) | Edit::Follow(_) => Some(true),
+        Edit::Unsave(_) | Edit::Unfollow(_) => Some(false),
+        _ => None,
+    };
+    if let Some(saved) = saved {
+        state.saved.insert(edit.uri().to_string(), saved);
+    }
+    let icon = edit_icon(&edit);
+    let msg = match edit {
+        Edit::Like(t) => {
+            let title = t.title.clone();
+            edit_list(state, model::LIKED_URI, |list| add_top(list, t), 1);
+            format!("Liked “{title}”")
+        }
+        Edit::Unlike(t) => {
+            edit_list(state, model::LIKED_URI, |list| drop_item(list, |i| i.uri == t.uri), -1);
+            format!("Removed “{}” from Liked Songs", t.title)
+        }
+        Edit::Remove { playlist, track } => {
+            edit_list(state, &playlist, |list| drop_item(list, |i| i.uri == track.uri), -1);
+            let name = state.context_name(&playlist).unwrap_or_else(|| "the playlist".into());
+            format!("Removed “{}” from {name}", track.title)
+        }
+        Edit::Save(a) => {
+            let name = a.name.clone();
+            if settled(&state.albums) {
+                add_top(&mut state.albums, a);
+            }
+            format!("Saved “{name}” to your library")
+        }
+        Edit::Unsave(a) => {
+            if settled(&state.albums) {
+                drop_item(&mut state.albums, |i| i.uri == a.uri);
+            }
+            format!("Removed “{}” from your library", a.name)
+        }
+        Edit::Follow(a) => {
+            let name = a.name.clone();
+            if settled(&state.artists) {
+                add_top(&mut state.artists, a);
+            }
+            format!("Following {name}")
+        }
+        Edit::Unfollow(a) => {
+            if settled(&state.artists) {
+                drop_item(&mut state.artists, |i| i.uri == a.uri);
+            }
+            format!("Unfollowed {}", a.name)
+        }
+    };
+    set_notice(state, icon, msg);
+    vec![]
+}
+
+/// Edit a track list: in place when it's on screen, else its cached copy is
+/// dropped (the next open reads it again). Its row's count moves by `delta`.
+fn edit_list(state: &mut AppState, uri: &str, change: impl FnOnce(&mut Paged<Track>), delta: i32) {
+    if state.active_context.as_deref() == Some(uri) && settled(&state.tracks) {
+        change(&mut state.tracks);
+        state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
+        remember(state, false);
+    } else {
+        state.track_cache.remove(uri);
+    }
+    if let Some(row) = state.playlists.items.iter_mut().find(|p| p.uri == uri) {
+        row.track_count = row.track_count.saturating_add_signed(delta);
+    }
+    state.playlist_lengths.remove(uri);
+}
+
+/// Loaded and no page on its way: an edit in place can't clash with one
+/// arriving at the old offset.
+fn settled<T>(list: &Paged<T>) -> bool {
+    !list.items.is_empty() && !list.loading
+}
+
+/// New at the top, the cursor kept on the item it was on.
+fn add_top<T>(list: &mut Paged<T>, item: T) {
+    if !list.items.is_empty() {
+        list.selected += 1;
+    }
+    list.items.insert(0, item);
+    list.total += 1;
+}
+
+fn drop_item<T>(list: &mut Paged<T>, is: impl Fn(&T) -> bool) {
+    let Some(i) = list.items.iter().position(is) else { return };
+    list.items.remove(i);
+    list.total = list.total.saturating_sub(1);
+    if i < list.selected {
+        list.selected -= 1;
+    }
+    list.selected = list.selected.min(list.items.len().saturating_sub(1));
 }

@@ -17,12 +17,11 @@ use ratatui::Terminal;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time;
 
-use crate::app::ports::{Player, SpotifyApi};
+use crate::app::ports::{Player, SpotifyApi, PAGE};
 use crate::app::{bootstrap_effects, reduce, Action, AppState, Effect};
 use crate::gate::{RateGate, BACKGROUND, MAX_RETRY_WAIT};
 use crate::ui::{keymap, render};
 
-const PAGE: u32 = 50;
 const TICK: Duration = Duration::from_millis(250);
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
@@ -234,6 +233,18 @@ async fn dispatch(
         }
         CreatePlaylist { name } => fire(api.create_playlist(name).await.map(|_| ())),
         AddToPlaylist { playlist, track } => fire(api.add_to_playlist(playlist, track).await),
+        Edit(edit) => {
+            use crate::app::action::Edit::*;
+            let uri = edit.uri().to_string();
+            let done = match edit {
+                Like(_) | Save(_) | Follow(_) => api.save_to_library(&uri).await,
+                Unlike(_) | Unsave(_) | Unfollow(_) => api.remove_from_library(&uri).await,
+                Remove { playlist, .. } => api.remove_from_playlist(playlist, &uri).await,
+            };
+            Some(result(done, |()| Action::Edited(edit.clone())))
+        }
+        // Only for a ✓: a failure is logged, not shown.
+        CheckSaved { uri } => background(api.in_library(uri).await, effect, |saved| Action::CheckedSaved(uri.clone(), saved)),
 
         Play { context, track, position_ms, paused } => fire(player.play(context, track, *position_ms, *paused).await),
         Reconnect => fire(player.reconnect().await),
