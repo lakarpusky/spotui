@@ -496,8 +496,8 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
     let total = state.playback.track.as_ref().map(|t| t.duration).unwrap_or_default();
     let total_s = fmt_duration(total);
     let modes = play_modes(&state.playback);
-    // Drawn like the progress bar. 16 columns: one per macOS volume key step.
-    let vmeter = gauge(16, f64::from(state.playback.volume) / 100.0, '▬', '▬');
+    // Drawn like the progress bar. 8 columns: one per two macOS volume key steps.
+    let vmeter = gauge(8, f64::from(state.playback.volume) / 100.0, '▬', '▬');
     // Shuffle/repeat and the volume after the label, the volume ending where
     // the progress bar below does (before the total time).
     let right_w: usize = modes.iter().chain(&vmeter).map(|s| s.content.width()).sum::<usize>() + total_s.len() + 1;
