@@ -99,6 +99,8 @@ pub trait Player: Send + Sync {
     /// Load `track` at `position_ms`, playing unless `paused`. `context` is
     /// informational; the reducer picks every next track itself.
     async fn play(&self, context: &Uri, track: &Uri, position_ms: u32, paused: bool) -> PortResult<()>;
+    /// Get `track` ready while another plays, so it starts with no gap.
+    async fn preload(&self, track: &Uri) -> PortResult<()>;
     async fn pause(&self) -> PortResult<()>;
     async fn resume(&self) -> PortResult<()>;
     async fn seek(&self, position_ms: u32) -> PortResult<()>;

@@ -9,6 +9,11 @@ fn reloaded(effects: &[Effect]) -> Option<(&str, u32, bool)> {
     })
 }
 
+fn fail_current(s: &mut AppState) -> Vec<Effect> {
+    let playing = s.playback.track.as_ref().unwrap().uri.clone();
+    reduce(s, Action::PlaybackFailed(playing, "track unavailable".into()))
+}
+
 #[test]
 fn advance_plays_next_track() {
     let mut s = state_with(3, 3, 0);
@@ -192,10 +197,9 @@ fn stale_tracks_page_is_ignored_during_pending_advance() {
 fn playback_stops_after_three_tracks_fail_in_a_row() {
     let mut s = state_with(5, 5, 0);
     s.playback.is_playing = true;
-    let failed = || Action::PlaybackFailed("track unavailable".into());
-    assert_eq!(played(&reduce(&mut s, failed())), Some("spotify:track:1"));
-    assert_eq!(played(&reduce(&mut s, failed())), Some("spotify:track:2"));
-    assert!(reduce(&mut s, failed()).is_empty(), "third failure stops");
+    assert_eq!(played(&fail_current(&mut s)), Some("spotify:track:1"));
+    assert_eq!(played(&fail_current(&mut s)), Some("spotify:track:2"));
+    assert!(fail_current(&mut s).is_empty(), "third failure stops");
     assert!(!s.playback.is_playing);
     assert!(s.last_error.as_deref().is_some_and(|e| e.contains("connection")));
 }
@@ -238,7 +242,7 @@ fn a_track_started_while_offline_plays_once_reconnected() {
 fn failures_while_offline_dont_skip() {
     let mut s = state_with(5, 5, 0);
     reduce(&mut s, Action::Connection(Connection::Reconnecting));
-    let fx = reduce(&mut s, Action::PlaybackFailed("track unavailable".into()));
+    let fx = fail_current(&mut s);
     assert!(fx.is_empty());
     assert_eq!(s.playback.track.as_ref().map(|t| t.uri.as_str()), Some("spotify:track:0"));
 }
@@ -246,11 +250,10 @@ fn failures_while_offline_dont_skip() {
 #[test]
 fn a_finished_track_resets_the_failure_count() {
     let mut s = state_with(6, 6, 0);
-    let failed = || Action::PlaybackFailed("track unavailable".into());
-    reduce(&mut s, failed());
-    reduce(&mut s, failed());
+    fail_current(&mut s);
+    fail_current(&mut s);
     reduce(&mut s, Action::TrackEnded);
-    assert!(played(&reduce(&mut s, failed())).is_some(), "count started over");
+    assert!(played(&fail_current(&mut s)).is_some(), "count started over");
 }
 
 #[test]
@@ -385,4 +388,33 @@ fn seeking_stops_at_both_ends_of_the_song() {
         let fx = reduce(&mut s, Action::SeekBy(by));
         assert!(matches!(fx[..], [Effect::Seek { position_ms }] if position_ms == to * 1000), "{by}: {fx:?}");
     }
+}
+
+#[test]
+fn the_song_made_ready_is_the_one_that_plays_next() {
+    let ready = |s: &mut AppState| match &reduce(s, Action::PreloadNext)[..] {
+        [Effect::Preload { track }] => Some(track.clone()),
+        [] => None,
+        fx => panic!("{fx:?}"),
+    };
+    let mut s = state_with(5, 9, 0);
+    for _ in 0..3 {
+        let next = ready(&mut s);
+        assert!(next.is_some());
+        assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), next.as_deref());
+    }
+    reduce(&mut s, Action::ToggleShuffle);
+    let next = ready(&mut s);
+    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), next.as_deref(), "shuffled");
+
+    let mut s = state_with(5, 9, 4);
+    assert_eq!(ready(&mut s), None, "the next page isn't read early");
+}
+
+#[test]
+fn a_song_that_cant_be_made_ready_doesnt_stop_the_one_playing() {
+    let mut s = state_with(3, 3, 0);
+    s.playback.is_playing = true;
+    assert!(reduce(&mut s, Action::PlaybackFailed(track(1).uri, "track unavailable".into())).is_empty());
+    assert!(s.playback.is_playing && s.last_error.is_none());
 }

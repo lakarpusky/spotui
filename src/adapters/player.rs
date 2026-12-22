@@ -255,8 +255,13 @@ pub fn forward_player_events(mut events: PlayerEventChannel, tx: UnboundedSender
                     tokio::spawn(async move { c.recover().await });
                     None
                 }
-                PlayerEvent::Unavailable { .. } => Some(Action::PlaybackFailed("track unavailable".into())),
-                PlayerEvent::Stopped { .. } => Some(Action::PlaybackFailed("playback stopped".into())),
+                PlayerEvent::Unavailable { track_id, .. } => {
+                    Some(Action::PlaybackFailed(track_id.to_string(), "track unavailable".into()))
+                }
+                PlayerEvent::Stopped { track_id, .. } => {
+                    Some(Action::PlaybackFailed(track_id.to_string(), "playback stopped".into()))
+                }
+                PlayerEvent::TimeToPreloadNextTrack { .. } => Some(Action::PreloadNext),
                 _ => None,
             };
             if let Some(action) = action {
@@ -291,11 +296,17 @@ impl Player for Controller {
     async fn play(&self, _context: &Uri, track: &Uri, position_ms: u32, paused: bool) -> PortResult<()> {
         // A local file, say: skipped like any song that can't play.
         let Some(id) = track_id(track) else {
-            let _ = self.tx.send(Action::PlaybackFailed("track unavailable".into()));
+            let _ = self.tx.send(Action::PlaybackFailed(track.clone(), "track unavailable".into()));
             return Ok(());
         };
         self.connected()?;
         self.player.load(SpotifyUri::Track { id }, !paused, position_ms);
+        Ok(())
+    }
+    async fn preload(&self, track: &Uri) -> PortResult<()> {
+        if let Some(id) = track_id(track) {
+            self.player.preload(SpotifyUri::Track { id });
+        }
         Ok(())
     }
     async fn pause(&self) -> PortResult<()> {

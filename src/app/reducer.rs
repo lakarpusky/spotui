@@ -384,11 +384,14 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.deck = Deck::Empty;
             advance(state)
         }
+        PreloadNext => preload_next(state),
         Connection(c) => connection_changed(state, c),
         Reconnect => vec![Effect::Reconnect],
         // The stream is down: failures are expected, and nothing should skip.
-        PlaybackFailed(_) if state.connection != model::Connection::Online => vec![],
-        PlaybackFailed(msg) => {
+        PlaybackFailed(..) if state.connection != model::Connection::Online => vec![],
+        // The next song couldn't be made ready, or one skipped since: this one plays on.
+        PlaybackFailed(uri, _) if state.playback.track.as_ref().is_some_and(|t| t.uri != uri) => vec![],
+        PlaybackFailed(_, msg) => {
             state.deck = Deck::Empty;
             let why = match &state.playback.track {
                 Some(t) if msg.contains("unavailable") => unavailable(t),
@@ -823,6 +826,18 @@ fn turn_at(state: &AppState, delta: i32) -> Option<usize> {
         return Some(turn);
     }
     (delta > 0 && goes_round(state) && !state.play_queue.items.is_empty()).then_some(0)
+}
+
+/// What plays next, made ready. Never a page of the list: that waits until
+/// it's needed.
+fn preload_next(state: &AppState) -> Vec<Effect> {
+    // Repeat-one needs nothing: the player still holds the song.
+    if state.playback.repeat == RepeatMode::Track {
+        return vec![];
+    }
+    let next = turn_at(state, 1).and_then(|turn| queue_index(state, turn));
+    let track = next.and_then(|i| state.play_queue.items.get(i)).filter(|t| t.playable);
+    track.map(|t| Effect::Preload { track: t.uri.clone() }).into_iter().collect()
 }
 
 fn play_turn(state: &mut AppState, context: Uri, turn: usize) -> Vec<Effect> {

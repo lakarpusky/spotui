@@ -292,6 +292,7 @@ async fn dispatch(effect: &Effect, api: &Arc<dyn SpotifyApi>, player: &Arc<dyn P
         }
 
         Play { context, track, position_ms, paused } => fire(player.play(context, track, *position_ms, *paused).await),
+        Preload { track } => fire(player.preload(track).await),
         Reconnect => fire(player.reconnect().await),
         Pause => fire(player.pause().await),
         Resume => fire(player.resume().await),

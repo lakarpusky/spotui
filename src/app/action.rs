@@ -77,8 +77,10 @@ pub enum Action {
     },
     /// The librespot player finished the current track → advance.
     TrackEnded,
-    /// librespot reported the track is unavailable / failed to load.
-    PlaybackFailed(String),
+    /// librespot couldn't play or preload this track, and why.
+    PlaybackFailed(Uri, String),
+    /// The song is about to end: get the next one ready.
+    PreloadNext,
     /// The streaming connection changed.
     Connection(Connection),
     /// R: replace the streaming connection with a fresh one.
@@ -112,7 +114,8 @@ impl Effect {
     /// Commands to the player, which have to reach it in order. Not
     /// `Reconnect`: that one can take minutes.
     pub fn is_control(&self) -> bool {
-        matches!(self, Self::Play { .. } | Self::Pause | Self::Resume | Self::Seek { .. } | Self::SetVolume(_))
+        use Effect::*;
+        matches!(self, Play { .. } | Preload { .. } | Pause | Resume | Seek { .. } | SetVolume(_))
     }
 }
 
@@ -207,6 +210,9 @@ pub enum Effect {
         track: Uri,
         position_ms: u32,
         paused: bool,
+    },
+    Preload {
+        track: Uri,
     },
     Reconnect,
     Pause,
