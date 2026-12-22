@@ -328,3 +328,26 @@ fn a_song_in_the_list_twice_plays_on_from_the_copy_that_was_playing() {
     assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:3"));
     assert!(reduce(&mut s, Action::TrackEnded).is_empty(), "the end");
 }
+
+#[test]
+fn repeat_all_goes_round_shuffled_or_not_and_n_does_too() {
+    for shuffle in [false, true] {
+        for next in [|| Action::TrackEnded, || Action::Next] {
+            let mut s = state_with(4, 4, 0);
+            reduce(&mut s, Action::CycleRepeat);
+            if shuffle {
+                reduce(&mut s, Action::ToggleShuffle);
+            }
+            let mut heard = Vec::new();
+            for _ in 0..12 {
+                let shown = s.queue.first().map(|t| t.uri.clone());
+                let fx = reduce(&mut s, next());
+                assert_eq!(played(&fx), shown.as_deref(), "what Next shows is what plays");
+                heard.push(shown.unwrap());
+            }
+            assert_eq!(heard[..4], heard[4..8], "shuffle {shuffle}");
+            let each: std::collections::HashSet<_> = heard[4..8].iter().collect();
+            assert_eq!(each.len(), 4, "every song once a round: {heard:?}");
+        }
+    }
+}

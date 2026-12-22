@@ -736,8 +736,8 @@ fn upcoming(state: &AppState, n: usize) -> Vec<Track> {
         (state.play_queue.selected + 1..items.len()).collect()
     };
     let next: Vec<Track> = order.into_iter().take(n).filter_map(|i| items.get(i).cloned()).collect();
-    if next.is_empty() && state.playback.repeat == RepeatMode::Context && !state.play_queue.has_more() {
-        return items.first().cloned().into_iter().collect();
+    if next.is_empty() && goes_round(state) {
+        return queue_index(state, 0).and_then(|i| items.get(i).cloned()).into_iter().collect();
     }
     next
 }
@@ -779,31 +779,44 @@ fn extend_shuffle_order(state: &mut AppState, from: usize) {
     }
 }
 
-/// The place in the play queue `delta` songs from the current one.
-/// Returns None if we need more tracks from the API.
-fn next_at(state: &AppState, delta: i32) -> Option<usize> {
-    // Shuffle walks its own order both ways, so Previous returns to the song heard before.
+/// Repeat-all starts the list over after its last song, once all of it is here.
+fn goes_round(state: &AppState) -> bool {
+    state.playback.repeat == RepeatMode::Context && !state.play_queue.has_more()
+}
+
+/// The queue index of the `turn`th song to play: shuffle has its own order.
+fn queue_index(state: &AppState, turn: usize) -> Option<usize> {
     if state.playback.shuffle {
-        let idx = state.shuffle_cursor.checked_add_signed(delta as isize)?;
-        return state.shuffle_order.get(idx).copied();
+        return state.shuffle_order.get(turn).copied();
     }
-    // By place, not by song: a list can hold the same one twice.
-    let at = state.play_queue.selected.checked_add_signed(delta as isize)?;
-    (at < state.play_queue.items.len()).then_some(at)
+    (turn < state.play_queue.items.len()).then_some(turn)
+}
+
+/// The turn `delta` songs from the current one. By place, not by song: a list
+/// can hold the same one twice. None at either end, or if more has to be read.
+fn turn_at(state: &AppState, delta: i32) -> Option<usize> {
+    let now = if state.playback.shuffle { state.shuffle_cursor } else { state.play_queue.selected };
+    let turn = now.checked_add_signed(delta as isize)?;
+    if queue_index(state, turn).is_some() {
+        return Some(turn);
+    }
+    (delta > 0 && goes_round(state) && !state.play_queue.items.is_empty()).then_some(0)
+}
+
+fn play_turn(state: &mut AppState, context: Uri, turn: usize) -> Vec<Effect> {
+    let Some(at) = queue_index(state, turn) else { return vec![] };
+    if state.playback.shuffle {
+        state.shuffle_cursor = turn;
+    }
+    play_at(state, context, at)
 }
 
 /// Manual skip (n / p keys). Previous always goes to the prior track (in shuffle
 /// order while shuffling), and does nothing on the first one. May request more
 /// tracks when crossing a page boundary.
 fn skip(state: &mut AppState, delta: i32) -> Vec<Effect> {
-    // Pick first, then move the cursor (as `advance` does), or each press skips one.
-    let next = next_at(state, delta);
-    if next.is_some() && state.playback.shuffle {
-        state.shuffle_cursor = (state.shuffle_cursor as i32 + delta) as usize;
-    }
-
-    match (state.playing_context.clone(), next) {
-        (Some(ctx), Some(at)) => play_at(state, ctx, at),
+    match (state.playing_context.clone(), turn_at(state, delta)) {
+        (Some(ctx), Some(turn)) => play_turn(state, ctx, turn),
         (Some(ctx), None) if delta > 0 && state.play_queue.has_more() && !state.play_queue.loading => {
             state.pending_advance = true;
             state.play_queue.loading = true;
@@ -822,19 +835,13 @@ fn advance(state: &mut AppState) -> Vec<Effect> {
             return start_track(state, ctx, t);
         }
     }
-    if let Some(at) = next_at(state, 1) {
-        if state.playback.shuffle {
-            state.shuffle_cursor = (state.shuffle_cursor + 1).min(state.shuffle_order.len().saturating_sub(1));
-        }
-        return play_at(state, ctx, at);
+    if let Some(turn) = turn_at(state, 1) {
+        return play_turn(state, ctx, turn);
     }
     if state.play_queue.has_more() && !state.play_queue.loading {
         state.pending_advance = true;
         state.play_queue.loading = true;
         return vec![Effect::FetchTracks { context: ctx, offset: state.play_queue.next_offset() }];
-    }
-    if state.playback.repeat == RepeatMode::Context && !state.play_queue.items.is_empty() {
-        return play_at(state, ctx, 0);
     }
     state.playback.is_playing = false;
     vec![]
