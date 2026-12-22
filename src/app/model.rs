@@ -21,6 +21,8 @@ pub struct Track {
     pub duration: Duration,
     /// Album-art thumbnail URL, if the source carried one.
     pub cover_url: Option<Uri>,
+    /// False when Spotify says it can't play here.
+    pub playable: bool,
 }
 
 /// A decoded album-art thumbnail: a square RGB grid the UI renders as

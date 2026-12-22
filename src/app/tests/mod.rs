@@ -33,6 +33,7 @@ fn track(i: usize) -> Track {
         album_uri: None,
         duration: Duration::from_secs(180),
         cover_url: None,
+        playable: true,
     }
 }
 

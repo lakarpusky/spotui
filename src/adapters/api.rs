@@ -62,7 +62,10 @@ fn id_of(uri: &str) -> &str {
 /// A playlist's tracks with only the fields we use: smaller for large ones.
 pub(super) fn tracks_query(offset: u32, limit: u32) -> Vec<(&'static str, String)> {
     let mut q = page_query(offset, limit);
-    q.push(("fields", "total,items(item(uri,name,duration_ms,artists(name,id),album(id,name,images)))".to_string()));
+    q.push((
+        "fields",
+        "total,items(item(uri,name,duration_ms,is_playable,artists(name,id),album(id,name,images)))".to_string(),
+    ));
     q
 }
 
@@ -122,6 +125,9 @@ struct WireTrack {
     artists: Vec<Named>,
     #[serde(default)]
     album: Option<WireTrackAlbum>,
+    /// Not in every reply (albums leave it out).
+    #[serde(default)]
+    is_playable: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -161,6 +167,7 @@ fn to_track(t: WireTrack) -> Track {
         cover_url,
         title: t.name,
         duration: Duration::from_millis(t.duration_ms),
+        playable: t.is_playable.unwrap_or(true),
     }
 }
 

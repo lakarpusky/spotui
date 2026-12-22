@@ -381,6 +381,7 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
         } else {
             theme::white()
         };
+        let style = if t.playable { style } else { style.patch(theme::dim()) };
         let num = if is_playing { "▶".to_string() } else { format!("{}", n + 1) };
         let row = format!(
             "{}{}{}{}{}",
@@ -728,8 +729,10 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usiz
                     .map(|(i, a)| (i, format!("{} — {}", truncate(&a.name, 40), truncate(&a.artist, 30))))
                     .collect(),
             };
+            let playable = |i: usize| !matches!(res, SearchResults::Tracks(v) if !v[i].playable);
             for (i, text) in rows.into_iter().skip(start).take(max) {
                 let style = if i == *selected { theme::selected() } else { theme::white() };
+                let style = if playable(i) { style } else { style.patch(theme::dim()) };
                 let marker = if i == *selected { "▶ " } else { "  " };
                 lines.push(Line::from(Span::styled(format!("{marker}{text}"), style)));
             }

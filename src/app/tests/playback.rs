@@ -296,3 +296,15 @@ fn playing_from_a_list_makes_it_the_queue() {
     assert_eq!(s.playing_context.as_deref(), Some(other));
     assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:11"));
 }
+
+#[test]
+fn picking_an_unavailable_song_says_so_and_leaves_the_current_one_playing() {
+    let mut s = state_with(3, 3, 0);
+    s.playback.is_playing = true;
+    s.tracks.items[1].playable = false;
+    s.tracks.selected = 1;
+    assert!(reduce(&mut s, Action::ActivateSelection).is_empty());
+    assert!(s.last_error.is_some());
+    assert_eq!(s.playback.track.as_ref().map(|t| t.uri.as_str()), Some("spotify:track:0"));
+    assert!(s.playback.is_playing);
+}

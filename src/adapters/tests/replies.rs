@@ -108,7 +108,11 @@ fn lists_survive_missing_and_null_fields() {
         ]}),
     );
     let search = [("q", "x".into()), ("type", "track".into()), ("limit", "10".into()), ("offset", "0".into())];
-    r.store("/search", &search, json!({"tracks": {"total": 2, "items": [{"id": "a"}, {"id": "b", "artists": null}]}}));
+    r.store(
+        "/search",
+        &search,
+        json!({"tracks": {"total": 2, "items": [{"id": "a"}, {"id": "b", "artists": null, "is_playable": false}]}}),
+    );
 
     let api = r.api();
     assert_eq!(now(api.albums(0, PAGE)).items.len(), 2);
@@ -118,7 +122,7 @@ fn lists_survive_missing_and_null_fields() {
     let releases = now(api.artist_releases(&format!("spotify:artist:{ID}"), None, 0)).items;
     assert_eq!(releases.iter().map(|r| r.kind).collect::<Vec<_>>(), [ReleaseKind::Single, ReleaseKind::Album]);
     let found = now(api.search("x", SearchCategory::Songs, 0)).results;
-    assert!(matches!(found, SearchResults::Tracks(t) if t.len() == 2));
+    assert!(matches!(found, SearchResults::Tracks(t) if t.len() == 2 && t[0].playable && !t[1].playable));
 }
 
 #[test]

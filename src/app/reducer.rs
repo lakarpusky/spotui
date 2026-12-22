@@ -386,7 +386,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         // The stream is down: failures are expected, and nothing should skip.
         PlaybackFailed(_) if state.connection != model::Connection::Online => vec![],
         PlaybackFailed(msg) => {
-            set_error(state, format!("playback failed: {msg}"));
+            let why = match &state.playback.track {
+                Some(t) if msg.contains("unavailable") => unavailable(t),
+                _ => format!("playback failed: {msg}"),
+            };
+            set_error(state, why);
             // Unavailable/stopped: skip to the next track instead of stalling,
             // but not through the whole list when nothing can play.
             if msg.contains("unavailable") || msg.contains("stopped") {
@@ -663,6 +667,10 @@ fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     }
     let ctx = state.active_context.clone().unwrap_or_default();
     check_saved(state, &ctx).into_iter().collect()
+}
+
+fn unavailable(t: &Track) -> String {
+    format!("“{}” isn't available on Spotify, so it can't play.", t.title)
 }
 
 /// Start `t` from the list on screen: that list becomes the play queue.
@@ -956,6 +964,9 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
         match res {
             SearchResults::Tracks(tracks) => {
                 if let Some(t) = tracks.get(selected).cloned() {
+                    if !t.playable {
+                        return fail(state, &unavailable(&t));
+                    }
                     let tracks = tracks.clone();
                     let query = search_terms(query);
                     park_view(state);
@@ -1002,6 +1013,10 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
             if let (Some(ctx), Some(t)) =
                 (state.active_context.clone(), state.tracks.picked(&state.tracks_filter).cloned())
             {
+                // The song playing goes on: trying would stop it for nothing.
+                if !t.playable {
+                    return fail(state, &unavailable(&t));
+                }
                 return play_from_view(state, ctx, t);
             }
         }
