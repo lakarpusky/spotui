@@ -706,3 +706,16 @@ fn g_shows_a_song_liked_while_liked_songs_plays() {
     assert_eq!(shown, server.iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(), "as Spotify has it");
     assert_eq!(s.tracks.items[s.tracks.selected].uri, "spotify:track:50", "cursor on the playing song");
 }
+
+#[test]
+fn g_doesnt_bring_back_the_playing_song_once_removed() {
+    let (mut s, _) = playing_liked();
+    reduce(&mut s, Action::LoadedPlaylists(page(vec![playlist(P)], 1)));
+    reduce(&mut s, Action::Edited(Edit::Unlike(track(49))));
+    open(&mut s, 0);
+    reduce(&mut s, Action::GoToPlaying);
+    open(&mut s, 0);
+
+    let kept = s.track_cache.peek(model::LIKED_URI).expect("Liked Songs in memory");
+    assert!(kept.items.iter().all(|t| t.uri != track(49).uri));
+}

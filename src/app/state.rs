@@ -460,6 +460,13 @@ pub struct CachedTracks {
     stored: Instant,
 }
 
+impl CachedTracks {
+    /// `Paged::next_offset`.
+    pub fn next_offset(&self) -> u32 {
+        (self.items.len() as u32).saturating_add_signed(self.skipped)
+    }
+}
+
 impl From<CachedTracks> for Paged<Track> {
     fn from(c: CachedTracks) -> Self {
         Self { items: c.items, total: c.total, skipped: c.skipped, selected: c.selected, ..Default::default() }

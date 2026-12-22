@@ -694,9 +694,12 @@ fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     if !on_screen {
         park_view(state);
         remember(state, false);
-        // The copy in memory follows edits, the queue doesn't. A search kept
-        // there may be another one.
-        let kept = state.track_cache.peek(&ctx).filter(|c| ctx != "spotui:search" && c.items.iter().any(is_playing));
+        // The copy in memory follows edits, the queue doesn't. Read as far as the
+        // queue, it's right even without the playing song: that one was removed.
+        // A search kept there may be another one.
+        let read = state.play_queue.next_offset();
+        let right = |c: &CachedTracks| c.next_offset() >= read || c.items.iter().any(is_playing);
+        let kept = state.track_cache.peek(&ctx).filter(|c| ctx != "spotui:search" && right(c));
         if let Some(kept) = kept.cloned() {
             show_cached(state, kept);
         } else {
@@ -707,7 +710,7 @@ fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     }
     // Also when on screen: it may have been opened another way since.
     state.back = state.playing_back.clone();
-    // The playing song must show.
+    // The playing song must show, if it's still in the list.
     state.tracks_filter.clear();
     state.go_to_song = None;
     // The list on screen may have changed since: then the first copy will do.
