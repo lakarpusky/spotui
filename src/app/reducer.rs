@@ -26,8 +26,9 @@ const SEARCH_MARGIN: usize = 3;
 const QUERY_MAX: usize = 250;
 /// Typing pause after which the query is sent.
 const SEARCH_IDLE: Duration = Duration::from_millis(300);
-/// Cap on cached covers (each ~12 KB); cleared wholesale when exceeded.
-const COVER_CACHE_CAP: usize = 128;
+/// Covers kept (each ~12 KB), oldest out first. More than one artist's page
+/// can hold, or it would push out its own.
+const COVER_CACHE_CAP: usize = 512;
 /// How long an error stays on screen.
 const ERROR_TTL: Duration = Duration::from_secs(8);
 /// Rows either side of the cursor that background work looks at: about a
@@ -279,15 +280,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         LoadedAlbums(p) => {
             state.albums.absorb(p);
-            let covers: Vec<Effect> = state
-                .albums
-                .items
-                .iter()
-                .filter_map(|a| a.cover_url.as_deref())
-                .filter(|u| !state.cover_cache.contains_key(*u))
-                .map(|u| Effect::FetchCover { url: u.to_string() })
-                .collect();
-            covers
+            vec![]
         }
         LoadedTracks(ctx, p) => {
             // An album picked to play (Ctrl+Enter on an artist page) plays once its
