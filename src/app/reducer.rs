@@ -1959,6 +1959,7 @@ fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
     if let Some(saved) = saved {
         state.saved.insert(edit.uri().to_string(), saved);
     }
+    shift_queue(state, &edit);
     let icon = edit_icon(&edit);
     let mut fx = vec![];
     let msg = match edit {
@@ -2037,6 +2038,35 @@ fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
     };
     set_notice(state, icon, msg);
     fx
+}
+
+/// The queue keeps playing the songs it has, but a song added to or taken from
+/// its list on Spotify moves where its next page starts.
+fn shift_queue(state: &mut AppState, edit: &Edit) {
+    let (list, gone) = match edit {
+        Edit::Like(_) => (model::LIKED_URI, None),
+        Edit::Unlike(t) => (model::LIKED_URI, Some(&t.uri)),
+        Edit::TakeOut { playlist, track } => (playlist.uri.as_str(), Some(&track.uri)),
+        _ => return,
+    };
+    // With a page on its way, there's no telling which list it was cut from.
+    if state.playing_context.as_deref() != Some(list) || state.play_queue.loading {
+        return;
+    }
+    let by = match gone {
+        None => 1, // on top
+        Some(uri) => {
+            // The list as edited here has Spotify's order; the queue may be older.
+            let now = if state.active_context.as_deref() == Some(list) {
+                &state.tracks.items
+            } else {
+                state.track_cache.peek(list).map_or(&state.play_queue.items, |c| &c.items)
+            };
+            let read = state.play_queue.next_offset() as usize;
+            -(now.iter().take(read).filter(|t| t.uri == *uri).count() as i32)
+        }
+    };
+    state.play_queue.skipped += by;
 }
 
 /// Edit a track list in place: on screen, or its cached copy if that's all of

@@ -637,3 +637,50 @@ fn a_run_of_different_changes_sends_only_the_first() {
     assert_eq!(command(&mut s, "vol 40").len(), 1, "only library changes wait");
     assert_eq!(calls(command(&mut s, "like")), 1);
 }
+
+/// Liked Songs on Spotify, playing its last loaded song: 50 of 100.
+fn playing_liked() -> (AppState, Vec<Track>) {
+    let server: Vec<Track> = (0..100).map(track).collect();
+    let mut s = AppState::new();
+    s.active_context = Some(model::LIKED_URI.into());
+    s.tracks.absorb(page(server[..50].to_vec(), 100));
+    s.focus = Pane::Tracks;
+    s.tracks.selected = 49;
+    reduce(&mut s, Action::ActivateSelection);
+    (s, server)
+}
+
+/// The song ends: Spotify answers with its list as it is now.
+fn next_page_plays(s: &mut AppState, server: &[Track]) -> Option<String> {
+    let at = fetched_tracks_at(&reduce(s, Action::TrackEnded)).expect("the next page") as usize;
+    let rest = page_at(server[at..].to_vec(), server.len() as u32, at as u32);
+    let fx = reduce(s, Action::LoadedTracks(model::LIKED_URI.into(), rest));
+    assert!(!s.play_queue.has_more());
+    played(&fx).map(str::to_string)
+}
+
+#[test]
+fn liking_and_removing_while_liked_songs_plays_neither_repeats_nor_skips_one() {
+    let next = Some("spotify:track:50".to_string());
+    let like = |s: &mut AppState, server: &mut Vec<Track>| {
+        reduce(s, Action::Edited(Edit::Like(track(900))));
+        server.insert(0, track(900));
+    };
+    let remove = |s: &mut AppState, server: &mut Vec<Track>, i: usize| {
+        reduce(s, Action::Edited(Edit::Unlike(track(i))));
+        server.retain(|t| t.uri != track(i).uri);
+    };
+
+    let (mut s, mut server) = playing_liked();
+    like(&mut s, &mut server);
+    assert_eq!(next_page_plays(&mut s, &server), next, "liked");
+
+    let (mut s, mut server) = playing_liked();
+    remove(&mut s, &mut server, 3);
+    assert_eq!(next_page_plays(&mut s, &server), next, "removed");
+
+    let (mut s, mut server) = playing_liked();
+    like(&mut s, &mut server);
+    remove(&mut s, &mut server, 900);
+    assert_eq!(next_page_plays(&mut s, &server), next, "liked, then removed again");
+}

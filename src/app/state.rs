@@ -83,8 +83,9 @@ pub struct Paged<T> {
     pub selected: usize,
     /// Without the `skipped` rows.
     pub total: u32,
-    /// Rows left out of `items` so far (`Page::skipped`).
-    pub skipped: u32,
+    /// Rows Spotify counts so far that aren't in `items` (`Page::skipped`), less
+    /// those only here: the play queue keeps a song removed since.
+    pub skipped: i32,
     pub loading: bool,
     /// Its first page couldn't be read: empty, but not known to be.
     pub failed: bool,
@@ -99,8 +100,8 @@ impl<T> Default for Paged<T> {
 impl<T> Paged<T> {
     pub fn absorb(&mut self, page: Page<T>) {
         self.items.extend(page.items);
-        self.skipped += page.skipped;
-        self.total = page.total.saturating_sub(self.skipped);
+        self.skipped += page.skipped as i32;
+        self.total = page.total.saturating_add_signed(-self.skipped);
         self.loading = false;
         self.failed = false;
     }
@@ -112,7 +113,7 @@ impl<T> Paged<T> {
 
     /// Where the next page starts, as Spotify counts.
     pub fn next_offset(&self) -> u32 {
-        self.items.len() as u32 + self.skipped
+        (self.items.len() as u32).saturating_add_signed(self.skipped)
     }
 
     pub fn has_more(&self) -> bool {
@@ -442,7 +443,7 @@ pub enum Background {
 pub struct CachedTracks {
     pub items: Vec<Track>,
     pub total: u32,
-    pub skipped: u32,
+    pub skipped: i32,
     pub selected: usize,
     pub duration: Duration,
     /// When its first page was fetched; freshness is measured from here.
