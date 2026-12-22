@@ -81,6 +81,7 @@ remove song:<name>                 the same, out of Liked Songs
 remove song:<name> in:<playlist>   out of one of your own playlists
                 only what you added can be removed; a playlist takes a second Enter, since that deletes it
 go:artist / go:album   open the artist or album of the song under the cursor (Esc comes back to it)
+refresh         load again what the active panel couldn't load (every 30 s at most)
 vol <0-100>     set volume
 play / pause
 shuffle / repeat

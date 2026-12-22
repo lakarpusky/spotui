@@ -671,6 +671,8 @@ pub struct AppState {
     pub saved: HashMap<Uri, bool>,
     /// Albums whose saved check is on its way.
     pub checking: HashSet<Uri>,
+    /// When `:refresh` last went out: it's allowed every 30 s.
+    pub refreshed_at: Option<Instant>,
     pub should_quit: bool,
 }
 
@@ -732,6 +734,7 @@ impl AppState {
             pending_remove: None,
             saved: HashMap::new(),
             checking: HashSet::new(),
+            refreshed_at: None,
             should_quit: false,
         }
     }

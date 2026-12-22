@@ -1422,6 +1422,8 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
             }
             fx
         }
+        "refresh" if parts.len() > 1 => fail(state, "Usage: :refresh (no arguments)"),
+        "refresh" => refresh_command(state),
         "add" => add_command(state, &parts[1..].join(" ")),
         cmd if cmd == "go" || cmd.starts_with("go:") => go_command(state, &line),
         cmd @ ("like" | "save" | "follow") => {
@@ -1449,6 +1451,42 @@ pub fn bootstrap_effects(state: &mut AppState, initial_context: Option<String>) 
         effects.push(Effect::FetchTracks { context: ctx, offset: 0 });
     }
     effects
+}
+
+/// Between two `:refresh`.
+const REFRESH_EVERY: Duration = Duration::from_secs(30);
+
+/// `:refresh`: ask again for what the active panel couldn't load.
+fn refresh_command(state: &mut AppState) -> Vec<Effect> {
+    let (loading, failed) = match (state.focus, &state.view) {
+        (Pane::Library, _) => match state.lib_mode {
+            LibraryMode::Playlists => (state.playlists.loading, state.playlists.failed),
+            LibraryMode::Artists => (state.artists.loading, state.artists.failed),
+            LibraryMode::Albums => (state.albums.loading, state.albums.failed),
+        },
+        (Pane::Tracks, View::Tracks) => (state.tracks.loading, state.tracks.failed),
+        (Pane::Tracks, View::Artist(page)) => (page.shown().is_some_and(|list| list.loading), !page.shown_read()),
+    };
+    if loading {
+        return fail(state, "It's still loading.");
+    }
+    if !failed {
+        return fail(state, "This panel loaded fine, so there's nothing to refresh.");
+    }
+    if let Some(left) = state.refreshed_at.and_then(|at| REFRESH_EVERY.checked_sub(at.elapsed())) {
+        return fail(state, &format!("You can refresh again in {}s.", left.as_secs() + 1));
+    }
+    state.refreshed_at = Some(Instant::now());
+    match (state.focus, &state.view) {
+        // Switching to a list that failed asks for it again.
+        (Pane::Library, _) => reduce(state, Action::SetLibraryMode(state.lib_mode)),
+        (Pane::Tracks, View::Artist(_)) => load_releases(state),
+        (Pane::Tracks, View::Tracks) => {
+            let Some(context) = state.active_context.clone() else { return vec![] };
+            state.tracks.loading = true;
+            vec![Effect::FetchTracks { context, offset: 0 }]
+        }
+    }
 }
 
 /// `:like` `:save` `:follow`: one call, none when the lists here already show
