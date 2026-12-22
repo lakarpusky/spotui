@@ -147,7 +147,11 @@ fn library_row_style(focused: bool, cursor: bool, open: bool) -> Style {
 fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usize; 3]) {
     use crate::app::state::LibraryMode;
     let focused = state.focus == Pane::Library;
-    let title = format!("[1] {}", state.lib_mode.label().to_uppercase());
+    let filter = state.lib_filter();
+    let mut title = format!("[1] {}", state.lib_mode.label().to_uppercase());
+    if !filter.is_empty() {
+        title.push_str(&format!(" · “{filter}”"));
+    }
     let block = pane_block(&title, focused).padding(Padding::horizontal(1));
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -170,57 +174,67 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
     );
 
     let open = open_item(state);
-    match state.lib_mode {
+    let row_h = 3usize;
+    let visible_rows = (list_h / row_h).max(1);
+    let divider = || Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider()));
+    // The rows the filter keeps, and where the cursor sits among them.
+    fn rows<T: crate::app::state::Named>(
+        list: &crate::app::state::Paged<T>,
+        filter: &str,
+        offset: &mut usize,
+        visible: usize,
+    ) -> Vec<(usize, bool)> {
+        let hits = list.matching(filter);
+        let at = hits.iter().position(|&i| i == list.selected).unwrap_or(0);
+        let start = scroll(offset, at, hits.len(), visible);
+        hits.into_iter().skip(start).take(visible).map(|i| (i, i == list.selected)).collect()
+    }
+    let mut lines = Vec::new();
+    let (loading, has_more, empty) = match state.lib_mode {
         LibraryMode::Albums => {
-            let selected = state.albums.selected;
-            let row_h = 3usize;
-            let visible_rows = (list_h / row_h).max(1);
-            let start = scroll(&mut offsets[2], selected, state.albums.items.len(), visible_rows);
-            let mut lines = Vec::new();
-            for (i, a) in state.albums.items.iter().enumerate().skip(start).take(visible_rows) {
-                let style = library_row_style(focused, i == selected, open == Some(a.uri.as_str()));
+            for (i, sel) in rows(&state.albums, filter, &mut offsets[2], visible_rows) {
+                let a = &state.albums.items[i];
+                let style = library_row_style(focused, sel, open == Some(a.uri.as_str()));
                 lines.push(Line::from(Span::styled(a.name.clone(), style)));
                 let opened = state.opened_list_info(&a.uri);
                 let count = a.track_count.or(opened.map(|(n, _)| n));
                 let info = album_info(&a.artist, count, opened.and_then(|(_, d)| d), list_area.width as usize);
                 lines.push(Line::from(Span::styled(info, theme::dim())));
-                lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider())));
+                lines.push(divider());
             }
-            if state.albums.loading { lines.push(Line::from(Span::styled("loading…", theme::dim()))); }
-            f.render_widget(Paragraph::new(lines), list_area);
+            (state.albums.loading, state.albums.has_more(), state.albums.items.is_empty())
         }
         LibraryMode::Playlists => {
-            let selected = state.playlists.selected;
-            let row_h = 3usize;
-            let visible_rows = (list_h / row_h).max(1);
-            let start = scroll(&mut offsets[0], selected, state.playlists.items.len(), visible_rows);
-            let mut lines = Vec::new();
-            for (i, p) in state.playlists.items.iter().enumerate().skip(start).take(visible_rows) {
-                let style = library_row_style(focused, i == selected, open == Some(p.uri.as_str()));
+            for (i, sel) in rows(&state.playlists, filter, &mut offsets[0], visible_rows) {
+                let p = &state.playlists.items[i];
+                let style = library_row_style(focused, sel, open == Some(p.uri.as_str()));
                 lines.push(Line::from(Span::styled(p.name.clone(), style)));
                 lines.push(Line::from(Span::styled(playlist_info(p, state.playlist_lengths.get(&p.uri).copied().flatten()), theme::dim())));
-                lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider())));
+                lines.push(divider());
             }
-            if state.playlists.loading { lines.push(Line::from(Span::styled("loading…", theme::dim()))); }
-            f.render_widget(Paragraph::new(lines), list_area);
+            (state.playlists.loading, state.playlists.has_more(), state.playlists.items.is_empty())
         }
         LibraryMode::Artists => {
-            let selected = state.artists.selected;
-            let row_h = 3usize;
-            let visible_rows = (list_h / row_h).max(1);
-            let start = scroll(&mut offsets[1], selected, state.artists.items.len(), visible_rows);
-            let mut lines = Vec::new();
-            for (i, a) in state.artists.items.iter().enumerate().skip(start).take(visible_rows) {
-                let style = library_row_style(focused, i == selected, open == Some(a.uri.as_str()));
+            for (i, sel) in rows(&state.artists, filter, &mut offsets[1], visible_rows) {
+                let a = &state.artists.items[i];
+                let style = library_row_style(focused, sel, open == Some(a.uri.as_str()));
                 let about = catalog_label(state.release_totals.get(&a.uri)).unwrap_or_else(|| "Artist".into());
                 lines.push(Line::from(Span::styled(a.name.clone(), style)));
                 lines.push(Line::from(Span::styled(about, theme::dim())));
-                lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider())));
+                lines.push(divider());
             }
-            if state.artists.loading { lines.push(Line::from(Span::styled("loading…", theme::dim()))); }
-            f.render_widget(Paragraph::new(lines), list_area);
+            (state.artists.loading, state.artists.has_more(), state.artists.items.is_empty())
+        }
+    };
+    if loading {
+        lines.push(Line::from(Span::styled("loading…", theme::dim())));
+    } else if lines.is_empty() && !empty && !filter.is_empty() {
+        lines.push(Line::from(Span::styled(if has_more { "No matches loaded" } else { "No matches" }, theme::dim())));
+        if has_more {
+            lines.push(Line::from(Span::styled("↓ for more", theme::dim())));
         }
     }
+    f.render_widget(Paragraph::new(lines), list_area);
 }
 
 fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> Rect {

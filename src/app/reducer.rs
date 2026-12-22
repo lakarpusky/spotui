@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use super::action::{Action, Effect};
 use super::model::{self, Connection, Loadable, ReleaseFilter, RepeatMode, Track, Uri};
 use super::ports::{LengthPage, Page};
-use super::state::{step, AppState, ArtistPage, Background, LibraryMode, Overlay, Paged, Pane, View};
+use super::state::{shows, step, AppState, ArtistPage, Background, LibraryMode, Overlay, Paged, Pane, View};
 
 const LOAD_MARGIN: usize = 10;
 /// Releases come 10 per call, so page in closer to the end.
@@ -449,7 +449,8 @@ fn next_background(state: &mut AppState) -> Vec<Effect> {
     }
     let (job, effect) = match state.lib_mode {
         LibraryMode::Playlists => {
-            let Some(p) = near_cursor(&state.playlists).find(|p| !state.playlist_lengths.is_fresh(&p.uri)) else {
+            let f = state.lib_filter();
+            let Some(p) = near_cursor(&state.playlists).find(|p| shows(*p, f) && !state.playlist_lengths.is_fresh(&p.uri)) else {
                 return vec![];
             };
             let uri = p.uri.clone();
@@ -758,11 +759,14 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
         *selected = step(*selected, res.len(), delta, fetched >= total);
     } else {
         match state.focus {
-            Pane::Library => match state.lib_mode {
-                LibraryMode::Playlists => state.playlists.move_by(delta),
-                LibraryMode::Artists => state.artists.move_by(delta),
-                LibraryMode::Albums => state.albums.move_by(delta),
-            },
+            Pane::Library => {
+                let f = &state.lib_filters[state.lib_mode.index()];
+                match state.lib_mode {
+                    LibraryMode::Playlists => state.playlists.move_matching(f, delta),
+                    LibraryMode::Artists => state.artists.move_matching(f, delta),
+                    LibraryMode::Albums => state.albums.move_matching(f, delta),
+                }
+            }
             Pane::Tracks => match &mut state.view {
                 View::Artist(page) => page.move_rows(delta, state.artist_cols as usize, page.fully_loaded()),
                 View::Tracks => state.tracks.move_by(delta),
@@ -814,25 +818,26 @@ fn page_in(state: &mut AppState) -> Vec<Effect> {
         }
         return vec![];
     }
+    let f = &state.lib_filters[state.lib_mode.index()];
     match state.focus {
         Pane::Library => match state.lib_mode {
             LibraryMode::Playlists => {
                 let list = &mut state.playlists;
-                if list.wants_more(LOAD_MARGIN) {
+                if list.wants_more_matching(f, LOAD_MARGIN) {
                     list.loading = true;
                     return vec![Effect::FetchPlaylists { offset: list.items.len() as u32 }];
                 }
             }
             LibraryMode::Artists => {
                 let list = &mut state.artists;
-                if list.wants_more(LOAD_MARGIN) {
+                if list.wants_more_matching(f, LOAD_MARGIN) {
                     list.loading = true;
                     return vec![Effect::FetchArtists { after: list.items.last().map(|a| a.uri.clone()) }];
                 }
             }
             LibraryMode::Albums => {
                 let list = &mut state.albums;
-                if list.wants_more(LOAD_MARGIN) {
+                if list.wants_more_matching(f, LOAD_MARGIN) {
                     list.loading = true;
                     return vec![Effect::FetchAlbums { offset: list.items.len() as u32 }];
                 }
@@ -909,10 +914,11 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
             }
         }
         Pane::Library => {
+            let f = state.lib_filter();
             let uri = match state.lib_mode {
-                LibraryMode::Playlists => state.playlists.items.get(state.playlists.selected).map(|p| p.uri.clone()),
-                LibraryMode::Artists => state.artists.items.get(state.artists.selected).map(|a| a.uri.clone()),
-                LibraryMode::Albums => state.albums.items.get(state.albums.selected).map(|a| a.uri.clone()),
+                LibraryMode::Playlists => state.playlists.picked(f).map(|p| p.uri.clone()),
+                LibraryMode::Artists => state.artists.picked(f).map(|a| a.uri.clone()),
+                LibraryMode::Albums => state.albums.picked(f).map(|a| a.uri.clone()),
             };
             if let Some(uri) = uri {
                 return open_root(state, uri);
@@ -1208,12 +1214,31 @@ fn search_terms(query: &str) -> String {
     query.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// `:/text` filters the library list shown by name; `:/` clears it. No call:
+/// more is read only when ↓ asks at the last match.
+fn set_lib_filter(state: &mut AppState, name: &str) -> Vec<Effect> {
+    if state.focus != Pane::Library {
+        set_error(state, "Name filters work in the library panel.".into());
+        return vec![];
+    }
+    state.lib_filters[state.lib_mode.index()] = name.to_string();
+    match state.lib_mode {
+        LibraryMode::Playlists => state.playlists.move_matching(name, 0),
+        LibraryMode::Artists => state.artists.move_matching(name, 0),
+        LibraryMode::Albums => state.albums.move_matching(name, 0),
+    }
+    vec![]
+}
+
 fn submit_command(state: &mut AppState) -> Vec<Effect> {
     let Overlay::Command { input } = &state.overlay else {
         return vec![];
     };
     let line = input.trim().to_string();
     state.overlay = Overlay::None;
+    if let Some(name) = line.strip_prefix('/') {
+        return set_lib_filter(state, name.trim());
+    }
     let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.is_empty() {
         return vec![];

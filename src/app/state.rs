@@ -34,6 +34,10 @@ impl LibraryMode {
         Self::ORDER[(i + dir).rem_euclid(Self::ORDER.len() as i32) as usize]
     }
 
+    pub fn index(self) -> usize {
+        Self::ORDER.iter().position(|m| *m == self).unwrap_or(0)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Playlists => "Playlists",
@@ -110,6 +114,67 @@ impl<T> Paged<T> {
     /// Near the loaded end, with more to fetch and no fetch in flight.
     pub fn wants_more(&self, margin: usize) -> bool {
         self.has_more() && !self.loading && self.near_end(margin)
+    }
+}
+
+/// What a name filter (`:/text`) matches on.
+pub trait Named {
+    fn name(&self) -> &str;
+}
+
+impl Named for Playlist {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Named for Artist {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Named for Album {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// The filter keeps `item`: its name holds `filter`, any case.
+pub fn shows(item: &impl Named, filter: &str) -> bool {
+    filter.is_empty() || item.name().to_lowercase().contains(&filter.to_lowercase())
+}
+
+impl<T: Named> Paged<T> {
+    /// Indexes of the items whose name holds `filter`, any case; all when empty.
+    pub fn matching(&self, filter: &str) -> Vec<usize> {
+        (0..self.items.len()).filter(|&i| shows(&self.items[i], filter)).collect()
+    }
+
+    /// The item under the cursor, if the filter shows it.
+    pub fn picked(&self, filter: &str) -> Option<&T> {
+        self.items.get(self.selected).filter(|it| shows(*it, filter))
+    }
+
+    /// Move over the matches only.
+    pub fn move_matching(&mut self, filter: &str, delta: i32) {
+        if filter.is_empty() {
+            return self.move_by(delta);
+        }
+        let hits = self.matching(filter);
+        match hits.iter().position(|&i| i == self.selected) {
+            Some(at) => self.selected = hits[step(at, hits.len(), delta, !self.has_more())],
+            None => self.selected = hits.first().copied().unwrap_or(self.selected),
+        }
+    }
+
+    /// Filtered, more is read only from the last match, or with none yet.
+    pub fn wants_more_matching(&self, filter: &str, margin: usize) -> bool {
+        if filter.is_empty() {
+            return self.wants_more(margin);
+        }
+        let last = self.matching(filter).last().copied();
+        self.has_more() && !self.loading && last.is_none_or(|i| self.selected >= i)
     }
 }
 
@@ -513,6 +578,13 @@ pub fn step(selected: usize, len: usize, delta: i32, wrap: bool) -> usize {
     }
 }
 
+impl AppState {
+    /// The name filter on the library list shown.
+    pub fn lib_filter(&self) -> &str {
+        &self.lib_filters[self.lib_mode.index()]
+    }
+}
+
 pub struct AppState {
     pub focus: Pane,
     pub lib_mode: LibraryMode,
@@ -528,6 +600,8 @@ pub struct AppState {
 
     pub playlists: Paged<Playlist>,
     pub artists: Paged<Artist>,
+    /// Each library list's name filter (`:/text`), by `LibraryMode::index`.
+    pub lib_filters: [String; 3],
     /// Playlist lengths; `None` when too long or it couldn't be worked out.
     pub playlist_lengths: Timed<Option<Duration>>,
     /// Artists' release counts (albums + singles), from their first release page.
@@ -606,6 +680,7 @@ impl AppState {
             lib_mode: LibraryMode::Playlists,
             overlay: Overlay::None,
             keys_open: false,
+            lib_filters: Default::default(),
             lib_width: 26,
             np_width: 36,
             artist_cols: 1,

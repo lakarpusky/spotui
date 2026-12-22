@@ -78,6 +78,10 @@ q / quit
 On an artist page:
 albums / singles / eps / compilations (comp)   show only that kind of release
 all                                     show everything again
+
+In the library panel:
+/<name>         show only the items whose name holds it (any case)
+/               show everything again
 ```
 
 ## Architecture

@@ -261,6 +261,48 @@ pub(crate) fn assemble_releases(
     Some(Page { items, offset: 0, total })
 }
 
+/// `first` and the stored pages after it, read on while each is there (`next`
+/// gets what's read so far). A missing page ends it early, never wrong.
+pub(crate) fn assemble_pages<T>(
+    first: Option<(Vec<T>, u32)>,
+    next: impl Fn(&[T]) -> Option<(Vec<T>, u32)>,
+) -> Option<Page<T>> {
+    let (mut items, total) = first?;
+    while (items.len() as u32) < total {
+        match next(&items).filter(|(more, _)| !more.is_empty()) {
+            Some((more, _)) => items.extend(more),
+            None => break,
+        }
+    }
+    Some(Page { items, offset: 0, total })
+}
+
+fn to_artists(res: Followed) -> (Vec<Artist>, u32) {
+    let total = res.artists.total;
+    let items = res
+        .artists
+        .items
+        .into_iter()
+        .filter_map(|a| a.id.map(|id| Artist { uri: format!("spotify:artist:{id}"), name: a.name }))
+        .collect();
+    (items, total)
+}
+
+fn to_albums(page: Paging<SavedAlbum>) -> (Vec<Album>, u32) {
+    let items = page
+        .items
+        .into_iter()
+        .map(|s| Album {
+            uri: format!("spotify:album:{}", s.album.id),
+            name: s.album.name,
+            artist: s.album.artists.into_iter().map(|a| a.name).collect::<Vec<_>>().join(", "),
+            cover_url: smallest_cover(&s.album.images),
+            track_count: s.album.total_tracks,
+        })
+        .collect();
+    (items, page.total)
+}
+
 fn to_release(r: WireRelease) -> Release {
     let kind = match r.album_type.as_str() {
         "single" => ReleaseKind::Single,
@@ -415,38 +457,37 @@ impl SpotifyApi for LiveApi {
     }
 
     async fn artists(&self, after: Option<&Uri>, limit: u32) -> PortResult<Page<Artist>> {
-        let mut q = vec![("type", "artist".to_string()), ("limit", limit.to_string())];
-        if let Some(after) = after {
-            q.push(("after", id_of(after).to_string()));
+        let query = |after: Option<&str>| {
+            let mut q = vec![("type", "artist".to_string()), ("limit", limit.to_string())];
+            q.extend(after.map(|id| ("after", id.to_string())));
+            q
+        };
+        // A reopen gets every stored page at once, not one per scroll.
+        if after.is_none() {
+            let read = |after: Option<&str>| {
+                self.auth.cached_json::<Followed>("/me/following", &query(after), FOLLOWED).map(to_artists)
+            };
+            if let Some(page) = assemble_pages(read(None), |have| read(have.last().map(|a| id_of(&a.uri)))) {
+                return Ok(page);
+            }
         }
-        let res: Followed = self.auth.get_json("/me/following", &q, FOLLOWED).await?;
-        let total = res.artists.total;
-        let items = res
-            .artists
-            .items
-            .into_iter()
-            .filter_map(|a| a.id.map(|id| Artist {
-                uri: format!("spotify:artist:{id}"),
-                name: a.name,
-            }))
-            .collect();
+        let res: Followed = self.auth.get_json("/me/following", &query(after.map(|a| id_of(a))), FOLLOWED).await?;
+        let (items, total) = to_artists(res);
         Ok(Page { items, offset: 0, total })
     }
 
     async fn albums(&self, offset: u32, limit: u32) -> PortResult<Page<Album>> {
-        let page: Paging<SavedAlbum> = self.auth.get_json("/me/albums", &page_query(offset, limit), FOLLOWED).await?;
-        let items = page
-            .items
-            .into_iter()
-            .map(|s| Album {
-                uri: format!("spotify:album:{}", s.album.id),
-                name: s.album.name,
-                artist: s.album.artists.into_iter().map(|a| a.name).collect::<Vec<_>>().join(", "),
-                cover_url: smallest_cover(&s.album.images),
-                track_count: s.album.total_tracks,
-            })
-            .collect();
-        Ok(Page { items, offset, total: page.total })
+        if offset == 0 {
+            let read = |offset: usize| {
+                self.auth.cached_json("/me/albums", &page_query(offset as u32, limit), FOLLOWED).map(to_albums)
+            };
+            if let Some(page) = assemble_pages(read(0), |have| read(have.len())) {
+                return Ok(page);
+            }
+        }
+        let page = self.auth.get_json("/me/albums", &page_query(offset, limit), FOLLOWED).await?;
+        let (items, total) = to_albums(page);
+        Ok(Page { items, offset, total })
     }
 
     async fn tracks(&self, context: &Uri, offset: u32, limit: u32) -> PortResult<Page<Track>> {

@@ -74,3 +74,23 @@ fn the_keys_float_only_when_asked_for() {
     reduce(&mut s, Action::ToggleKeys);
     assert!(!screen(&s).contains("Shuffle"));
 }
+
+#[test]
+fn a_filtered_library_list_names_its_filter_and_says_when_nothing_matches() {
+    use crate::app::model::Artist;
+    use crate::app::state::LibraryMode;
+    let mut s = AppState::new();
+    s.lib_mode = LibraryMode::Artists;
+    let artist = |id: &str, name: &str| Artist { uri: format!("spotify:artist:{id}"), name: name.into() };
+    s.artists.absorb(crate::app::ports::Page { items: vec![artist("a", "Nas"), artist("b", "The Beatles")], offset: 0, total: 2 });
+    s.lib_filters[LibraryMode::Artists.index()] = "beat".into();
+    let out = screen(&s);
+    assert!(out.contains("[1] ARTISTS · “beat”"), "{out}");
+    assert!(out.contains("The Beatles") && !out.contains("Nas"), "{out}");
+
+    s.lib_filters[LibraryMode::Artists.index()] = "zz".into();
+    assert!(screen(&s).contains("No matches"));
+    s.artists.total = 80;
+    let out = screen(&s);
+    assert!(out.contains("No matches loaded") && out.contains("↓ for more"), "{out}");
+}

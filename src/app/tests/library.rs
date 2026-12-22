@@ -183,3 +183,115 @@ fn an_opened_album_is_known_from_the_cache() {
     assert_eq!(s.opened_list_info(uri), Some((2, Some(Duration::from_secs(600)))), "after leaving it");
     assert_eq!(s.opened_list_info("spotify:album:never"), None);
 }
+
+fn named_artist(id: &str, name: &str) -> model::Artist {
+    model::Artist { uri: format!("spotify:artist:{id}"), name: name.into() }
+}
+
+fn list_calls(fx: &[Effect]) -> Vec<&Effect> {
+    fx.iter().filter(|e| matches!(e, Effect::FetchPlaylists { .. } | Effect::FetchArtists { .. } | Effect::FetchAlbums { .. })).collect()
+}
+
+/// The Artists list with `names` loaded of `total`, focused.
+fn artists_named(names: &[&str], total: u32) -> AppState {
+    let mut s = AppState::new();
+    let items = names.iter().enumerate().map(|(i, n)| named_artist(&format!("a{i}"), n)).collect();
+    s.artists.absorb(page(items, total));
+    s.lib_mode = LibraryMode::Artists;
+    s.focus = Pane::Library;
+    s
+}
+
+#[test]
+fn a_name_filter_shows_what_is_loaded_at_no_cost() {
+    let mut s = artists_named(&["Nas", "The Beatles", "Björk", "Beat Happening"], 4);
+    assert!(command(&mut s, "/beat").is_empty());
+    assert_eq!(s.artists.selected, 1, "on the first match");
+    reduce(&mut s, Action::MoveSelection(1));
+    assert_eq!(s.artists.selected, 3, "skips what the filter hides");
+    reduce(&mut s, Action::MoveSelection(1));
+    assert_eq!(s.artists.selected, 1, "all loaded: wraps over the matches");
+    assert!(list_calls(&settle(&mut s)).is_empty());
+    assert!(matches!(s.artists.picked(s.lib_filter()), Some(a) if a.name == "The Beatles"));
+}
+
+#[test]
+fn a_name_filter_ignores_case_and_trims() {
+    let mut s = artists_named(&["Nas", "The Beatles"], 2);
+    command(&mut s, "/  BEAT ");
+    assert_eq!(s.lib_filter(), "BEAT");
+    assert_eq!(s.artists.selected, 1);
+}
+
+#[test]
+fn a_filtered_list_reads_more_only_from_its_last_match() {
+    let mut names = vec!["x"; 50];
+    names[3] = "Beat A";
+    names[10] = "Beat B";
+    let mut s = artists_named(&names, 80);
+    assert!(command(&mut s, "/beat").is_empty());
+    assert!(list_calls(&settle(&mut s)).is_empty(), "nothing without a key");
+
+    reduce(&mut s, Action::MoveSelection(1));
+    let fx = settle(&mut s);
+    assert!(matches!(list_calls(&fx)[..], [Effect::FetchArtists { after: Some(a) }] if a == "spotify:artist:a49"), "{fx:?}");
+    reduce(&mut s, Action::MoveSelection(1));
+    assert!(list_calls(&settle(&mut s)).is_empty(), "one page at a time");
+
+    reduce(&mut s, Action::LoadedArtists(page(vec![named_artist("n", "Beat C")], 80)));
+    assert!(list_calls(&settle(&mut s)).is_empty(), "never on its own");
+    reduce(&mut s, Action::MoveSelection(1));
+    assert_eq!(s.artists.items[s.artists.selected].name, "Beat C");
+}
+
+#[test]
+fn a_filter_with_no_match_loaded_reads_on_only_when_asked() {
+    let mut s = artists_named(&["Nas"; 50], 80);
+    assert!(command(&mut s, "/beat").is_empty());
+    assert!(list_calls(&settle(&mut s)).is_empty());
+    assert!(s.artists.picked(s.lib_filter()).is_none(), "Enter opens nothing");
+    reduce(&mut s, Action::MoveSelection(1));
+    assert!(matches!(list_calls(&settle(&mut s))[..], [Effect::FetchArtists { .. }]));
+}
+
+#[test]
+fn a_fully_loaded_list_never_reads_for_a_filter() {
+    let mut s = artists_named(&["Nas"], 1);
+    command(&mut s, "/beat");
+    reduce(&mut s, Action::MoveSelection(1));
+    assert!(list_calls(&settle(&mut s)).is_empty());
+}
+
+#[test]
+fn each_list_keeps_its_filter_and_slash_alone_clears_it() {
+    let mut s = artists_named(&["Nas", "The Beatles"], 2);
+    command(&mut s, "/beat");
+    reduce(&mut s, Action::SetLibraryMode(LibraryMode::Playlists));
+    assert_eq!(s.lib_filter(), "", "playlists: unfiltered");
+    reduce(&mut s, Action::SetLibraryMode(LibraryMode::Artists));
+    assert_eq!(s.lib_filter(), "beat");
+    reduce(&mut s, Action::Back);
+    assert_eq!(s.lib_filter(), "beat", "Esc only goes back");
+    command(&mut s, "/");
+    assert_eq!(s.lib_filter(), "");
+}
+
+#[test]
+fn name_filters_work_only_in_the_library_panel() {
+    let mut s = artists_named(&["Nas"], 1);
+    s.focus = Pane::Tracks;
+    assert!(command(&mut s, "/nas").is_empty());
+    assert_eq!(s.lib_filter(), "");
+    assert_eq!(s.last_error.as_deref(), Some("Name filters work in the library panel."));
+}
+
+#[test]
+fn playlist_lengths_skip_what_the_filter_hides() {
+    let mut s = AppState::new();
+    let named = |u: &str, n: &str| Playlist { name: n.into(), ..playlist(u) };
+    reduce(&mut s, Action::LoadedPlaylists(page(vec![named("a", "Rock"), named("b", "Chill")], 2)));
+    s.focus = Pane::Library;
+    command(&mut s, "/chill");
+    let fx = reduce(&mut s, Action::Tick);
+    assert!(matches!(fx.as_slice(), [Effect::FetchPlaylistLengths { uri, .. }] if uri == "b"), "{fx:?}");
+}
