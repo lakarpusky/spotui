@@ -189,9 +189,27 @@ fn tally(calls: &HashMap<String, u32>) -> String {
     v.iter().map(|(e, n)| format!("{e} {n}")).collect::<Vec<_>>().join(", ")
 }
 
-fn cache_key(path: &str, query: &[(&str, String)]) -> String {
+pub(super) fn cache_key(path: &str, query: &[(&str, String)]) -> String {
     let q: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
     format!("{path}?{}", q.join("&"))
+}
+
+/// A reply as `T`. A null field counts as missing, so the wire structs'
+/// defaults cover both ways Spotify leaves one out.
+pub(super) fn parse<T: DeserializeOwned>(mut reply: serde_json::Value) -> PortResult<T> {
+    drop_nulls(&mut reply);
+    serde_json::from_value(reply).map_err(|e| PortError::Network(format!("json parse error: {e}")))
+}
+
+fn drop_nulls(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(fields) => {
+            fields.retain(|_, field| !field.is_null());
+            fields.values_mut().for_each(drop_nulls);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(drop_nulls),
+        _ => {}
+    }
 }
 
 /// A 429 asking for a longer wait than this is a block, not a hiccup.
@@ -256,7 +274,7 @@ fn blocked(endpoint: &str, left: Duration) -> PortError {
 
 impl WebAuth {
     /// Keeps its files in `dir`.
-    fn new(client_id: String, token: OAuthToken, dir: &Path, gate: Arc<RateGate>) -> Self {
+    pub(super) fn new(client_id: String, token: OAuthToken, dir: &Path, gate: Arc<RateGate>) -> Self {
         let blocks_file = dir.join("rate_limits.json");
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(8))
@@ -325,19 +343,15 @@ impl WebAuth {
         query: &[(&str, String)],
         fresh: Fresh<'_>,
     ) -> PortResult<T> {
-        let key = cache_key(path, query);
-        let v = match self.disk.get(&key, fresh) {
-            Some(v) => {
-                tracing::debug!(key, "from disk cache");
-                v
-            }
-            None => {
-                let v = self.request(Method::GET, path, query, None).await?;
-                self.disk.put(&key, fresh, &v);
-                v
-            }
-        };
-        serde_json::from_value(v).map_err(|e| PortError::Network(format!("json parse error: {e}")))
+        if let Some(stored) = self.cached_json(path, query, fresh) {
+            tracing::debug!(path, "from disk cache");
+            return Ok(stored);
+        }
+        let v = self.request(Method::GET, path, query, None).await?;
+        // Read before it's stored: one that can't be would fail until it expired.
+        let answer = parse(v.clone())?;
+        self.disk.put(&cache_key(path, query), fresh, &v);
+        Ok(answer)
     }
 
     /// The stored answer if it's fresh; never goes to the network.
@@ -347,7 +361,7 @@ impl WebAuth {
         query: &[(&str, String)],
         fresh: Fresh<'_>,
     ) -> Option<T> {
-        serde_json::from_value(self.disk.get(&cache_key(path, query), fresh)?).ok()
+        parse(self.disk.get(&cache_key(path, query), fresh)?).ok()
     }
 
     pub async fn send(

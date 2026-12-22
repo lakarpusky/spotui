@@ -28,7 +28,7 @@ const PLAYLISTS_MAX: u32 = 1000;
 /// `/artists/{id}/albums` caps `limit` at 10 (400 "Invalid limit" above).
 const RELEASES_PAGE: u32 = 10;
 
-use super::auth::WebAuth;
+use super::auth::{parse, WebAuth};
 use super::disk_cache::Fresh;
 
 // How long a cached answer counts, by what it holds. Every call costs
@@ -60,7 +60,7 @@ fn id_of(uri: &str) -> &str {
 }
 
 /// A playlist's tracks with only the fields we use: smaller for large ones.
-fn tracks_query(offset: u32, limit: u32) -> Vec<(&'static str, String)> {
+pub(super) fn tracks_query(offset: u32, limit: u32) -> Vec<(&'static str, String)> {
     let mut q = page_query(offset, limit);
     q.push(("fields", "total,items(item(uri,name,duration_ms,artists(name,id),album(id,name,images)))".to_string()));
     q
@@ -235,7 +235,7 @@ struct WireRelease {
 
 /// Every group (albums first), or one `group`. The fetch and the disk peek
 /// share it, so they hit one cache key.
-fn releases_query(group: Option<ReleaseKind>, offset: u32) -> Vec<(&'static str, String)> {
+pub(super) fn releases_query(group: Option<ReleaseKind>, offset: u32) -> Vec<(&'static str, String)> {
     let groups = match group {
         None => "album,single,compilation",
         Some(ReleaseKind::Album) => "album",
@@ -724,7 +724,7 @@ impl SpotifyApi for LiveApi {
         let reply = self.auth.send_json(Method::POST, "/me/playlists", &[], Some(body)).await?;
         // Dropped from disk too: the next start must list it.
         self.forget_playlists();
-        let made: WirePlaylist = serde_json::from_value(reply).map_err(|e| PortError::Other(e.to_string()))?;
+        let made: WirePlaylist = parse(reply)?;
         if let (Some(snap), Ok(mut snaps)) = (made.snapshot_id, self.snapshots.lock()) {
             snaps.insert(made.id.clone(), snap);
         }
