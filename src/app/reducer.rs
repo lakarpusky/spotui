@@ -392,25 +392,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             vec![]
         }
-        PortFailed(msg) => {
-            state.editing.clear();
-            state.tracks.loading = false;
-            state.play_queue.loading = false;
-            state.pending_advance = false;
-            state.pending_album = None;
-            if let View::Artist(page) = &mut state.view {
-                page.stop_loading();
-            }
-            for page in state.artist_pages.values_mut() {
-                page.stop_loading();
-            }
-            state.playlists.loading = false;
-            if let Overlay::Search { results, loading_more, .. } = &mut state.overlay {
-                *loading_more = false;
-                if matches!(results, Loadable::Loading) {
-                    *results = Loadable::Failed(msg.clone());
-                }
-            }
+        PortFailed(effect, msg) => {
+            request_failed(state, &effect, &msg);
             set_error(state, msg);
             vec![]
         }
@@ -1554,6 +1537,44 @@ fn edit_list(state: &mut AppState, uri: &str, change: impl FnOnce(&mut Paged<Tra
         row.track_count = row.track_count.saturating_add_signed(delta);
     }
     state.playlist_lengths.remove(uri);
+}
+
+/// Only what waited for this request stops waiting; the rest is still on its way.
+fn request_failed(state: &mut AppState, effect: &Effect, msg: &str) {
+    match effect {
+        Effect::FetchPlaylists { .. } => state.playlists.loading = false,
+        Effect::FetchArtists { .. } => state.artists.loading = false,
+        Effect::FetchAlbums { .. } => state.albums.loading = false,
+        Effect::FetchTracks { context, .. } => {
+            if state.active_context.as_ref() == Some(context) {
+                state.tracks.loading = false;
+            }
+            if state.playing_context.as_ref() == Some(context) {
+                state.play_queue.loading = false;
+                state.pending_advance = false;
+            }
+            state.pending_album.take_if(|(uri, _)| uri == context);
+        }
+        Effect::FetchReleases { uri, .. } => {
+            if let Some(page) = artist_page_mut(state, uri) {
+                page.stop_loading();
+            }
+        }
+        Effect::Search { query: q, cat, .. } => {
+            if let Overlay::Search { category, query, results, loading_more, .. } = &mut state.overlay {
+                if category == cat && search_terms(query) == *q {
+                    *loading_more = false;
+                    if matches!(results, Loadable::Loading) {
+                        *results = Loadable::Failed(msg.to_string());
+                    }
+                }
+            }
+        }
+        Effect::Edit(edit) => {
+            state.editing.remove(edit.uri());
+        }
+        _ => {}
+    }
 }
 
 /// Loaded and no page on its way: an edit in place can't clash with one

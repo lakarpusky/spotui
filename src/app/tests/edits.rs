@@ -171,8 +171,8 @@ fn follow_on_an_artist_page_and_the_artists_list_follows() {
 #[test]
 fn a_failed_edit_can_be_sent_again() {
     let mut s = in_playlist(&[7]);
-    command(&mut s, "like");
-    reduce(&mut s, Action::PortFailed("network".into()));
+    let sent = command(&mut s, "like").remove(0);
+    reduce(&mut s, Action::PortFailed(sent, "network".into()));
     assert_eq!(edits(&command(&mut s, "like")).len(), 1);
 }
 

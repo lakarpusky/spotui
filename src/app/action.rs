@@ -80,7 +80,8 @@ pub enum Action {
     #[allow(dead_code)]
     VolumeSynced(u8),
     Tick,
-    PortFailed(String),
+    /// The effect that failed, and why.
+    PortFailed(Effect, String),
     /// A library change went through.
     Edited(Edit),
     /// Whether an album is saved or an artist followed; `None` when the check

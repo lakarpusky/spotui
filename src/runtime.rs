@@ -36,13 +36,16 @@ fn jitter() -> Duration {
     Duration::from_millis(u64::from(nanos.unwrap_or(0) % 1000))
 }
 
-fn is_rate_limited(action: &Option<Action>) -> bool {
-    matches!(action, Some(Action::PortFailed(m)) if m.contains("429"))
+/// What an effect came to: the Action to send, if any, or why it failed.
+type Outcome = Result<Option<Action>, String>;
+
+fn is_rate_limited(outcome: &Outcome) -> bool {
+    matches!(outcome, Err(m) if m.contains("429"))
 }
 
 /// The seconds in a 429 message's "retry after Ns".
-fn retry_after(action: &Option<Action>) -> Option<u64> {
-    let Some(Action::PortFailed(m)) = action else { return None };
+fn retry_after(outcome: &Outcome) -> Option<u64> {
+    let Err(m) = outcome else { return None };
     m.split("retry after ").nth(1)?.trim_end_matches('s').parse().ok()
 }
 
@@ -151,10 +154,10 @@ impl Runtime {
             let mut backoff = 2u64;
             let mut retries = 0;
             loop {
-                let mut action = dispatch(&effect, &api, &player).await;
-                if is_rate_limited(&action) {
+                let mut outcome = dispatch(&effect, &api, &player).await;
+                if is_rate_limited(&outcome) {
                     // Spotify's Retry-After when it sends one, else our backoff.
-                    let wait = retry_after(&action).unwrap_or(backoff);
+                    let wait = retry_after(&outcome).unwrap_or(backoff);
                     gate.penalize(wait).await;
                     // Spotify's guidance: a few retries, then treat it as failed.
                     if retries < MAX_RETRIES && wait <= MAX_RETRY_WAIT {
@@ -169,14 +172,18 @@ impl Runtime {
                         tracing::warn!(?effect, "background call dropped after rate limits");
                         return;
                     }
-                    action = Some(Action::PortFailed(format!(
+                    outcome = Err(format!(
                         "Spotify is limiting how often spotui can call it. Try again in {}.",
                         wait_label(wait)
-                    )));
+                    ));
                 }
-                if let Some(Action::PortFailed(msg)) = &action {
-                    tracing::warn!(?effect, %msg, "port call failed");
-                }
+                let action = match outcome {
+                    Ok(action) => action,
+                    Err(msg) => {
+                        tracing::warn!(?effect, %msg, "port call failed");
+                        Some(Action::PortFailed(effect, msg))
+                    }
+                };
                 if let Some(action) = action {
                     let _ = tx.send(action);
                 }
@@ -192,24 +199,20 @@ async fn dispatch(
     effect: &Effect,
     api: &Arc<dyn SpotifyApi>,
     player: &Arc<dyn Player>,
-) -> Option<Action> {
+) -> Outcome {
     use Effect::*;
     match effect {
-        FetchPlaylists { offset } => Some(result(api.playlists(*offset, PAGE).await, Action::LoadedPlaylists)),
-        FetchArtists { after } => Some(result(api.artists(after.as_ref(), PAGE).await, Action::LoadedArtists)),
-        FetchAlbums { offset } => Some(result(api.albums(*offset, PAGE).await, Action::LoadedAlbums)),
+        FetchPlaylists { offset } => result(api.playlists(*offset, PAGE).await, Action::LoadedPlaylists),
+        FetchArtists { after } => result(api.artists(after.as_ref(), PAGE).await, Action::LoadedArtists),
+        FetchAlbums { offset } => result(api.albums(*offset, PAGE).await, Action::LoadedAlbums),
         FetchTracks { context, offset } => {
-            match api.tracks(context, *offset, PAGE).await {
-                Ok(page) => Some(Action::LoadedTracks(context.clone(), page)),
-                Err(e) => Some(Action::PortFailed(e.to_string())),
-            }
+            result(api.tracks(context, *offset, PAGE).await, |page| Action::LoadedTracks(context.clone(), page))
         }
         FetchPlaylistLengths { uri, offset } => background(api.playlist_lengths(uri, *offset).await, effect, |page| {
             Action::LoadedPlaylistLengths { uri: uri.clone(), offset: *offset, page }
         }),
-        FetchReleases { uri, group, offset } => Some(match api.artist_releases(uri, *group, *offset).await {
-            Ok(page) => Action::LoadedReleases(uri.clone(), *group, page),
-            Err(e) => Action::PortFailed(e.to_string()),
+        FetchReleases { uri, group, offset } => result(api.artist_releases(uri, *group, *offset).await, |page| {
+            Action::LoadedReleases(uri.clone(), *group, page)
         }),
         PeekReleases { uris } => {
             let mut found = Vec::new();
@@ -218,19 +221,13 @@ async fn dispatch(
                     found.push((uri.clone(), total));
                 }
             }
-            Some(Action::PeekedReleases(found))
+            Ok(Some(Action::PeekedReleases(found)))
         }
-        FetchCover { url } => Some(match api.cover(url).await {
-            Ok(cover) => Action::LoadedCover(url.clone(), cover),
-            Err(e) => Action::PortFailed(e.to_string()),
+        FetchCover { url } => result(api.cover(url).await, |cover| Action::LoadedCover(url.clone(), cover)),
+        // Typing is debounced by the reducer (`search_due`), so this is one query.
+        Search { query, cat, offset } => result(api.search(query, *cat, *offset).await, |page| {
+            Action::LoadedSearch { query: query.clone(), cat: *cat, offset: *offset, page }
         }),
-        Search { query, cat, offset } => {
-            // Typing is debounced by the reducer (`search_due`), so this is one query.
-            match api.search(query, *cat, *offset).await {
-                Ok(page) => Some(Action::LoadedSearch { query: query.clone(), cat: *cat, offset: *offset, page }),
-                Err(e) => Some(Action::PortFailed(e.to_string())),
-            }
-        }
         CreatePlaylist { name } => fire(api.create_playlist(name).await.map(|_| ())),
         AddToPlaylist { playlist, track } => fire(api.add_to_playlist(playlist, track).await),
         Edit(edit) => {
@@ -241,7 +238,7 @@ async fn dispatch(
                 Unlike(_) | Unsave(_) | Unfollow(_) => api.remove_from_library(&uri).await,
                 Remove { playlist, .. } => api.remove_from_playlist(playlist, &uri).await,
             };
-            Some(result(done, |()| Action::Edited(edit.clone())))
+            result(done, |()| Action::Edited(edit.clone()))
         }
         // Only for a ✓: a failure is logged, not shown.
         CheckSaved { uri } => background(api.in_library(uri).await, effect, |saved| Action::CheckedSaved(uri.clone(), saved)),
@@ -255,36 +252,30 @@ async fn dispatch(
     }
 }
 
-fn result<T, E: std::fmt::Display>(r: Result<T, E>, ok: impl FnOnce(T) -> Action) -> Action {
-    match r {
-        Ok(v) => ok(v),
-        Err(e) => Action::PortFailed(e.to_string()),
-    }
+fn result<T, E: std::fmt::Display>(r: Result<T, E>, ok: impl FnOnce(T) -> Action) -> Outcome {
+    r.map(|v| Some(ok(v))).map_err(|e| e.to_string())
 }
 
 /// Background failures are logged, never shown: they come back as `None`.
-/// A 429 still returns as `PortFailed`, so `spawn` retries it.
+/// A 429 still returns as an error, so `spawn` retries it.
 fn background<T, E: std::fmt::Display>(
     r: Result<T, E>,
     effect: &Effect,
     done: impl FnOnce(Option<T>) -> Action,
-) -> Option<Action> {
+) -> Outcome {
     match r {
-        Ok(v) => Some(done(Some(v))),
+        Ok(v) => Ok(Some(done(Some(v)))),
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("429") {
-                return Some(Action::PortFailed(msg));
+                return Err(msg);
             }
             tracing::warn!(?effect, %msg, "background call failed");
-            Some(done(None))
+            Ok(Some(done(None)))
         }
     }
 }
 
-fn fire<E: std::fmt::Display>(r: Result<(), E>) -> Option<Action> {
-    match r {
-        Ok(()) => None,
-        Err(e) => Some(Action::PortFailed(e.to_string())),
-    }
+fn fire<E: std::fmt::Display>(r: Result<(), E>) -> Outcome {
+    r.map(|()| None).map_err(|e| e.to_string())
 }

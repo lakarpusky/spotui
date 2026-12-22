@@ -35,7 +35,9 @@ fn named_songs(names: &[&str]) -> model::SearchResults {
 fn closing_a_failed_search_clears_its_error() {
     let mut s = AppState::new();
     search_for(&mut s, "ab");
-    reduce(&mut s, Action::PortFailed("Invalid limit".into()));
+    let sent = Effect::Search { query: "ab".into(), cat: model::SearchCategory::Songs, offset: 0 };
+    reduce(&mut s, Action::PortFailed(sent, "Invalid limit".into()));
+    assert!(matches!(&s.overlay, Overlay::Search { results: Loadable::Failed(_), .. }));
     assert!(s.last_error.is_some());
     reduce(&mut s, Action::CloseSearch);
     assert!(s.last_error.is_none());

@@ -358,7 +358,8 @@ fn a_failed_album_load_plays_nothing_later() {
     let a1 = "spotify:album:a1";
     let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
     reduce(&mut s, Action::PlaySelection);
-    reduce(&mut s, Action::PortFailed("Spotify has paused loading albums".into()));
+    let sent = Effect::FetchTracks { context: a1.into(), offset: 0 };
+    reduce(&mut s, Action::PortFailed(sent, "Spotify has paused loading albums".into()));
     assert_eq!(played(&reduce(&mut s, Action::LoadedTracks(a1.into(), page(vec![track(1)], 1)))), None);
 }
 
@@ -449,8 +450,8 @@ fn a_failed_read_on_leaves_more_to_ask_for() {
     command(&mut s, "albums");
     reduce(&mut s, Action::FocusPane(Pane::Tracks));
     reduce(&mut s, Action::MoveSelection(1));
-    settle(&mut s);
-    reduce(&mut s, Action::PortFailed("offline".into()));
+    let sent = settle(&mut s).into_iter().find(|e| matches!(e, Effect::FetchReleases { .. })).expect("reads on");
+    reduce(&mut s, Action::PortFailed(sent, "offline".into()));
     assert!(!artist_page(&s).fully_loaded(), "a failure isn't the end of the albums");
     reduce(&mut s, Action::MoveSelection(1));
     let fx = settle(&mut s);
