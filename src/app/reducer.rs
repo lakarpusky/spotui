@@ -1431,31 +1431,14 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
                 vec![]
             }
         },
-        "play" => {
-            state.playback.is_playing = true;
-            state.last_sync = Instant::now();
-            vec![Effect::Resume]
+        "play" | "pause" => {
+            // Offline, the choice waits in `resume_on_reconnect`.
+            let online = state.connection == Connection::Online;
+            let playing = if online { state.playback.is_playing } else { state.resume_on_reconnect };
+            if playing == (parts[0] == "play") { vec![] } else { reduce(state, Action::TogglePlay) }
         }
-        "pause" => {
-            state.playback.is_playing = false;
-            state.playback.progress = state.display_progress();
-            state.last_sync = Instant::now();
-            vec![Effect::Pause]
-        }
-        "shuffle" => {
-            state.playback.shuffle = !state.playback.shuffle;
-            if state.playback.shuffle {
-                rebuild_shuffle_order(state);
-            } else {
-                state.shuffle_order.clear();
-                state.shuffle_cursor = 0;
-            }
-            vec![]
-        }
-        "repeat" => {
-            state.playback.repeat = state.playback.repeat.cycle();
-            vec![]
-        }
+        "shuffle" => reduce(state, Action::ToggleShuffle),
+        "repeat" => reduce(state, Action::CycleRepeat),
         "quit" | "q" => {
             state.should_quit = true;
             vec![]
