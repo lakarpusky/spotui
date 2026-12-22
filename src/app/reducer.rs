@@ -58,8 +58,13 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         SetLibraryMode(mode) => {
             state.focus = Pane::Library;
             state.lib_mode = mode;
-            // Artists and albums load the first time they're shown.
+            // Artists and albums load the first time they're shown, and any list
+            // again if that failed. One already on its way is never asked twice.
             match mode {
+                LibraryMode::Playlists if state.playlists.items.is_empty() && !state.playlists.loading => {
+                    state.playlists.loading = true;
+                    vec![Effect::FetchPlaylists { offset: 0 }]
+                }
                 LibraryMode::Artists if state.artists.items.is_empty() && !state.artists.loading => {
                     state.artists.loading = true;
                     vec![Effect::FetchArtists { after: None }]

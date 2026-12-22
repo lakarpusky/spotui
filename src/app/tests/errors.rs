@@ -20,14 +20,14 @@ fn a_failure_stops_only_the_list_that_asked() {
 }
 
 #[test]
-fn failed_artists_and_albums_can_be_opened_again() {
-    for mode in [LibraryMode::Artists, LibraryMode::Albums] {
+fn a_failed_library_list_is_asked_again_once_however_fast_the_keys() {
+    for mode in [LibraryMode::Playlists, LibraryMode::Artists, LibraryMode::Albums] {
         let mut s = AppState::new();
         let sent = reduce(&mut s, Action::SetLibraryMode(mode)).remove(0);
         assert!(reduce(&mut s, Action::SetLibraryMode(mode)).is_empty(), "already on its way");
         reduce(&mut s, Action::PortFailed(sent, "offline".into()));
-        assert!(!s.artists.loading && !s.albums.loading);
-        assert!(s.artists.failed || s.albums.failed, "not taken for an empty list");
-        assert_eq!(reduce(&mut s, Action::SetLibraryMode(mode)).len(), 1);
+        assert!(s.playlists.failed || s.artists.failed || s.albums.failed, "not taken for an empty list");
+        let sent: usize = (0..50).map(|_| reduce(&mut s, Action::SetLibraryMode(mode)).len()).sum();
+        assert_eq!(sent, 1, "{mode:?}: 50 presses, one call");
     }
 }
