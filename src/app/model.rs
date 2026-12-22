@@ -54,7 +54,7 @@ pub struct Release {
 
 /// The section a release is listed under (Spotify's `album_type`). Singles
 /// include EPs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReleaseKind {
     Album,
     Single,
@@ -64,6 +64,60 @@ pub enum ReleaseKind {
 impl ReleaseKind {
     /// Section order on an artist page.
     pub const ORDER: [ReleaseKind; 3] = [Self::Album, Self::Single, Self::Compilation];
+}
+
+impl Release {
+    /// Spotify files EPs as singles; by its own rule one of 4 or more tracks
+    /// is an EP.
+    pub fn is_ep(&self) -> bool {
+        self.kind == ReleaseKind::Single && self.track_count >= 4
+    }
+}
+
+/// What an artist page shows (`:albums`, `:singles`, `:eps`, `:compilations`,
+/// `:all`). Each filter but `All` reads its own group from Spotify; singles
+/// and EPs share the singles group and split it by `Release::is_ep`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReleaseFilter {
+    #[default]
+    All,
+    Albums,
+    Singles,
+    Eps,
+    Compilations,
+}
+
+impl ReleaseFilter {
+    /// The command word for a filter, as typed after `:`.
+    pub fn parse(word: &str) -> Option<Self> {
+        Some(match word {
+            "all" => Self::All,
+            "album" | "albums" => Self::Albums,
+            "single" | "singles" => Self::Singles,
+            "ep" | "eps" => Self::Eps,
+            "comp" | "compilation" | "compilations" => Self::Compilations,
+            _ => return None,
+        })
+    }
+
+    /// The Spotify group it reads (`include_groups`); `None` reads them all.
+    pub fn group(self) -> Option<ReleaseKind> {
+        match self {
+            Self::All => None,
+            Self::Albums => Some(ReleaseKind::Album),
+            Self::Singles | Self::Eps => Some(ReleaseKind::Single),
+            Self::Compilations => Some(ReleaseKind::Compilation),
+        }
+    }
+
+    pub fn keeps(self, r: &Release) -> bool {
+        let kind = self.group().is_none_or(|k| r.kind == k);
+        kind && match self {
+            Self::Singles => !r.is_ep(),
+            Self::Eps => r.is_ep(),
+            _ => true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

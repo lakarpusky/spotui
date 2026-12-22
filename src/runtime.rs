@@ -208,8 +208,8 @@ async fn dispatch(
         FetchPlaylistLengths { uri, offset } => background(api.playlist_lengths(uri, *offset).await, effect, |page| {
             Action::LoadedPlaylistLengths { uri: uri.clone(), offset: *offset, page }
         }),
-        FetchReleases { uri, offset } => Some(match api.artist_releases(uri, *offset).await {
-            Ok(page) => Action::LoadedReleases(uri.clone(), page),
+        FetchReleases { uri, group, offset } => Some(match api.artist_releases(uri, *group, *offset).await {
+            Ok(page) => Action::LoadedReleases(uri.clone(), *group, page),
             Err(e) => Action::PortFailed(e.to_string()),
         }),
         PeekReleases { uris } => {

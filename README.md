@@ -73,6 +73,10 @@ vol <0-100>     set volume
 play / pause
 shuffle / repeat
 q / quit
+
+On an artist page:
+albums / singles / eps / compilations (comp)   show only that kind of release
+all                                     show everything again
 ```
 
 ## Architecture

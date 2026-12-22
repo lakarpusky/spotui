@@ -220,11 +220,18 @@ struct WireRelease {
     images: Vec<WireImage>,
 }
 
-/// Albums and singles, albums first, in one paged list. Shared by the fetch
-/// and the disk peek, so both hit the same cache key.
-fn releases_query(offset: u32) -> Vec<(&'static str, String)> {
+/// Every group in one paged list (albums first), or only `group` for a
+/// filter. The all-groups query is shared by the fetch and the disk peek, so
+/// both hit the same cache key.
+fn releases_query(group: Option<ReleaseKind>, offset: u32) -> Vec<(&'static str, String)> {
+    let groups = match group {
+        None => "album,single,compilation",
+        Some(ReleaseKind::Album) => "album",
+        Some(ReleaseKind::Single) => "single",
+        Some(ReleaseKind::Compilation) => "compilation",
+    };
     let mut q = page_query(offset, RELEASES_PAGE);
-    q.push(("include_groups", "album,single,compilation".to_string()));
+    q.push(("include_groups", groups.to_string()));
     q
 }
 
@@ -517,16 +524,16 @@ impl SpotifyApi for LiveApi {
         Ok(Playlist { uri: String::new(), name: name.into(), track_count: 0 })
     }
 
-    async fn artist_releases(&self, artist: &Uri, offset: u32) -> PortResult<Page<Release>> {
+    async fn artist_releases(&self, artist: &Uri, group: Option<ReleaseKind>, offset: u32) -> PortResult<Page<Release>> {
         let path = format!("/artists/{}/albums", id_of(artist));
-        let page: Paging<WireRelease> = self.auth.get_json(&path, &releases_query(offset), RELEASES).await?;
+        let page: Paging<WireRelease> = self.auth.get_json(&path, &releases_query(group, offset), RELEASES).await?;
         let items = page.items.into_iter().map(to_release).collect();
         Ok(Page { items, offset, total: page.total })
     }
 
     async fn cached_release_total(&self, artist: &Uri) -> Option<u32> {
         let path = format!("/artists/{}/albums", id_of(artist));
-        let page: Paging<serde::de::IgnoredAny> = self.auth.cached_json(&path, &releases_query(0), RELEASES)?;
+        let page: Paging<serde::de::IgnoredAny> = self.auth.cached_json(&path, &releases_query(None, 0), RELEASES)?;
         Some(page.total)
     }
 

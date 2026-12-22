@@ -8,7 +8,7 @@
 use async_trait::async_trait;
 
 use super::model::{
-    Album, Artist, Cover, Playlist, Release, SearchCategory, Track, Uri,
+    Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -63,8 +63,9 @@ pub trait SpotifyApi: Send + Sync {
     async fn albums(&self, offset: u32, limit: u32) -> PortResult<Page<Album>>;
     async fn tracks(&self, context: &Uri, offset: u32, limit: u32) -> PortResult<Page<Track>>;
     async fn search(&self, query: &str, cat: SearchCategory, offset: u32) -> PortResult<SearchPage>;
-    /// One page of an artist's albums and singles (albums first). One call.
-    async fn artist_releases(&self, artist: &Uri, offset: u32) -> PortResult<Page<Release>>;
+    /// One page of an artist's releases: every group (albums first), or only
+    /// `group`. One call.
+    async fn artist_releases(&self, artist: &Uri, group: Option<ReleaseKind>, offset: u32) -> PortResult<Page<Release>>;
     /// The artist's release count, if their first release page is on disk
     /// and fresh. Never a call.
     async fn cached_release_total(&self, artist: &Uri) -> Option<u32>;

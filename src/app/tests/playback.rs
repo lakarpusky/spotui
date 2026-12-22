@@ -2,10 +2,6 @@
 
 use super::*;
 
-fn page_at<T>(items: Vec<T>, total: u32, offset: u32) -> Page<T> {
-    Page { items, offset, total }
-}
-
 fn reloaded(effects: &[Effect]) -> Option<(&str, u32, bool)> {
     effects.iter().find_map(|e| match e {
         Effect::Play { track, position_ms, paused, .. } => Some((track.as_str(), *position_ms, *paused)),

@@ -13,7 +13,7 @@ use crate::app::model::{Connection, Cover, Loadable, SearchCategory};
 use crate::app::state::{ArtistPage, Overlay, Pane, View};
 use crate::app::AppState;
 
-use super::labels::{album_info, catalog_label, list_name, play_modes, playlist_info, release_type};
+use super::labels::{album_info, catalog_label, empty_filter_label, filter_label, list_name, play_modes, playlist_info, release_type};
 use super::text::{cell, column, fmt_duration, or_placeholder, rcell, scroll, truncate, wrap};
 
 use super::theme;
@@ -329,7 +329,8 @@ fn artist_title(state: &AppState, page: &ArtistPage) -> String {
     let name = state.context_name(&page.uri).unwrap_or_else(|| "Artist".into());
     let following = state.artists.items.iter().any(|a| a.uri == page.uri);
     let mut parts = vec![if following { format!("{name} ✓") } else { name }];
-    parts.extend(catalog_label(state.release_totals.get(&page.uri)));
+    // Filtered (`:albums` …), the count is the filter's.
+    parts.extend(filter_label(page).or_else(|| catalog_label(state.release_totals.get(&page.uri))));
     parts.join(" · ")
 }
 
@@ -359,6 +360,8 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
     let blank_cover = Style::default().bg(Color::Rgb(32, 32, 32));
 
     // A blank line above the first row, like the one between rows.
+    let shown: &[crate::app::model::Release] = page.shown().map_or(&[], |list| &list.items);
+    let loading = page.shown().is_none_or(|list| list.loading);
     let mut lines: Vec<Line> = vec![Line::from("")];
     let (mut sel_top, mut sel_bottom) = (0, 0);
     for (row_i, row) in page.choices().chunks(cols).enumerate() {
@@ -368,7 +371,7 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
         let top = lines.len();
         let mut block: Vec<Vec<Span>> = vec![Vec::new(); cover_h];
         for (c, &i) in row.iter().enumerate() {
-            let r = &page.releases.items[i];
+            let r = &shown[i];
             let selected = row_i * cols + c == page.selected;
             if selected {
                 // The first row scrolls back into view with its gap above.
@@ -405,7 +408,14 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
         }
         lines.extend(block.into_iter().map(Line::from));
     }
-    if lines.len() == 1 || page.releases.loading {
+    if lines.len() == 1 && !loading && !page.shown_read() {
+        // Its load failed: the error says so, the grid stays blank.
+    } else if lines.len() == 1 && !loading {
+        let more = !page.fully_loaded();
+        let empty = empty_filter_label(page.filter);
+        let text = if more { format!("{empty} in what's loaded · ↓ for more") } else { empty.to_string() };
+        lines.push(Line::from(Span::styled(text, theme::dim())));
+    } else if lines.len() == 1 || loading {
         if lines.len() > 1 {
             lines.push(Line::from(""));
         }

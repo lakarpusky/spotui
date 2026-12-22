@@ -9,7 +9,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::text::{fmt_length, plural, truncate};
 use super::theme;
-use crate::app::model::{Release, ReleaseKind};
+use crate::app::model::{Release, ReleaseFilter, ReleaseKind};
+use crate::app::state::ArtistPage;
 use crate::app::AppState;
 
 /// Where the list sits in the trail: "Artist › Album" when opened from an
@@ -84,13 +85,54 @@ pub fn play_modes(p: &crate::app::model::Playback) -> Vec<Span<'static>> {
     vec![shuffle, Span::raw("  "), repeat, Span::raw("   ")]
 }
 
-/// "Album", "Single", "EP" or "Compilation". Spotify files EPs as singles;
-/// by its own rule a release of 4 or more tracks is an EP.
+/// "Album", "Single", "EP" or "Compilation".
 pub fn release_type(r: &Release) -> &'static str {
     match r.kind {
         ReleaseKind::Album => "Album",
-        ReleaseKind::Single if r.track_count >= 4 => "EP",
+        ReleaseKind::Single if r.is_ep() => "EP",
         ReleaseKind::Single => "Single",
         ReleaseKind::Compilation => "Compilation",
+    }
+}
+
+/// A filtered artist page's count: "12 albums", "3 EPs". Counted from the
+/// list once it's all in; till then the group's own total where Spotify
+/// gives one, else just the name.
+/// `None` when nothing is filtered.
+pub fn filter_label(page: &ArtistPage) -> Option<String> {
+    let (one, many, title) = match page.filter {
+        ReleaseFilter::All => return None,
+        ReleaseFilter::Albums => ("album", "albums", "Albums"),
+        ReleaseFilter::Singles => ("single", "singles", "Singles"),
+        ReleaseFilter::Eps => ("EP", "EPs", "EPs"),
+        ReleaseFilter::Compilations => ("compilation", "compilations", "Compilations"),
+    };
+    let count = page.shown().filter(|list| !(list.loading && list.items.is_empty())).and_then(|list| {
+        if page.fully_loaded() {
+            Some(page.choices().len() as u32)
+        } else if page.source().is_some()
+            && page.total_known()
+            && matches!(page.filter, ReleaseFilter::Albums | ReleaseFilter::Compilations)
+        {
+            // The group's own total; the all-releases list's counts every kind.
+            Some(list.total)
+        } else {
+            None
+        }
+    });
+    Some(match count {
+        Some(n) => plural(n, one, many),
+        None => title.to_string(),
+    })
+}
+
+/// What an artist page says when its filter keeps nothing: "No EPs".
+pub fn empty_filter_label(filter: ReleaseFilter) -> &'static str {
+    match filter {
+        ReleaseFilter::All => "No releases",
+        ReleaseFilter::Albums => "No albums",
+        ReleaseFilter::Singles => "No singles",
+        ReleaseFilter::Eps => "No EPs",
+        ReleaseFilter::Compilations => "No compilations",
     }
 }

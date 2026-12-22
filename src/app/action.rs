@@ -2,7 +2,7 @@
 //! performs). The reducer maps Action -> Effects; it never does I/O itself.
 
 use super::model::{
-    Album, Artist, Connection, Cover, Playlist, Release, SearchCategory, Track, Uri,
+    Album, Artist, Connection, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
 };
 use super::ports::{LengthPage, Page, SearchPage};
 use super::state::Pane;
@@ -48,7 +48,8 @@ pub enum Action {
     LoadedAlbums(Page<Album>),
     LoadedTracks(Uri, Page<Track>),
     /// A page of the artist's (first field) releases.
-    LoadedReleases(Uri, Page<Release>),
+    /// An artist's releases: every group (`None`), or one filter's group.
+    LoadedReleases(Uri, Option<ReleaseKind>, Page<Release>),
     /// Release counts already on disk, per artist: fills library rows.
     PeekedReleases(Vec<(Uri, u32)>),
     /// Esc: back to the artist page the current list was opened from.
@@ -99,7 +100,7 @@ pub enum Effect {
     FetchArtists { after: Option<Uri> },
     FetchAlbums { offset: u32 },
     FetchTracks { context: Uri, offset: u32 },
-    FetchReleases { uri: Uri, offset: u32 },
+    FetchReleases { uri: Uri, group: Option<ReleaseKind>, offset: u32 },
     /// Read these artists' release counts from the disk cache only; never HTTP.
     PeekReleases { uris: Vec<Uri> },
     /// Background work (see `is_background`).

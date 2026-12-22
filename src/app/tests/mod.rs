@@ -12,6 +12,7 @@ use crate::app::state::{AppState, ArtistPage, LibraryMode, Overlay, Paged, Pane,
 
 mod artist_page;
 mod background;
+mod commands;
 mod errors;
 mod library;
 mod playback;
@@ -87,4 +88,17 @@ fn settle(s: &mut AppState) -> Vec<Effect> {
         *due = Instant::now() - Duration::from_millis(1);
     }
     reduce(s, Action::Tick)
+}
+
+/// Type `:<line>` and press Enter.
+fn command(s: &mut AppState, line: &str) -> Vec<Effect> {
+    reduce(s, Action::OpenCommand);
+    for c in line.chars() {
+        reduce(s, Action::CommandInput(c));
+    }
+    reduce(s, Action::SubmitCommand)
+}
+
+fn page_at<T>(items: Vec<T>, total: u32, offset: u32) -> Page<T> {
+    Page { items, offset, total }
 }

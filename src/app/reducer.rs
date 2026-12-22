@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use super::action::{Action, Effect};
-use super::model::{self, Connection, Loadable, RepeatMode, Track, Uri};
+use super::model::{self, Connection, Loadable, ReleaseFilter, RepeatMode, Track, Uri};
 use super::ports::{LengthPage, Page};
 use super::state::{step, AppState, ArtistPage, Background, LibraryMode, Overlay, Paged, Pane, View};
 
@@ -83,7 +83,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             let before = cursor(state);
             if let View::Artist(page) = &mut state.view {
                 let n = page.choices().len();
-                page.selected = step(page.selected, n, delta, !page.releases.has_more());
+                page.selected = step(page.selected, n, delta, page.fully_loaded());
             }
             rest_then_page(state, before)
         }
@@ -294,19 +294,28 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             vec![]
         }
-        LoadedReleases(uri, releases) => {
+        LoadedReleases(uri, group, releases) => {
+            let first = releases.offset == 0;
             if let Some(page) = artist_page_mut(state, &uri) {
-                page.add_releases(releases);
+                page.add_releases(group, releases);
                 // The library row's release count comes free with the page.
-                let total = page.releases.total;
-                state.release_totals.put(&uri, total);
+                if group.is_none() {
+                    let total = page.releases.total;
+                    state.release_totals.put(&uri, total);
+                }
             }
             clamp_artist_cursor(state);
-            release_covers(state)
+            // A filter that waited for the first page reads its group now, if
+            // that page didn't hold every release.
+            let mut fx = release_covers(state);
+            if first && group.is_none() && matches!(&state.view, View::Artist(p) if p.uri == uri && !p.shown_read()) {
+                fx.extend(load_releases(state));
+            }
+            fx
         }
         GoToPlaying => go_to_playing(state),
         Back => match state.back.pop() {
-            Some(uri) => open_artist(state, uri),
+            Some(uri) => open_artist(state, uri, true),
             None => vec![],
         },
         TrackEnded => {
@@ -359,10 +368,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.pending_advance = false;
             state.pending_album = None;
             if let View::Artist(page) = &mut state.view {
-                page.releases.loading = false;
+                page.stop_loading();
             }
             for page in state.artist_pages.values_mut() {
-                page.releases.loading = false;
+                page.stop_loading();
             }
             state.playlists.loading = false;
             if let Overlay::Search { results, loading_more, .. } = &mut state.overlay {
@@ -740,7 +749,7 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
                 LibraryMode::Albums => state.albums.move_by(delta),
             },
             Pane::Tracks => match &mut state.view {
-                View::Artist(page) => page.move_rows(delta, state.artist_cols as usize, !page.releases.has_more()),
+                View::Artist(page) => page.move_rows(delta, state.artist_cols as usize, page.fully_loaded()),
                 View::Tracks => state.tracks.move_by(delta),
             },
             Pane::NowPlaying => {}
@@ -770,9 +779,13 @@ fn cursor(state: &AppState) -> (u8, usize) {
 
 /// Paging waits for the cursor to rest: each move pushes `page_due` out, and
 /// `Tick` asks for the next page once it passes. Scrolling fast sends nothing
-/// until it slows; a cursor held at the end of what's loaded counts as resting.
+/// until it slows; a key held at the end of what's loaded doesn't push it.
 fn rest_then_page(state: &mut AppState, before: (u8, usize)) -> Vec<Effect> {
     if cursor(state) != before {
+        state.page_due = Some(Instant::now() + PAGE_IDLE);
+    } else if state.page_due.is_none() {
+        // A key pressed at the end (or on an empty filtered grid) asks for
+        // more. Pages never load on their own.
         state.page_due = Some(Instant::now() + PAGE_IDLE);
     }
     vec![]
@@ -906,7 +919,7 @@ fn open_root(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     // What was opened gets the keys, so the user can move in it at once.
     state.focus = Pane::Tracks;
     if uri.starts_with("spotify:artist:") {
-        open_artist(state, uri)
+        open_artist(state, uri, false)
     } else {
         open_list(state, uri)
     }
@@ -921,7 +934,9 @@ fn open_list(state: &mut AppState, uri: Uri) -> Vec<Effect> {
 /// Show an artist's page: their albums and singles, from memory when fresh,
 /// else one call. The name comes from the row it was opened from, so there's
 /// no `/artists/{id}` call.
-fn open_artist(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+/// Show an artist's page. `keep_filter` on the way back from one of its
+/// releases (Esc); opened anew, it shows everything again.
+fn open_artist(state: &mut AppState, uri: Uri, keep_filter: bool) -> Vec<Effect> {
     let name = artist_name(state, &uri);
     park_view(state);
     // No track list behind the page, so keys that act on a track find none.
@@ -929,7 +944,11 @@ fn open_artist(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     state.active_context = None;
     state.tracks = Paged::default();
     state.tracks_duration = Duration::ZERO;
-    let page = state.artist_pages.remove(&uri).unwrap_or_else(|| ArtistPage::new(uri.clone(), name));
+    let mut page = state.artist_pages.remove(&uri).unwrap_or_else(|| ArtistPage::new(uri.clone(), name));
+    if !keep_filter && page.filter != ReleaseFilter::All {
+        page.filter = ReleaseFilter::All;
+        page.selected = 0;
+    }
     state.view = View::Artist(page);
     clamp_artist_cursor(state);
     let mut fx = release_covers(state);
@@ -937,24 +956,63 @@ fn open_artist(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     fx
 }
 
-/// The next 10 releases once the cursor is on the grid's last row, or within
-/// `RELEASE_MARGIN` of the end.
-fn more_releases(state: &mut AppState) -> Vec<Effect> {
+/// The cursor is on the grid's last row, or within `RELEASE_MARGIN` of the
+/// end, and the list shown has more to read with none on its way.
+fn wants_more_releases(state: &AppState) -> bool {
     let margin = RELEASE_MARGIN.max(state.artist_cols as usize);
-    let View::Artist(page) = &mut state.view else { return vec![] };
-    if page.releases.has_more() && !page.releases.loading && page.selected + margin >= page.choices().len() {
-        page.releases.loading = true;
-        let offset = page.releases.items.len() as u32;
-        return vec![Effect::FetchReleases { uri: page.uri.clone(), offset }];
-    }
-    vec![]
+    let View::Artist(page) = &state.view else { return false };
+    page.shown().is_some_and(|list| !list.loading)
+        && !page.fully_loaded()
+        && page.selected + margin >= page.choices().len()
 }
 
-/// Covers (image CDN, no Web API call) for the releases on the page that
-/// aren't in the cover cache.
+/// The next 10 of the list the page shows, when `wants_more_releases`.
+fn more_releases(state: &mut AppState) -> Vec<Effect> {
+    if !wants_more_releases(state) {
+        return vec![];
+    }
+    let View::Artist(page) = &mut state.view else { return vec![] };
+    // Filtering the all-releases list: read on from the filter's own group,
+    // where its loaded ones end, so the group's total comes with this call and
+    // no call is spent finding out it's complete.
+    if page.source().is_none() {
+        if let Some(kind) = page.filter.group() {
+            page.seed_group(kind);
+        }
+    }
+    let (uri, group) = (page.uri.clone(), page.source());
+    let list = page.shown_mut();
+    list.loading = true;
+    vec![Effect::FetchReleases { uri, group, offset: list.items.len() as u32 }]
+}
+
+/// Covers (image CDN, no Web API call) for the releases shown that aren't
+/// in the cover cache.
 fn release_covers(state: &AppState) -> Vec<Effect> {
     let View::Artist(page) = &state.view else { return vec![] };
-    page.releases.items.iter().filter_map(|r| want_cover(state, r.cover_url.as_deref())).collect()
+    let Some(list) = page.shown() else { return vec![] };
+    list.items.iter().filter_map(|r| want_cover(state, r.cover_url.as_deref())).collect()
+}
+
+/// `:albums`, `:singles`, `:eps`, `:compilations`, `:all`: what the artist
+/// page shows. Only there; an album opened from it is a track list, not the
+/// page. With every release loaded it filters them (no call); otherwise a
+/// group's first use is one call (`include_groups=<group>`).
+fn set_release_filter(state: &mut AppState, filter: ReleaseFilter) -> Vec<Effect> {
+    let View::Artist(page) = &mut state.view else {
+        set_error(state, "Filters work on an artist page.".into());
+        return vec![];
+    };
+    if page.filter == filter {
+        return vec![];
+    }
+    page.filter = filter;
+    page.selected = 0;
+    // A call only when the list it reads is missing or past its TTL; what's
+    // here shows meanwhile.
+    let mut fx = release_covers(state);
+    fx.extend(load_releases(state));
+    fx
 }
 
 /// The name on the row the artist was opened from: the library list, or a
@@ -971,14 +1029,21 @@ fn artist_name(state: &AppState, uri: &str) -> String {
     }
 }
 
-/// The first page of releases when they're missing or stale: one call.
+/// The first page of the list the page shows, when it's missing or stale:
+/// one call.
 fn load_releases(state: &mut AppState) -> Vec<Effect> {
     let View::Artist(page) = &mut state.view else { return vec![] };
-    if !page.releases_stale() || page.releases.loading {
+    if !page.releases_stale() || page.shown().is_some_and(|list| list.loading) {
         return vec![];
     }
-    page.releases.loading = true;
-    vec![Effect::FetchReleases { uri: page.uri.clone(), offset: 0 }]
+    // A filter picked while the first page is on its way waits for it: that
+    // page may hold every release, and then the filter needs no call.
+    if page.source().is_some() && page.fetched_at().is_none() && page.releases.loading {
+        return vec![];
+    }
+    let (uri, group) = (page.uri.clone(), page.source());
+    page.shown_mut().loading = true;
+    vec![Effect::FetchReleases { uri, group, offset: 0 }]
 }
 
 /// Leave the current screen. An artist page goes back into the cache.
@@ -1012,7 +1077,7 @@ fn clamp_artist_cursor(state: &mut AppState) {
 /// The artist page's uri, and its selected release's uri and track count.
 fn selected_release(state: &AppState) -> Option<(Uri, Uri, u32)> {
     let View::Artist(page) = &state.view else { return None };
-    let r = page.releases.items.get(*page.choices().get(page.selected)?)?;
+    let r = page.shown()?.items.get(*page.choices().get(page.selected)?)?;
     Some((page.uri.clone(), r.uri.clone(), r.track_count))
 }
 
@@ -1157,14 +1222,20 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
             let name = parts[1..].join(" ");
             vec![Effect::CreatePlaylist { name }]
         }
-        "vol" | "volume" if parts.len() > 1 => {
-            if let Ok(v) = parts[1].parse::<u8>() {
+        "new" => {
+            set_error(state, "Usage: :new <playlist name>".into());
+            vec![]
+        }
+        "vol" | "volume" => match parts.get(1).and_then(|v| v.parse::<u8>().ok()) {
+            Some(v) => {
                 state.playback.volume = v.min(100);
                 vec![Effect::SetVolume(state.playback.volume)]
-            } else {
+            }
+            None => {
+                set_error(state, "Usage: :vol <0-100>".into());
                 vec![]
             }
-        }
+        },
         "play" => {
             state.playback.is_playing = true;
             state.last_sync = Instant::now();
@@ -1194,7 +1265,13 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
             state.should_quit = true;
             vec![]
         }
-        _ => vec![],
+        word => match ReleaseFilter::parse(&word.to_lowercase()) {
+            Some(filter) if parts.len() == 1 => set_release_filter(state, filter),
+            _ => {
+                set_error(state, format!("Unknown command: :{line}"));
+                vec![]
+            }
+        },
     }
 }
 

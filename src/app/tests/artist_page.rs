@@ -1,4 +1,5 @@
-//! The artist page: one release call per open, the card grid, Enter/Ctrl+Enter/Esc.
+//! The artist page: one release call per open, the card grid, Enter/Ctrl+Enter/Esc,
+//! and the `:albums`-style filters.
 
 use super::*;
 
@@ -34,7 +35,7 @@ fn open_a_playlist(s: &mut AppState) {
 fn on_artist_page(releases: Vec<model::Release>, total: u32) -> AppState {
     let mut s = AppState::new();
     open_from_library(&mut s);
-    reduce(&mut s, Action::LoadedReleases(ARTIST.into(), page(releases, total)));
+    reduce(&mut s, Action::LoadedReleases(ARTIST.into(), None, page(releases, total)));
     s
 }
 
@@ -244,4 +245,213 @@ fn artist_rows_fill_from_disk_without_calls_and_keep_fresher_info() {
     reduce(&mut s, Action::PeekedReleases(vec![("spotify:artist:new".into(), 1), ("spotify:artist:known".into(), 9)]));
     assert_eq!(s.release_totals.get("spotify:artist:new"), Some(&1));
     assert_eq!(s.release_totals.get("spotify:artist:known"), Some(&3), "not overwritten");
+}
+
+fn group_page(s: &mut AppState, kind: model::ReleaseKind, releases: Vec<model::Release>) {
+    let total = releases.len() as u32;
+    reduce(s, Action::LoadedReleases(ARTIST.into(), Some(kind), page(releases, total)));
+}
+
+#[test]
+fn with_every_release_loaded_filters_cost_nothing() {
+    use model::ReleaseKind::*;
+    let one = model::Release { track_count: 1, ..release("one", Single) };
+    let ep = model::Release { track_count: 5, ..release("ep", Single) };
+    let mut s = on_artist_page(vec![release("a1", Album), one, ep, release("c1", Compilation)], 4);
+    for (word, shown) in [("Albums", vec![0]), ("single", vec![1]), ("eps", vec![2]), ("compilation", vec![3]), ("all", vec![0, 1, 2, 3]), ("comp", vec![3])] {
+        let fx = command(&mut s, word);
+        assert!(api_calls(&fx).is_empty(), ":{word} filters what's loaded: {fx:?}");
+        assert_eq!(artist_page(&s).choices(), shown, ":{word}");
+    }
+}
+
+#[test]
+fn a_filter_shows_what_is_loaded_and_scrolling_reads_more() {
+    use model::ReleaseKind::*;
+    // 3 of 25 loaded, two of them albums.
+    let mut s = on_artist_page(vec![release("a1", Album), release("a2", Album), release("a3", Album)], 25);
+    assert!(api_calls(&command(&mut s, "albums")).is_empty(), "the albums loaded show: no call");
+    assert_eq!(artist_page(&s).choices().len(), 3);
+
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    reduce(&mut s, Action::MoveSelection(1));
+    let fx = settle(&mut s);
+    assert!(
+        matches!(api_calls(&fx)[..], [Effect::FetchReleases { group: Some(Album), offset: 3, .. }]),
+        "more albums, from where the loaded ones end: {fx:?}"
+    );
+
+    // The group's reply carries its exact total: 4 albums, all in.
+    reduce(&mut s, Action::LoadedReleases(ARTIST.into(), Some(Album), page_at(vec![release("a4", Album)], 4, 3)));
+    assert_eq!(artist_page(&s).choices().len(), 4);
+    for _ in 0..3 {
+        reduce(&mut s, Action::MoveSelection(1));
+        assert!(api_calls(&settle(&mut s)).is_empty(), "no more albums to ask for");
+    }
+}
+
+#[test]
+fn albums_ending_on_a_page_edge_cost_no_extra_call() {
+    use model::ReleaseKind::*;
+    // 10 albums loaded and they are all of them, but nothing has said so yet.
+    let albums = (0..10).map(|i| release(&format!("a{i}"), Album)).collect();
+    let mut s = on_artist_page(albums, 25);
+    command(&mut s, "albums");
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    reduce(&mut s, Action::MoveSelection(9));
+    let fx = settle(&mut s);
+    assert!(matches!(api_calls(&fx)[..], [Effect::FetchReleases { group: Some(Album), offset: 10, .. }]), "{fx:?}");
+    reduce(&mut s, Action::LoadedReleases(ARTIST.into(), Some(Album), page_at(vec![], 10, 10)));
+    reduce(&mut s, Action::MoveSelection(1));
+    assert!(api_calls(&settle(&mut s)).is_empty(), "that one call said 10 albums in all");
+}
+
+#[test]
+fn a_failed_read_on_leaves_more_to_ask_for() {
+    use model::ReleaseKind::*;
+    let mut s = on_artist_page(vec![release("a1", Album), release("a2", Album)], 25);
+    command(&mut s, "albums");
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    reduce(&mut s, Action::MoveSelection(1));
+    settle(&mut s);
+    reduce(&mut s, Action::PortFailed("offline".into()));
+    assert!(!artist_page(&s).fully_loaded(), "a failure isn't the end of the albums");
+    reduce(&mut s, Action::MoveSelection(1));
+    let fx = settle(&mut s);
+    assert!(matches!(api_calls(&fx)[..], [Effect::FetchReleases { group: Some(Album), offset: 2, .. }]), "↓ tries again {fx:?}");
+}
+
+#[test]
+fn a_kind_is_all_in_once_a_later_kind_is_loaded() {
+    use model::ReleaseKind::*;
+    // Spotify lists albums, then singles, then compilations.
+    let mut s = on_artist_page(vec![release("a1", Album), release("s1", Single)], 25);
+    command(&mut s, "albums");
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    reduce(&mut s, Action::MoveSelection(1));
+    assert!(api_calls(&settle(&mut s)).is_empty(), "a single is loaded, so every album is");
+    assert!(artist_page(&s).fully_loaded());
+}
+
+#[test]
+fn a_filter_with_nothing_loaded_of_its_kind_reads_its_group_once() {
+    use model::ReleaseKind::*;
+    let mut s = on_artist_page(vec![release("a1", Album), release("a2", Album)], 25);
+    let fx = command(&mut s, "compilations");
+    assert!(
+        matches!(api_calls(&fx)[..], [Effect::FetchReleases { group: Some(Compilation), offset: 0, .. }]),
+        "{fx:?}"
+    );
+    group_page(&mut s, Compilation, vec![release("c1", Compilation)]);
+    assert_eq!(artist_page(&s).choices().len(), 1);
+
+    assert!(api_calls(&command(&mut s, "all")).is_empty());
+    assert!(api_calls(&command(&mut s, "compilations")).is_empty(), "read a moment ago");
+}
+
+#[test]
+fn a_filter_on_releases_past_their_ttl_refreshes_them() {
+    use model::ReleaseKind::*;
+    let mut s = on_artist_page(vec![release("a1", Album)], 25);
+    if let View::Artist(page) = &mut s.view {
+        page.age(Duration::from_secs(25 * 60 * 60));
+    }
+    let fx = command(&mut s, "albums");
+    assert!(
+        matches!(api_calls(&fx)[..], [Effect::FetchReleases { group: None, offset: 0, .. }]),
+        "stale: the list it reads is fetched again {fx:?}"
+    );
+    assert_eq!(artist_page(&s).choices().len(), 1, "what's here shows meanwhile");
+}
+
+#[test]
+fn a_filter_picked_while_the_page_loads_waits_for_its_first_page() {
+    use model::ReleaseKind::*;
+    // The first page holds some albums: they show, no call.
+    let mut s = AppState::new();
+    open_from_library(&mut s);
+    assert!(api_calls(&command(&mut s, "albums")).is_empty(), "waits for the page on its way");
+    let fx = reduce(&mut s, Action::LoadedReleases(ARTIST.into(), None, page(vec![release("a1", Album)], 25)));
+    assert!(api_calls(&fx).is_empty(), "{fx:?}");
+
+    // It holds none of the filter's kind: the group is read once it's in.
+    let mut s = AppState::new();
+    open_from_library(&mut s);
+    command(&mut s, "compilations");
+    let fx = reduce(&mut s, Action::LoadedReleases(ARTIST.into(), None, page(vec![release("a1", Album)], 25)));
+    assert!(
+        matches!(api_calls(&fx)[..], [Effect::FetchReleases { group: Some(Compilation), offset: 0, .. }]),
+        "{fx:?}"
+    );
+}
+
+#[test]
+fn singles_and_eps_share_one_call_and_split_by_track_count() {
+    use model::ReleaseKind::*;
+    let mut s = on_artist_page(vec![release("a1", Album)], 25);
+    let fx = command(&mut s, "eps");
+    assert!(matches!(api_calls(&fx)[..], [Effect::FetchReleases { group: Some(Single), .. }]), "{fx:?}");
+    let one = model::Release { track_count: 1, ..release("one", Single) };
+    let ep = model::Release { track_count: 5, ..release("ep", Single) };
+    group_page(&mut s, Single, vec![one, ep]);
+    assert_eq!(artist_page(&s).choices(), [1], "the EP");
+
+    assert!(api_calls(&command(&mut s, "singles")).is_empty(), "same group: no call");
+    assert_eq!(artist_page(&s).choices(), [0], "the single");
+}
+
+#[test]
+fn a_filter_with_no_match_yet_reads_on_only_when_asked() {
+    use model::ReleaseKind::*;
+    let mut s = on_artist_page(vec![release("a1", Album)], 25);
+    command(&mut s, "eps");
+    let singles: Vec<_> = (0..10).map(|i| model::Release { track_count: 1, ..release(&format!("s{i}"), Single) }).collect();
+    reduce(&mut s, Action::LoadedReleases(ARTIST.into(), Some(Single), page(singles, 30)));
+    assert!(artist_page(&s).choices().is_empty(), "no EPs among the first 10 singles");
+    assert!(api_calls(&settle(&mut s)).is_empty(), "nothing loads on its own");
+
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    reduce(&mut s, Action::MoveSelection(1));
+    let fx = settle(&mut s);
+    assert!(
+        matches!(api_calls(&fx)[..], [Effect::FetchReleases { group: Some(Single), offset: 10, .. }]),
+        "↓ asks for the next singles: {fx:?}"
+    );
+}
+
+#[test]
+fn filters_work_only_on_the_artist_page() {
+    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
+    // An album opened from the artist is its track list, not the page.
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    reduce(&mut s, Action::ActivateSelection);
+    assert!(matches!(s.view, View::Tracks));
+    assert!(api_calls(&command(&mut s, "albums")).is_empty());
+    assert!(s.last_error.is_some(), "says where filters work");
+
+    open_a_playlist(&mut s);
+    assert!(api_calls(&command(&mut s, "singles")).is_empty());
+}
+
+#[test]
+fn esc_back_keeps_the_filter_and_a_fresh_open_resets_it() {
+    use model::ReleaseKind::*;
+    let mut s = on_artist_page(vec![release("a1", Album)], 1);
+    command(&mut s, "albums");
+
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    reduce(&mut s, Action::ActivateSelection);
+    reduce(&mut s, Action::Back);
+    assert_eq!(artist_page(&s).filter, model::ReleaseFilter::Albums, "Esc: as it was left");
+
+    open_from_library(&mut s);
+    assert_eq!(artist_page(&s).filter, model::ReleaseFilter::All, "opened anew: everything");
+}
+
+#[test]
+fn a_mistyped_command_says_so_and_does_nothing() {
+    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
+    assert!(api_calls(&command(&mut s, "singel")).is_empty());
+    assert_eq!(s.last_error.as_deref(), Some("Unknown command: :singel"));
+    assert_eq!(artist_page(&s).filter, model::ReleaseFilter::All);
 }
