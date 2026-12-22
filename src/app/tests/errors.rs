@@ -27,6 +27,7 @@ fn failed_artists_and_albums_can_be_opened_again() {
         assert!(reduce(&mut s, Action::SetLibraryMode(mode)).is_empty(), "already on its way");
         reduce(&mut s, Action::PortFailed(sent, "offline".into()));
         assert!(!s.artists.loading && !s.albums.loading);
+        assert!(s.artists.failed || s.albums.failed, "not taken for an empty list");
         assert_eq!(reduce(&mut s, Action::SetLibraryMode(mode)).len(), 1);
     }
 }

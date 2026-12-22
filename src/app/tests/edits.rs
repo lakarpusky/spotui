@@ -15,7 +15,7 @@ fn edits(fx: &[Effect]) -> Vec<&Edit> {
 /// Playlist P open with tracks 0..3, track 1 picked; Liked Songs (`liked`) cached.
 fn in_playlist(liked: &[usize]) -> AppState {
     let mut s = AppState::new();
-    let liked_list = Paged { items: liked.iter().map(|&i| track(i)).collect(), total: liked.len() as u32, selected: 0, loading: false };
+    let liked_list = Paged { items: liked.iter().map(|&i| track(i)).collect(), total: liked.len() as u32, ..Default::default() };
     s.track_cache.put(model::LIKED_URI, &liked_list, Duration::ZERO, true);
     s.playlists.absorb(page(vec![Playlist { name: "Mix".into(), track_count: 3, ..playlist(P) }], 1));
     s.playlists.items.insert(0, Playlist { uri: model::LIKED_URI.into(), name: "Liked Songs".into(), track_count: liked.len() as u32, owned: true });

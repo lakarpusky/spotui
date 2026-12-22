@@ -258,7 +258,7 @@ fn g_shows_the_playing_list_from_the_queue_without_calls() {
     let mut s = state_with(5, 5, 3);
     s.playlists.absorb(page(vec![playlist(CTX)], 1));
     s.active_context = Some("spotify:playlist:other".into());
-    s.tracks = Paged { items: vec![track(9)], total: 1, selected: 0, loading: false };
+    s.tracks = Paged { items: vec![track(9)], total: 1, ..Default::default() };
     s.focus = Pane::Library;
 
     let fx = reduce(&mut s, Action::GoToPlaying);

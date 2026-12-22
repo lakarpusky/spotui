@@ -256,7 +256,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             let picked = state
                 .pending_album
                 .take_if(|(uri, _)| p.offset == 0 && *uri == ctx)
-                .map(|(_, back)| (Paged { items: p.items.clone(), total: p.total, selected: 0, loading: false }, back));
+                .map(|(_, back)| (Paged { items: p.items.clone(), total: p.total, ..Default::default() }, back));
             let mut fx = tracks_loaded(state, ctx.clone(), p);
             if let Some((list, back)) = picked {
                 fx.extend(play_album(state, ctx, list, back));
@@ -614,7 +614,7 @@ fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
         remember(state, false);
         state.active_context = Some(ctx);
         let q = &state.play_queue;
-        state.tracks = Paged { items: q.items.clone(), total: q.total, selected: 0, loading: false };
+        state.tracks = Paged { items: q.items.clone(), total: q.total, ..Default::default() };
         state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
     }
     // Also when on screen: it may have been opened another way since.
@@ -632,7 +632,7 @@ fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
 
 /// Start `t` from the list on screen: that list becomes the play queue.
 fn play_from_view(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
-    let list = Paged { items: state.tracks.items.clone(), total: state.tracks.total, selected: 0, loading: false };
+    let list = Paged { items: state.tracks.items.clone(), total: state.tracks.total, ..Default::default() };
     let back = state.back.clone();
     play_list(state, context, list, t, back)
 }
@@ -1209,7 +1209,7 @@ fn play_artist_release(state: &mut AppState) -> Vec<Effect> {
     let mut back = state.back.clone();
     back.push(artist);
     if let Some(hit) = state.track_cache.fresh(&uri).filter(|h| !h.items.is_empty()).cloned() {
-        let list = Paged { items: hit.items, total: hit.total, selected: 0, loading: false };
+        let list = Paged { items: hit.items, total: hit.total, ..Default::default() };
         return play_album(state, uri, list, back);
     }
     if state.pending_album.as_ref().is_some_and(|(u, _)| *u == uri) {
@@ -1248,7 +1248,7 @@ fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
 }
 
 fn show_cached(state: &mut AppState, hit: CachedTracks) {
-    state.tracks = Paged { items: hit.items, total: hit.total, selected: hit.selected, loading: false };
+    state.tracks = Paged { items: hit.items, total: hit.total, selected: hit.selected, ..Default::default() };
     state.tracks_duration = hit.duration;
 }
 
@@ -1434,10 +1434,13 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
 }
 
 /// Initial load fired once at startup — lazy per section.
-pub fn bootstrap_effects(initial_context: Option<String>) -> Vec<Effect> {
+pub fn bootstrap_effects(state: &mut AppState, initial_context: Option<String>) -> Vec<Effect> {
+    state.playlists.loading = true;
     // Only playlists are shown in the library pane, so that's all we fetch.
     let mut effects = vec![Effect::FetchPlaylists { offset: 0 }];
     if let Some(ctx) = initial_context {
+        state.active_context = Some(ctx.clone());
+        state.tracks.loading = true;
         effects.push(Effect::FetchTracks { context: ctx, offset: 0 });
     }
     effects
@@ -1916,7 +1919,7 @@ fn edit_list(
         }
         Some(delta)
     } else if let Some(c) = whole {
-        let mut list = Paged { items: c.items.clone(), total: c.total, selected: c.selected, loading: false };
+        let mut list = Paged { items: c.items.clone(), total: c.total, selected: c.selected, ..Default::default() };
         let delta = change(&mut list, "");
         state.track_cache.put(uri, &list, length(&list), false);
         Some(delta)
@@ -1956,12 +1959,12 @@ fn add_playlist(state: &mut AppState, p: model::Playlist) {
 /// Only what waited for this request stops waiting; the rest is still on its way.
 fn request_failed(state: &mut AppState, effect: &Effect, msg: &str) {
     match effect {
-        Effect::FetchPlaylists { .. } => state.playlists.loading = false,
-        Effect::FetchArtists { .. } => state.artists.loading = false,
-        Effect::FetchAlbums { .. } => state.albums.loading = false,
+        Effect::FetchPlaylists { .. } => state.playlists.load_failed(),
+        Effect::FetchArtists { .. } => state.artists.load_failed(),
+        Effect::FetchAlbums { .. } => state.albums.load_failed(),
         Effect::FetchTracks { context, .. } => {
             if state.active_context.as_ref() == Some(context) {
-                state.tracks.loading = false;
+                state.tracks.load_failed();
                 state.go_to_song = None;
             }
             if state.playing_context.as_ref() == Some(context) {

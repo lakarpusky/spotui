@@ -81,11 +81,13 @@ pub struct Paged<T> {
     pub selected: usize,
     pub total: u32,
     pub loading: bool,
+    /// Its first page couldn't be read: empty, but not known to be.
+    pub failed: bool,
 }
 
 impl<T> Default for Paged<T> {
     fn default() -> Self {
-        Self { items: Vec::new(), selected: 0, total: 0, loading: false }
+        Self { items: Vec::new(), selected: 0, total: 0, loading: false, failed: false }
     }
 }
 
@@ -94,6 +96,12 @@ impl<T> Paged<T> {
         self.items.extend(page.items);
         self.total = page.total;
         self.loading = false;
+        self.failed = false;
+    }
+
+    pub fn load_failed(&mut self) {
+        self.loading = false;
+        self.failed = self.items.is_empty();
     }
 
     pub fn has_more(&self) -> bool {
@@ -244,7 +252,7 @@ impl ArtistPage {
     /// failed call doesn't look complete.
     pub fn seed_group(&mut self, kind: ReleaseKind) {
         let items: Vec<Release> = self.releases.items.iter().filter(|r| r.kind == kind).cloned().collect();
-        let list = Paged { items, total: self.releases.total, selected: 0, loading: false };
+        let list = Paged { items, total: self.releases.total, ..Default::default() };
         self.groups.insert(kind, (list, self.releases_at));
         self.seeded.insert(kind);
     }

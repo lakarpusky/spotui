@@ -207,7 +207,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
                 lines.push(Line::from(Span::styled(info, theme::dim())));
                 lines.push(divider());
             }
-            (state.albums.loading, state.albums.has_more(), state.albums.items.is_empty())
+            (state.albums.loading, state.albums.has_more(), nothing_in(&state.albums, "No saved albums"))
         }
         LibraryMode::Playlists => {
             for (i, sel) in rows(&state.playlists, filter, &mut offsets[0], visible_rows) {
@@ -217,7 +217,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
                 lines.push(Line::from(Span::styled(playlist_info(p, state.playlist_lengths.get(&p.uri).copied().flatten()), theme::dim())));
                 lines.push(divider());
             }
-            (state.playlists.loading, state.playlists.has_more(), state.playlists.items.is_empty())
+            (state.playlists.loading, state.playlists.has_more(), nothing_in(&state.playlists, "No playlists"))
         }
         LibraryMode::Artists => {
             for (i, sel) in rows(&state.artists, filter, &mut offsets[1], visible_rows) {
@@ -228,18 +228,28 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
                 lines.push(Line::from(Span::styled(about, theme::dim())));
                 lines.push(divider());
             }
-            (state.artists.loading, state.artists.has_more(), state.artists.items.is_empty())
+            (state.artists.loading, state.artists.has_more(), nothing_in(&state.artists, "No followed artists"))
         }
     };
     if loading {
         lines.push(Line::from(Span::styled("loading…", theme::dim())));
-    } else if lines.is_empty() && !empty && !filter.is_empty() {
+    } else if let Some(text) = empty {
+        lines.push(Line::from(Span::styled(text, theme::dim())));
+    } else if lines.is_empty() && !filter.is_empty() {
         lines.push(Line::from(Span::styled(if has_more { "No matches loaded" } else { "No matches" }, theme::dim())));
         if has_more {
             lines.push(Line::from(Span::styled("↓ for more", theme::dim())));
         }
     }
     f.render_widget(Paragraph::new(lines), list_area);
+}
+
+/// The toast that says why goes away after a while; this stays.
+const COULDNT_LOAD: &str = "Couldn't load";
+
+/// What to say in place of an empty list's rows.
+fn nothing_in<T>(list: &crate::app::state::Paged<T>, none: &'static str) -> Option<&'static str> {
+    list.items.is_empty().then_some(if list.failed { COULDNT_LOAD } else { none })
 }
 
 fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> Rect {
@@ -338,8 +348,11 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
     }
 
     if state.tracks.loading {
-        lines.push(Line::from(Span::styled("  loading more…", theme::dim())));
-    } else if hits.is_empty() && !state.tracks.items.is_empty() {
+        let text = if state.tracks.items.is_empty() { "loading…" } else { "  loading more…" };
+        lines.push(Line::from(Span::styled(text, theme::dim())));
+    } else if let Some(text) = nothing_in(&state.tracks, "No songs yet") {
+        lines.push(Line::from(Span::styled(text, theme::dim())));
+    } else if hits.is_empty() {
         let text = if state.tracks.has_more() { "No matches in what's loaded · ↓ for more" } else { "No matches" };
         lines.push(Line::from(Span::styled(text, theme::dim())));
     }
@@ -428,7 +441,7 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
         lines.extend(block.into_iter().map(Line::from));
     }
     if lines.len() == 1 && !loading && !page.shown_read() {
-        // Load failed: the error toast says so.
+        lines.push(Line::from(Span::styled(COULDNT_LOAD, theme::dim())));
     } else if lines.len() == 1 && !loading {
         let more = !page.fully_loaded();
         let empty = if page.name_filter.is_empty() { empty_filter_label(page.filter) } else { "No matches" };
@@ -529,7 +542,8 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
     // Shuffle/repeat and the volume after the label, the volume ending where
     // the progress bar below does (before the total time).
     let right_w: usize = modes.iter().chain(&vmeter).map(|s| s.content.width()).sum::<usize>() + total_s.len() + 1;
-    let mut top = up_next(from, next, rw.saturating_sub(1 + right_w).max(8));
+    // Only once there's a song to come after.
+    let mut top = if track.is_some() { up_next(from, next, rw.saturating_sub(1 + right_w).max(8)) } else { vec![] };
     let used = top.iter().map(|s| s.content.width()).sum::<usize>() + right_w;
     let pad = rw.saturating_sub(used).max(1);
     top.push(Span::raw(" ".repeat(pad)));

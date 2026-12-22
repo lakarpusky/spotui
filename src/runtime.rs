@@ -84,8 +84,7 @@ impl Runtime {
         mut rx: mpsc::UnboundedReceiver<Action>,
         initial_context: Option<String>,
     ) -> anyhow::Result<()> {
-        self.state.active_context = initial_context.clone();
-        for effect in bootstrap_effects(initial_context) {
+        for effect in bootstrap_effects(&mut self.state, initial_context) {
             self.spawn(effect);
         }
 
