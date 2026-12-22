@@ -112,14 +112,15 @@ pub enum Edit {
     Unsave(Album),
     Follow(Artist),
     Unfollow(Artist),
-    /// A song out of a playlist the user owns.
-    Remove { playlist: Uri, track: Track },
+    /// A playlist out of the library; for one the user owns, that deletes it.
+    Remove(Playlist),
 }
 
 impl Edit {
     pub fn uri(&self) -> &str {
         match self {
-            Self::Like(t) | Self::Unlike(t) | Self::Remove { track: t, .. } => &t.uri,
+            Self::Like(t) | Self::Unlike(t) => &t.uri,
+            Self::Remove(p) => &p.uri,
             Self::Save(a) | Self::Unsave(a) => &a.uri,
             Self::Follow(a) | Self::Unfollow(a) => &a.uri,
         }

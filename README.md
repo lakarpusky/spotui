@@ -73,7 +73,8 @@ new <name>      create a playlist
 like / ulike    like the picked song (else the one playing), or unlike it
 save / usave    save the album picked on an artist page, or the open one; or unsave it
 follow / ufollow  follow the artist page shown, or unfollow it
-remove          take the picked song out of the open playlist (in Liked Songs: unlike)
+remove          remove the playlist picked in the library, or the open one; for one of yours that deletes it
+remove <name>   the same by its full name (any case), from anywhere
 vol <0-100>     set volume
 play / pause
 shuffle / repeat

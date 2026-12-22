@@ -392,6 +392,7 @@ impl LiveApi {
                 }
                 self.forget_playlists();
             }
+            "playlist" => self.forget_playlists(),
             "album" => self.forget_pages("/me/albums", |o| page_query(o, PAGE)),
             "artist" => {
                 // Cursor-paged: follow the stored chain.
@@ -747,18 +748,6 @@ impl SpotifyApi for LiveApi {
     async fn in_library(&self, uri: &Uri) -> PortResult<bool> {
         let found: Vec<bool> = self.auth.get_json("/me/library/contains", &[("uris", uri.clone())], FOLLOWED).await?;
         Ok(found.first().copied().unwrap_or(false))
-    }
-
-    async fn remove_from_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()> {
-        let path = format!("/playlists/{}/items", id_of(playlist));
-        let body = serde_json::json!({ "items": [{ "uri": track }] });
-        let reply = self.auth.send_json(Method::DELETE, &path, &[], Some(body)).await?;
-        // The new snapshot makes its stored pages stale at once.
-        if let (Some(snap), Ok(mut snaps)) = (reply.get("snapshot_id").and_then(|s| s.as_str()), self.snapshots.lock()) {
-            snaps.insert(id_of(playlist).to_string(), snap.to_string());
-        }
-        self.forget_playlists();
-        Ok(())
     }
 
     async fn cover(&self, url: &Uri) -> PortResult<Cover> {

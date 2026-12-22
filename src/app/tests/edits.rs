@@ -68,31 +68,74 @@ fn like_with_no_song_picked_takes_the_one_playing() {
     assert!(matches!(edits(&command(&mut s, "like"))[..], [Edit::Like(t)] if t.uri == "spotify:track:9"));
 }
 
-#[test]
-fn remove_takes_the_picked_song_out_of_the_open_playlist() {
-    let mut s = in_playlist(&[]);
-    let fx = command(&mut s, "remove");
-    let [Edit::Remove { playlist, track }] = &edits(&fx)[..] else { panic!("{fx:?}") };
-    assert_eq!((playlist.as_str(), track.uri.as_str()), (P, "spotify:track:1"));
-
-    let edit = Edit::Remove { playlist: P.into(), track: track.clone() };
-    reduce(&mut s, Action::Edited(edit));
-    let left: Vec<&str> = s.tracks.items.iter().map(|t| t.uri.as_str()).collect();
-    assert_eq!(left, ["spotify:track:0", "spotify:track:2"]);
-    assert_eq!(s.tracks.total, 2);
-    assert_eq!(s.playlists.items.iter().find(|p| p.uri == P).map(|p| p.track_count), Some(2));
-    assert_eq!(s.notice, Some(("−", "Removed “t1” from Mix".into())));
+/// The uri `:remove` asks Spotify to drop, if it asks.
+fn removes(s: &mut AppState, line: &str) -> Option<String> {
+    match &edits(&command(s, line))[..] {
+        [Edit::Remove(p)] => Some(p.uri.clone()),
+        [] => None,
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
-fn remove_in_liked_songs_unlikes_and_elsewhere_says_where_it_works() {
+fn remove_takes_the_playlist_under_the_cursor_and_leaves_the_open_one() {
+    let mut s = in_playlist(&[]);
+    s.playlists.absorb(page(vec![Playlist { name: "Chill".into(), ..playlist("spotify:playlist:c") }], 3));
+    s.focus = Pane::Library;
+    s.playlists.selected = 2;
+    let fx = command(&mut s, "remove");
+    let [Edit::Remove(p)] = &edits(&fx)[..] else { panic!("{fx:?}") };
+    assert_eq!(p.uri, "spotify:playlist:c");
+    assert_eq!(removes(&mut s, "remove"), None, "already on its way");
+
+    assert!(reduce(&mut s, Action::Edited(Edit::Remove(p.clone()))).is_empty());
+    assert_eq!((s.playlists.items.len(), s.playlists.total, s.playlists.selected), (2, 2, 1));
+    assert_eq!(s.active_context.as_deref(), Some(P), "the open one stays");
+    assert_eq!(s.notice, Some(("−", "Removed “Chill”".into())));
+}
+
+#[test]
+fn remove_inside_a_playlist_takes_it_and_goes_back_to_liked_songs() {
+    let mut s = in_playlist(&[7]);
+    s.playing_context = Some(P.into());
+    s.play_queue.absorb(page((0..3).map(track).collect(), 3));
+    let fx = command(&mut s, "remove");
+    let [Edit::Remove(p)] = &edits(&fx)[..] else { panic!("{fx:?}") };
+    assert_eq!(p.uri, P);
+
+    reduce(&mut s, Action::Edited(Edit::Remove(p.clone())));
+    assert_eq!(s.active_context.as_deref(), Some(model::LIKED_URI));
+    assert!(s.track_cache.peek(P).is_none());
+    assert_eq!(s.play_queue.items.len(), 3, "what's playing goes on");
+}
+
+#[test]
+fn remove_by_name_needs_one_full_match() {
+    let mut s = in_playlist(&[]);
+    let row = |uri: &str, name: &str| Playlist { name: name.into(), ..playlist(uri) };
+    s.playlists.absorb(page(vec![row("a", "Playlist Prueba"), row("b", "Twin"), row("c", "twin")], 5));
+    s.focus = Pane::NowPlaying;
+    assert_eq!(removes(&mut s, "remove playlist"), None);
+    assert_eq!(s.last_error.as_deref(), Some("No playlist named “playlist”."), "part of a name isn't enough");
+    assert_eq!(removes(&mut s, "remove twin"), None);
+    assert!(s.last_error.as_deref().is_some_and(|m| m.starts_with("2 playlists are named")));
+    assert_eq!(removes(&mut s, "remove playlist  PRUEBA").as_deref(), Some("a"), "any case, from any panel");
+}
+
+#[test]
+fn remove_never_touches_songs_or_liked_songs() {
     let mut s = in_playlist(&[0, 1]);
     s.active_context = Some(model::LIKED_URI.into());
-    assert!(matches!(edits(&command(&mut s, "remove"))[..], [Edit::Unlike(_)]));
-
+    for line in ["remove", "remove liked songs"] {
+        assert_eq!(removes(&mut s, line), None);
+        assert_eq!(s.last_error.as_deref(), Some("Liked Songs can't be removed."));
+    }
     s.active_context = Some("spotify:album:a".into());
-    assert!(edits(&command(&mut s, "remove")).is_empty());
-    assert_eq!(s.last_error.as_deref(), Some("Open one of your playlists to remove a song."));
+    assert_eq!(removes(&mut s, "remove"), None);
+    s.focus = Pane::Library;
+    s.lib_mode = LibraryMode::Artists;
+    assert_eq!(removes(&mut s, "remove"), None);
+    assert_eq!(s.last_error.as_deref(), Some("Pick one of your playlists, or open it."));
 }
 
 #[test]

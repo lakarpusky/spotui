@@ -235,8 +235,7 @@ async fn dispatch(
             let uri = edit.uri().to_string();
             let done = match edit {
                 Like(_) | Save(_) | Follow(_) => api.save_to_library(&uri).await,
-                Unlike(_) | Unsave(_) | Unfollow(_) => api.remove_from_library(&uri).await,
-                Remove { playlist, .. } => api.remove_from_playlist(playlist, &uri).await,
+                Unlike(_) | Unsave(_) | Unfollow(_) | Remove(_) => api.remove_from_library(&uri).await,
             };
             result(done, |()| Action::Edited(edit.clone()))
         }

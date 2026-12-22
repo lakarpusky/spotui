@@ -84,7 +84,6 @@ pub trait SpotifyApi: Send + Sync {
     /// Whether the user saved this album (or liked, followed…). One call.
     async fn in_library(&self, uri: &Uri) -> PortResult<bool>;
     /// Take a song out of a playlist the user owns. One call.
-    async fn remove_from_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()>;
     /// Decode an album-art thumbnail from its URL.
     async fn cover(&self, url: &Uri) -> PortResult<Cover>;
 }

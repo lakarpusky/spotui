@@ -1316,7 +1316,8 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
             state.should_quit = true;
             vec![]
         }
-        cmd @ ("like" | "ulike" | "save" | "usave" | "follow" | "ufollow" | "remove") => {
+        "remove" => remove_command(state, &parts[1..].join(" ")),
+        cmd @ ("like" | "ulike" | "save" | "usave" | "follow" | "ufollow") => {
             if parts.len() > 1 {
                 set_error(state, format!("Usage: :{cmd} (no arguments)"));
                 return vec![];
@@ -1340,8 +1341,8 @@ pub fn bootstrap_effects(initial_context: Option<String>) -> Vec<Effect> {
     effects
 }
 
-/// `:like` `:ulike` `:save` `:usave` `:follow` `:ufollow` `:remove`: one call,
-/// none when the lists here already show it's done.
+/// `:like` `:ulike` `:save` `:usave` `:follow` `:ufollow`: one call, none when
+/// the lists here already show it's done.
 fn library_command(state: &mut AppState, cmd: &str) -> Vec<Effect> {
     let edit = match cmd {
         "like" | "ulike" => match song_target(state) {
@@ -1354,18 +1355,61 @@ fn library_command(state: &mut AppState, cmd: &str) -> Vec<Effect> {
             Some(a) => Edit::Unsave(a),
             None => return fail(state, "Open an album, or pick one on an artist page."),
         },
-        "follow" | "ufollow" => match &state.view {
+        _ => match &state.view {
             View::Artist(p) => {
                 let a = model::Artist { uri: p.uri.clone(), name: p.name.clone() };
                 if cmd == "follow" { Edit::Follow(a) } else { Edit::Unfollow(a) }
             }
             View::Tracks => return fail(state, "Open an artist page to follow."),
         },
-        _ => match remove_target(state) {
-            Some(edit) => edit,
-            None => return fail(state, "Open one of your playlists to remove a song."),
-        },
     };
+    send_edit(state, edit)
+}
+
+/// `:remove` takes the playlist under the cursor in `[1]`, or the one open in
+/// `[2]`; `:remove <name>` the one with that full name, any case.
+fn remove_command(state: &mut AppState, name: &str) -> Vec<Effect> {
+    let target = if name.is_empty() {
+        playlist_here(state).ok_or_else(|| "Pick one of your playlists, or open it.".to_string())
+    } else {
+        playlist_named(state, name)
+    };
+    match target {
+        Ok(p) if p.uri == model::LIKED_URI => fail(state, "Liked Songs can't be removed."),
+        Ok(p) => send_edit(state, Edit::Remove(p)),
+        Err(msg) => fail(state, &msg),
+    }
+}
+
+fn playlist_here(state: &AppState) -> Option<model::Playlist> {
+    match (state.focus, &state.view) {
+        (Pane::Library, _) if state.lib_mode == LibraryMode::Playlists => {
+            state.playlists.picked(state.lib_filter()).cloned()
+        }
+        (Pane::Tracks, View::Tracks) => {
+            let open = state.active_context.as_deref()?;
+            state.playlists.items.iter().find(|p| p.uri == open).cloned()
+        }
+        _ => None,
+    }
+}
+
+/// Removing can't be undone here, so part of a name or a shared one isn't enough.
+fn playlist_named(state: &AppState, name: &str) -> Result<model::Playlist, String> {
+    let plain = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    if !settled(&state.playlists) {
+        return Err("Your playlists haven't loaded yet.".into());
+    }
+    let wanted = plain(name);
+    let found: Vec<_> = state.playlists.items.iter().filter(|p| plain(&p.name) == wanted).collect();
+    match found[..] {
+        [] => Err(format!("No playlist named “{name}”.")),
+        [p] => Ok(p.clone()),
+        _ => Err(format!("{} playlists are named “{name}”. Pick one in the library, then :remove.", found.len())),
+    }
+}
+
+fn send_edit(state: &mut AppState, edit: Edit) -> Vec<Effect> {
     if let Some(msg) = already_done(state, &edit) {
         set_notice(state, edit_icon(&edit), msg);
         return vec![];
@@ -1416,22 +1460,6 @@ fn album_target(state: &AppState) -> Option<model::Album> {
     }
 }
 
-/// The song picked in an open playlist; in Liked Songs, `:remove` unlikes it.
-fn remove_target(state: &AppState) -> Option<Edit> {
-    let ctx = state.active_context.clone()?;
-    if !matches!(state.view, View::Tracks) {
-        return None;
-    }
-    let track = state.tracks.picked(&state.tracks_filter)?.clone();
-    if ctx == model::LIKED_URI {
-        Some(Edit::Unlike(track))
-    } else if ctx.starts_with("spotify:playlist:") {
-        Some(Edit::Remove { playlist: ctx, track })
-    } else {
-        None
-    }
-}
-
 /// The loaded lists already show the edit is done. A list not fully loaded
 /// can't tell "not there", so that case still sends the call.
 fn already_done(state: &AppState, edit: &Edit) -> Option<String> {
@@ -1457,7 +1485,7 @@ fn already_done(state: &AppState, edit: &Edit) -> Option<String> {
         Edit::Unfollow(a) => (state.saved.get(&a.uri) == Some(&false)
             || all_in(state.artists.items.len(), state.artists.has_more()) && !state.in_library(&a.uri))
         .then(|| format!("Not following {}", a.name)),
-        Edit::Remove { .. } => None,
+        Edit::Remove(_) => None,
     }
 }
 
@@ -1466,7 +1494,7 @@ fn edit_icon(edit: &Edit) -> &'static str {
         Edit::Like(_) => "♥",
         Edit::Unlike(_) => "♡",
         Edit::Save(_) => "+",
-        Edit::Unsave(_) | Edit::Remove { .. } => "−",
+        Edit::Unsave(_) | Edit::Remove(_) => "−",
         Edit::Follow(_) => "✓",
         Edit::Unfollow(_) => "✕",
     }
@@ -1484,6 +1512,7 @@ fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
         state.saved.insert(edit.uri().to_string(), saved);
     }
     let icon = edit_icon(&edit);
+    let mut fx = vec![];
     let msg = match edit {
         Edit::Like(t) => {
             let title = t.title.clone();
@@ -1494,10 +1523,20 @@ fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
             edit_list(state, model::LIKED_URI, |list| drop_item(list, |i| i.uri == t.uri), -1);
             format!("Removed “{}” from Liked Songs", t.title)
         }
-        Edit::Remove { playlist, track } => {
-            edit_list(state, &playlist, |list| drop_item(list, |i| i.uri == track.uri), -1);
-            let name = state.context_name(&playlist).unwrap_or_else(|| "the playlist".into());
-            format!("Removed “{}” from {name}", track.title)
+        Edit::Remove(p) => {
+            if settled(&state.playlists) {
+                drop_item(&mut state.playlists, |i| i.uri == p.uri);
+                let filter = &state.lib_filters[LibraryMode::Playlists.index()];
+                state.playlists.move_matching(filter, 0);
+            }
+            // It was on screen: back to the list the app starts on.
+            if state.active_context.as_deref() == Some(p.uri.as_str()) {
+                state.back.clear();
+                fx = open_list(state, model::LIKED_URI.into());
+            }
+            state.track_cache.remove(&p.uri);
+            state.playlist_lengths.remove(&p.uri);
+            format!("Removed “{}”", p.name)
         }
         Edit::Save(a) => {
             let name = a.name.clone();
@@ -1527,7 +1566,7 @@ fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
         }
     };
     set_notice(state, icon, msg);
-    vec![]
+    fx
 }
 
 /// Edit a track list: in place when it's on screen, else its cached copy is
