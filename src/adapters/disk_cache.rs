@@ -68,7 +68,10 @@ impl DiskCache {
     pub fn open(root: &Path) -> Self {
         let dir = root.join(VERSION);
         let _ = std::fs::create_dir_all(&dir);
-        Self { dir, writes: AtomicU32::new(0) }
+        let cache = Self { dir, writes: AtomicU32::new(0) };
+        // Most sessions write too little to get there on their own.
+        cache.prune();
+        cache
     }
 
     fn file(&self, key: &str) -> PathBuf {
