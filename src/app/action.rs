@@ -1,6 +1,8 @@
 //! Actions (everything that can change state) and Effects (I/O the runtime
 //! performs). The reducer maps Action -> Effects; it never does I/O itself.
 
+use std::time::Duration;
+
 use super::model::{
     Album, Artist, Connection, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
 };
@@ -38,6 +40,9 @@ pub enum Action {
     CloseSearch,
 
     OpenCommand,
+    /// How long the app waited for the next key of a `:` command. Pasted and
+    /// scripted keys come milliseconds apart; typed ones can't.
+    KeyAfter(Duration),
     CommandInput(char),
     CommandBackspace,
     SubmitCommand,

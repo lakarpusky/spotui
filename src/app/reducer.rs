@@ -9,7 +9,7 @@ use super::filter;
 use super::model::{self, Connection, Loadable, RepeatMode, Track, Uri};
 use super::ports::{LengthPage, Page};
 use super::filter::shows;
-use super::state::{step, AppState, ArtistPage, Background, LibraryMode, Overlay, Paged, Pane, View};
+use super::state::{step, AppState, ArtistPage, Background, LibraryMode, Overlay, Paged, Pane, Typing, View};
 
 const LOAD_MARGIN: usize = 10;
 /// Releases come 10 per call, so page in closer to the end.
@@ -194,6 +194,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
 
         OpenCommand => {
             state.overlay = Overlay::Command { input: String::new() };
+            state.typing = Typing::default();
+            vec![]
+        }
+        KeyAfter(waited) => {
+            state.typing.key(waited);
             vec![]
         }
         ToggleKeys => {
@@ -1276,8 +1281,10 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
     if parts.is_empty() {
         return vec![];
     }
-    if CHANGES.contains(&parts[0]) && too_soon(state) {
-        return fail(state, "One change at a time: wait a moment, then try again.");
+    if CHANGES.contains(&parts[0]) {
+        if let Some(why) = change_refused(state) {
+            return fail(state, why);
+        }
     }
     match parts[0] {
         "new" if parts.len() > 1 => {
@@ -1469,22 +1476,19 @@ fn send_edit(state: &mut AppState, edit: Edit) -> Vec<Effect> {
 /// The commands that write to the user's library, one item each.
 const CHANGES: [&str; 9] = ["like", "ulike", "save", "usave", "follow", "ufollow", "add", "remove", "new"];
 
-/// Quiet time before another change goes out.
-pub(super) const CHANGE_GAP: Duration = Duration::from_secs(2);
-
-/// Pasted or scripted, a run of changes sends only its first: each one skipped
-/// restarts the wait, so the run has to stop before another goes out.
-fn too_soon(state: &mut AppState) -> bool {
-    let soon = state.changing || state.last_change.is_some_and(|at| at.elapsed() < CHANGE_GAP);
-    if soon {
-        state.last_change = Some(Instant::now());
+/// Pasted or scripted, only the first change goes out, however far apart they
+/// come: it goes by how the command was typed, so there's no wait to outlast.
+fn change_refused(state: &mut AppState) -> Option<&'static str> {
+    let machine = state.typing.by_machine();
+    let batch = std::mem::replace(&mut state.batch, machine);
+    if machine && batch {
+        return Some("Only the first command of a batch is sent. Type the next one by hand.");
     }
-    soon
+    state.changing.then_some("One change at a time: the last one is still on its way.")
 }
 
 fn send_change(state: &mut AppState, change: Effect) -> Vec<Effect> {
     state.changing = true;
-    state.last_change = Some(Instant::now());
     vec![change]
 }
 

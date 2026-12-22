@@ -533,6 +533,30 @@ impl AppState {
     }
 }
 
+/// How the open `:` command is being entered.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Typing {
+    keys: u32,
+    /// Waits between keys, each counted up to `PAUSE`.
+    waited: Duration,
+}
+
+impl Typing {
+    /// A key every 40 ms is 300 words a minute: no hand keeps that up.
+    const HAND: Duration = Duration::from_millis(40);
+    /// So one long pause can't make up for keys that come all at once.
+    const PAUSE: Duration = Duration::from_millis(100);
+
+    pub fn key(&mut self, waited: Duration) {
+        self.keys += 1;
+        self.waited += waited.min(Self::PAUSE);
+    }
+
+    pub fn by_machine(self) -> bool {
+        self.waited < Self::HAND * self.keys
+    }
+}
+
 pub struct AppState {
     pub focus: Pane,
     pub lib_mode: LibraryMode,
@@ -626,8 +650,10 @@ pub struct AppState {
     pub notice: Option<(&'static str, String)>,
     /// A library change is on its way: no other goes out until it's answered.
     pub changing: bool,
-    /// When one was last sent, or tried too soon after another.
-    pub last_change: Option<Instant>,
+    /// The last change came from a paste or script: until one is typed by
+    /// hand, no other of those goes out.
+    pub batch: bool,
+    pub typing: Typing,
     /// Albums saved and artists followed (true) or not (false), as checked or
     /// edited this session; the loaded lists answer the rest.
     pub saved: HashMap<Uri, bool>,
@@ -688,7 +714,8 @@ impl AppState {
             error_at: Instant::now(),
             notice: None,
             changing: false,
-            last_change: None,
+            batch: false,
+            typing: Typing::default(),
             saved: HashMap::new(),
             checking: HashSet::new(),
             should_quit: false,

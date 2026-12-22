@@ -18,6 +18,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time;
 
 use crate::app::ports::{Player, SpotifyApi, PAGE};
+use crate::app::state::Overlay;
 use crate::app::{bootstrap_effects, reduce, Action, AppState, Effect};
 use crate::gate::{RateGate, BACKGROUND, MAX_RETRY_WAIT};
 use crate::ui::{keymap, render};
@@ -93,12 +94,23 @@ impl Runtime {
         terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports))?;
             self.sync_columns();
 
+        // Time spent waiting since the last key. Drawing doesn't count, so a
+        // paste reads as one even when the screen is slow.
+        let mut waited = Duration::ZERO;
         loop {
+            let idle = time::Instant::now();
             tokio::select! {
                 maybe_event = events.next() => {
+                    waited += idle.elapsed();
                     match maybe_event {
                         Some(Ok(Event::Key(key))) => {
                             if let Some(action) = keymap::resolve(&self.state, key) {
+                                let gap = std::mem::take(&mut waited);
+                                // A held Backspace repeats faster than a hand types.
+                                let counts = !matches!(action, Action::CommandBackspace);
+                                if counts && matches!(self.state.overlay, Overlay::Command { .. }) {
+                                    self.apply(Action::KeyAfter(gap));
+                                }
                                 self.apply(action);
                             }
                         }
@@ -108,13 +120,17 @@ impl Runtime {
                     }
                 }
                 Some(action) = rx.recv() => {
+                    waited += idle.elapsed();
                     // A browser login prints its URL over the screen; repaint it all.
                     if matches!(action, Action::Connection(_)) {
                         terminal.clear()?;
                     }
                     self.apply(action)
                 }
-                _ = tick.tick() => self.apply(Action::Tick),
+                _ = tick.tick() => {
+                    waited += idle.elapsed();
+                    self.apply(Action::Tick)
+                }
             }
 
             if self.state.should_quit {
