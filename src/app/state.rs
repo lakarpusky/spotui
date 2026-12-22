@@ -9,6 +9,7 @@ use super::model::{
 };
 use super::filter::{shows, ReleaseFilter};
 use super::ports::Page;
+use super::settings::{Quality, Settings, SettingsPage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
@@ -130,6 +131,7 @@ pub enum View {
     #[default]
     Tracks,
     Artist(ArtistPage),
+    Settings(SettingsPage),
 }
 
 /// An artist's page: their albums and singles. Enter plays one.
@@ -572,6 +574,7 @@ pub struct AppState {
 
     /// The library pane's width (columns), resizable.
     pub lib_width: u16,
+    pub quality: Quality,
     /// Cards per row as last drawn (`Action::ArtistColumns`).
     pub artist_cols: u16,
 
@@ -685,6 +688,7 @@ impl AppState {
             keys_open: false,
             lib_filters: Default::default(),
             lib_width: 26,
+            quality: Quality::default(),
             artist_cols: 1,
             playlists: Paged::default(),
             artists: Paged::default(),
@@ -739,10 +743,31 @@ impl AppState {
         }
     }
 
+    pub fn with_settings(settings: Settings) -> Self {
+        let mut state = Self::new();
+        state.playback.volume = settings.volume;
+        state.playback.shuffle = settings.shuffle;
+        state.playback.repeat = settings.repeat;
+        state.lib_width = settings.lib_width;
+        state.quality = settings.quality;
+        state
+    }
+
+    /// What the next start brings back.
+    pub fn settings(&self) -> Settings {
+        Settings {
+            volume: self.playback.volume,
+            shuffle: self.playback.shuffle,
+            repeat: self.playback.repeat,
+            lib_width: self.lib_width,
+            quality: self.quality,
+        }
+    }
+
     /// What an opened list told us: its song count, and its length once every
     /// song is loaded. From the list on screen or the track cache: 0 calls.
     pub fn opened_list_info(&self, uri: &str) -> Option<(u32, Option<Duration>)> {
-        let on_screen = matches!(self.view, View::Tracks) && self.active_context.as_deref() == Some(uri);
+        let on_screen = self.active_context.as_deref() == Some(uri);
         let (total, loaded, length) = if on_screen {
             (self.tracks.total, self.tracks.items.len(), self.tracks_duration)
         } else {
@@ -799,7 +824,7 @@ impl AppState {
         }
         let shown = match &self.view {
             View::Artist(p) => Some(p),
-            View::Tracks => None,
+            View::Tracks | View::Settings(_) => None,
         };
         for page in self.artist_pages.values().chain(shown) {
             if page.uri == uri {

@@ -10,6 +10,7 @@ use super::model::{self, Connection, Loadable, RepeatMode, Track, Uri};
 use super::ports::{LengthPage, Page};
 use super::filter::{plain, shows};
 use super::lookup::{self, Added, Listed, Lookup, Request};
+use super::settings::{fit_width, Row, SettingsPage};
 use super::state::{step, AppState, ArtistPage, Background, CachedTracks, LibraryMode, Overlay, Paged, Pane, Typing, View};
 
 const LOAD_MARGIN: usize = 10;
@@ -82,7 +83,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         ResizePane(delta) => {
             if state.focus == Pane::Library {
-                state.lib_width = (state.lib_width as i32 + delta).clamp(14, 60) as u16;
+                state.lib_width = fit_width(i32::from(state.lib_width) + delta);
             }
             vec![]
         }
@@ -90,6 +91,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         MoveAcross(delta) => {
             if state.focus != Pane::Tracks {
                 return vec![];
+            }
+            if let View::Settings(page) = &state.view {
+                return change_setting(state, Row::ALL[page.selected], delta);
             }
             let before = cursor(state);
             if let View::Artist(page) = &mut state.view {
@@ -338,6 +342,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             fx
         }
         GoToPlaying => go_to_playing(state),
+        Back if matches!(state.view, View::Settings(_)) => close_settings(state),
         Back => match state.back.pop() {
             Some(uri) if !uri.starts_with("spotify:artist:") => back_to_list(state, uri),
             Some(uri) => {
@@ -613,6 +618,9 @@ fn connection_changed(state: &mut AppState, c: Connection) -> Vec<Effect> {
 fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     let Some(ctx) = state.playing_context.clone() else { return vec![] };
     state.focus = Pane::Tracks;
+    if matches!(state.view, View::Settings(_)) {
+        state.view = View::Tracks; // the list behind it may be the one playing
+    }
     let on_screen = matches!(state.view, View::Tracks) && state.active_context.as_deref() == Some(ctx.as_str());
     if !on_screen {
         park_view(state);
@@ -831,6 +839,7 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
                     }
                     state.tracks.move_matching(&state.tracks_filter, delta);
                 }
+                View::Settings(page) => page.selected = step(page.selected, Row::ALL.len(), delta, true),
             },
         }
     }
@@ -850,6 +859,7 @@ fn cursor(state: &AppState) -> (u8, usize) {
         Pane::Tracks => match &state.view {
             View::Artist(page) => (4, page.selected),
             View::Tracks => (5, state.tracks.selected),
+            View::Settings(page) => (6, page.selected),
         },
     }
 }
@@ -902,14 +912,13 @@ fn page_in(state: &mut AppState) -> Vec<Effect> {
                 }
             }
         },
-        Pane::Tracks => {
-            if matches!(state.view, View::Artist(_)) {
-                return more_releases(state);
-            }
-            if state.tracks.wants_more_matching(&state.tracks_filter, LOAD_MARGIN) {
+        Pane::Tracks => match state.view {
+            View::Artist(_) => return more_releases(state),
+            View::Tracks if state.tracks.wants_more_matching(&state.tracks_filter, LOAD_MARGIN) => {
                 return request_more_tracks(state);
             }
-        }
+            View::Tracks | View::Settings(_) => {}
+        },
     }
     vec![]
 }
@@ -963,8 +972,10 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
 
     match state.focus {
         Pane::Tracks => {
-            if matches!(state.view, View::Artist(_)) {
-                return activate_artist_row(state);
+            match state.view {
+                View::Artist(_) => return activate_artist_row(state),
+                View::Settings(_) => return vec![],
+                View::Tracks => {}
             }
             if let (Some(ctx), Some(t)) =
                 (state.active_context.clone(), state.tracks.picked(&state.tracks_filter).cloned())
@@ -1157,6 +1168,42 @@ pub(super) fn load_releases(state: &mut AppState) -> Vec<Effect> {
     let (uri, group) = (page.uri.clone(), page.source());
     page.shown_mut().loading = true;
     vec![Effect::FetchReleases { uri, group, offset: 0 }]
+}
+
+/// `:settings`: over what's in the main panel, which Esc comes back to.
+fn open_settings(state: &mut AppState) -> Vec<Effect> {
+    state.focus = Pane::Tracks;
+    let artist = match &state.view {
+        View::Settings(_) => return vec![],
+        View::Artist(page) => Some(page.uri.clone()),
+        View::Tracks => None,
+    };
+    park_view(state);
+    state.view = View::Settings(SettingsPage { selected: 0, artist });
+    vec![]
+}
+
+fn close_settings(state: &mut AppState) -> Vec<Effect> {
+    match std::mem::take(&mut state.view) {
+        View::Settings(SettingsPage { artist: Some(uri), .. }) => open_artist(state, uri, true),
+        _ => vec![],
+    }
+}
+
+/// ←/→ on a settings row. Shuffle and repeat go the same way as their keys.
+fn change_setting(state: &mut AppState, row: Row, delta: i32) -> Vec<Effect> {
+    match row {
+        Row::Shuffle => return reduce(state, Action::ToggleShuffle),
+        Row::Repeat => {
+            // Three modes in a ring: one back is two on.
+            for _ in 0..delta.rem_euclid(3) {
+                reduce(state, Action::CycleRepeat);
+            }
+        }
+        Row::LibraryWidth => state.lib_width = fit_width(i32::from(state.lib_width) + 2 * delta),
+        Row::Quality => state.quality = state.quality.other(),
+    }
+    vec![]
 }
 
 /// Leave the current screen. An artist page goes back into the cache.
@@ -1422,6 +1469,8 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
             }
             fx
         }
+        "settings" if parts.len() > 1 => fail(state, "Usage: :settings (no arguments)"),
+        "settings" => open_settings(state),
         "refresh" if parts.len() > 1 => fail(state, "Usage: :refresh (no arguments)"),
         "refresh" => refresh_command(state),
         "add" => add_command(state, &parts[1..].join(" ")),
@@ -1466,6 +1515,7 @@ fn refresh_command(state: &mut AppState) -> Vec<Effect> {
         },
         (Pane::Tracks, View::Tracks) => (state.tracks.loading, state.tracks.failed),
         (Pane::Tracks, View::Artist(page)) => (page.shown().is_some_and(|list| list.loading), !page.shown_read()),
+        (Pane::Tracks, View::Settings(_)) => (false, false),
     };
     if loading {
         return fail(state, "It's still loading.");
@@ -1486,6 +1536,7 @@ fn refresh_command(state: &mut AppState) -> Vec<Effect> {
             state.tracks.loading = true;
             vec![Effect::FetchTracks { context, offset: 0 }]
         }
+        (Pane::Tracks, View::Settings(_)) => vec![],
     }
 }
 
@@ -1660,6 +1711,7 @@ fn under_cursor(state: &AppState) -> Result<Edit, String> {
             }
             None => None,
         },
+        (Pane::Tracks, View::Settings(_)) => None,
     };
     picked.ok_or_else(|| "Put the cursor on what to remove first.".into())
 }
@@ -1710,7 +1762,7 @@ fn not_saved(album: &str) -> String {
 fn open_artist_page(state: &AppState) -> Option<model::Artist> {
     match &state.view {
         View::Artist(p) => Some(model::Artist { uri: p.uri.clone(), name: p.name.clone() }),
-        View::Tracks => None,
+        View::Tracks | View::Settings(_) => None,
     }
 }
 
@@ -1823,6 +1875,7 @@ fn album_target(state: &AppState) -> Option<model::Album> {
                 uri,
             })
         }
+        View::Settings(_) => None,
     }
 }
 

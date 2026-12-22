@@ -23,13 +23,14 @@ use librespot::core::spotify_id::SpotifyId;
 use librespot::core::SpotifyUri;
 use librespot::oauth::OAuthClientBuilder;
 use librespot::playback::audio_backend;
-use librespot::playback::config::{AudioFormat, PlayerConfig};
+use librespot::playback::config::{AudioFormat, Bitrate, PlayerConfig};
 use librespot::playback::mixer::{self, Mixer, MixerConfig};
 use librespot::playback::player::{Player as LibrespotPlayer, PlayerEvent, PlayerEventChannel};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::app::model::{Connection, Uri};
 use crate::app::ports::{Player, PortError, PortResult};
+use crate::app::settings::{Quality, Settings};
 use crate::app::Action;
 
 use super::paths::config_dir;
@@ -150,7 +151,10 @@ fn watch_connection(controller: &Arc<Controller>) {
 /// Start playback: connect the session (first run logs in via the browser;
 /// later runs reuse cached credentials), build the player, and hand back a
 /// controller plus the player's event stream.
-pub async fn start(tx: UnboundedSender<Action>) -> Result<(Arc<Controller>, PlayerEventChannel)> {
+pub async fn start(
+    tx: UnboundedSender<Action>,
+    settings: &Settings,
+) -> Result<(Arc<Controller>, PlayerEventChannel)> {
     let cache_dir = config_dir()?.join("librespot");
     let cache = Cache::new(Some(cache_dir), None, None, None).context("init librespot cache")?;
 
@@ -171,15 +175,19 @@ pub async fn start(tx: UnboundedSender<Action>) -> Result<(Arc<Controller>, Play
     let mixer_fn = mixer::find(None).ok_or_else(|| anyhow!("no mixer"))?;
     let mixer = mixer_fn(MixerConfig::default()).map_err(|e| anyhow!("mixer init failed: {e}"))?;
 
+    let bitrate = match settings.quality {
+        Quality::Kbps160 => Bitrate::Bitrate160,
+        Quality::Kbps320 => Bitrate::Bitrate320,
+    };
     let player = LibrespotPlayer::new(
-        PlayerConfig::default(),
+        PlayerConfig { bitrate, ..Default::default() },
         session.clone(),
         mixer.get_soft_volume(),
         move || backend(None, AudioFormat::default()),
     );
 
-    // It opens at half; the app starts at 100%.
-    mixer.set_volume(u16::MAX);
+    // It opens at half.
+    mixer.set_volume(mixer_volume(settings.volume));
 
     let events = player.get_player_event_channel();
     let controller = Arc::new(Controller {
@@ -224,6 +232,11 @@ pub fn forward_player_events(mut events: PlayerEventChannel, tx: UnboundedSender
     });
 }
 
+/// 0..=100 on the mixer's own scale.
+fn mixer_volume(percent: u8) -> u16 {
+    (u32::from(percent) * u32::from(u16::MAX) / 100) as u16
+}
+
 fn track_id(uri: &str) -> Option<SpotifyId> {
     let id = uri.rsplit(':').next().unwrap_or(uri);
     SpotifyId::from_base62(id).ok()
@@ -251,7 +264,7 @@ impl Player for Controller {
         Ok(())
     }
     async fn set_volume(&self, volume: u8) -> PortResult<()> {
-        self.mixer.set_volume((volume as u32 * u16::MAX as u32 / 100) as u16);
+        self.mixer.set_volume(mixer_volume(volume));
         Ok(())
     }
     /// R: a fresh session now, even if the current one looks alive.

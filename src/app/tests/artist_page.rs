@@ -42,7 +42,7 @@ pub(super) fn on_artist_page(releases: Vec<model::Release>, total: u32) -> AppSt
 fn artist_page(s: &AppState) -> &ArtistPage {
     match &s.view {
         View::Artist(p) => p,
-        View::Tracks => panic!("not on an artist page"),
+        _ => panic!("not on an artist page"),
     }
 }
 

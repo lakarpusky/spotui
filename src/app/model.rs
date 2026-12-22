@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 pub type Uri = String;
 
 /// Sentinel context for the user's saved tracks ("Liked Songs"), which isn't a
@@ -92,7 +94,7 @@ pub struct Playlist {
     pub owned: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RepeatMode {
     #[default]
     Off,

@@ -18,7 +18,9 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time;
 
 use crate::adapters::find::read_added;
+use crate::adapters::settings;
 use crate::app::ports::{Player, SpotifyApi, PAGE};
+use crate::app::settings::Settings;
 use crate::app::state::Overlay;
 use crate::app::{bootstrap_effects, reduce, Action, AppState, Effect};
 use crate::gate::{RateGate, BACKGROUND, MAX_RETRY_WAIT};
@@ -66,6 +68,8 @@ pub struct Runtime {
     tx: UnboundedSender<Action>,
     gate: Arc<RateGate>,
     viewports: render::Viewports,
+    /// As last written to disk.
+    saved: Settings,
 }
 
 impl Runtime {
@@ -74,8 +78,10 @@ impl Runtime {
         player: Arc<dyn Player>,
         tx: UnboundedSender<Action>,
         gate: Arc<RateGate>,
+        settings: Settings,
     ) -> Self {
-        Self { state: AppState::new(), api, player, tx, gate, viewports: Default::default() }
+        let state = AppState::with_settings(settings.clone());
+        Self { state, api, player, tx, gate, viewports: Default::default(), saved: settings }
     }
 
     pub async fn run(
@@ -129,7 +135,8 @@ impl Runtime {
                 }
                 _ = tick.tick() => {
                     waited += idle.elapsed();
-                    self.apply(Action::Tick)
+                    self.apply(Action::Tick);
+                    self.save_settings();
                 }
             }
 
@@ -139,7 +146,21 @@ impl Runtime {
             terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports))?;
             self.sync_columns();
         }
+        self.save_settings();
         Ok(())
+    }
+
+    /// On each tick rather than each change, so a held volume key writes a few
+    /// times a second at most.
+    fn save_settings(&mut self) {
+        let now = self.state.settings();
+        if now == self.saved {
+            return;
+        }
+        if let Err(e) = settings::path().and_then(|path| settings::save(&path, &now)) {
+            tracing::warn!(%e, "couldn't save the settings");
+        }
+        self.saved = now;
     }
 
     /// Up/down on the artist grid need its width, known only from the last draw.

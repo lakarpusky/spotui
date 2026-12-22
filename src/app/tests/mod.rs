@@ -19,6 +19,7 @@ mod go;
 mod library;
 mod playback;
 mod search;
+mod settings;
 
 const CTX: &str = "spotify:playlist:ctx";
 

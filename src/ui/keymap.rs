@@ -38,9 +38,9 @@ fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
         Char(' ') => Action::TogglePlay,
         Char('n') => Action::Next,
         Char('p') => Action::Previous,
-        // The artist page is a grid of cards, so left/right move between them.
-        Left | Char('h') if on_grid(state) => Action::MoveAcross(-1),
-        Right | Char('l') if on_grid(state) => Action::MoveAcross(1),
+        // Between an artist page's cards, or a setting's values.
+        Left | Char('h') if takes_across(state) => Action::MoveAcross(-1),
+        Right | Char('l') if takes_across(state) => Action::MoveAcross(1),
         Left | Char('h') => Action::SeekBy(-5),
         Right | Char('l') => Action::SeekBy(5),
         Char('+') | Char('=') => Action::VolumeBy(5),
@@ -58,8 +58,9 @@ fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
     })
 }
 
-fn on_grid(state: &AppState) -> bool {
-    state.focus == Pane::Tracks && matches!(state.view, View::Artist(_))
+/// Left/right belong to the page shown instead of seeking.
+fn takes_across(state: &AppState) -> bool {
+    state.focus == Pane::Tracks && matches!(state.view, View::Artist(_) | View::Settings(_))
 }
 
 fn search_keys(key: KeyEvent, category: SearchCategory) -> Option<Action> {

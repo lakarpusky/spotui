@@ -55,7 +55,7 @@ Esc / ⌫     back to the artist page an album was opened from, or the list :go 
 < > (, .)   shrink / grow the focused side pane
 Space       play / pause
 n / p       next / previous (p does nothing on the first track)
-← → (h l)   seek ∓5s (on an artist page: move between albums)
+← → (h l)   seek ∓5s (on an artist page: move between albums; in the settings: change the value)
 + / -       volume ±5 (spotui's own, apart from the system volume)
 s / r       shuffle / repeat (off → context → track)
 R           fresh connection to Spotify (logs in again in the browser if the saved login was rejected)
@@ -82,6 +82,7 @@ remove song:<name> in:<playlist>   out of one of your own playlists
                 only what you added can be removed; a playlist takes a second Enter, since that deletes it
 go:artist / go:album   open the artist or album of the song under the cursor (Esc comes back to it)
 refresh         load again what the active panel couldn't load (every 30 s at most)
+settings        shuffle, repeat, library width and audio quality, on a page (Esc closes it)
 vol <0-100>     set volume
 play / pause
 shuffle / repeat
@@ -109,11 +110,13 @@ src/
     reducer.rs    reduce(): (state, action) -> Vec<Effect>, pure & sync
     lookup.rs     finding something added by its name (:remove album:<name> …)
     filter.rs     every filter: release types, names, the : filter commands
+    settings.rs   what's kept between runs, and the settings page
   adapters/
     api.rs        Web API calls, minimal Wire* structs
     auth.rs       Web API OAuth + authed HTTP (reqwest)
     disk_cache.rs Web API answers kept on disk, with freshness rules
     player.rs     in-process librespot player
+    settings.rs   settings.json, read at startup and written as it changes
   ui/             ratatui rendering + key mapping (pure)
   runtime.rs      owns AppState, drains one action channel, dispatches effects
   main.rs         terminal setup/teardown, wiring
@@ -172,4 +175,7 @@ full breakdown is in `tasks/00-product.md`.
   10, up to 1000.
 - One Spotify app serves up to 5 accounts (added under User Management).
 - The volume is spotui's own: it doesn't move the system volume, or follow it.
+- The volume and the settings are kept between runs in
+  `~/.config/spotui/settings.json`. Audio quality (160 or 320 kbps, 160 unless
+  changed) applies from the next start.
 - Built on **librespot 0.8**. No user queue yet.

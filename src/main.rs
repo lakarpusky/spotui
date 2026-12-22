@@ -22,6 +22,7 @@ use ratatui::Terminal;
 use tokio::sync::mpsc;
 
 use app::ports::{Player, SpotifyApi};
+use app::settings::Settings;
 use runtime::Runtime;
 
 type Backend = (Arc<dyn SpotifyApi>, Arc<dyn Player>, Option<String>);
@@ -34,12 +35,13 @@ async fn main() -> Result<()> {
     // Build the backend before touching the terminal, so any browser login
     // prompt isn't hidden behind the alternate screen.
     let gate = Arc::new(gate::RateGate::new());
-    let (api, player, initial_context) = build_backend(tx.clone(), gate.clone()).await?;
+    let settings = adapters::settings::load(&adapters::settings::path()?);
+    let (api, player, initial_context) = build_backend(tx.clone(), gate.clone(), &settings).await?;
 
     let mut terminal = setup_terminal()?;
     install_panic_hook();
 
-    let runtime = Runtime::new(api, player, tx, gate);
+    let runtime = Runtime::new(api, player, tx, gate, settings);
     let result = runtime.run(&mut terminal, rx, initial_context).await;
 
     restore_terminal(&mut terminal)?;
@@ -61,7 +63,11 @@ fn init_tracing() {
         .try_init();
 }
 
-async fn build_backend(tx: mpsc::UnboundedSender<app::Action>, gate: Arc<gate::RateGate>) -> Result<Backend> {
+async fn build_backend(
+    tx: mpsc::UnboundedSender<app::Action>,
+    gate: Arc<gate::RateGate>,
+    settings: &Settings,
+) -> Result<Backend> {
     use adapters::api::LiveApi;
     use adapters::{auth, player};
     use app::model::LIKED_URI;
@@ -75,7 +81,7 @@ async fn build_backend(tx: mpsc::UnboundedSender<app::Action>, gate: Arc<gate::R
     let web = auth::login(&client_id, gate).await?;
     // Own the playback: drive librespot's player directly and advance on its
     // end-of-track events, rather than remote-controlling a Connect device.
-    let (controller, events) = player::start(tx.clone()).await?;
+    let (controller, events) = player::start(tx.clone(), settings).await?;
     player::forward_player_events(events, tx, controller.clone());
 
     let api: Arc<dyn SpotifyApi> = Arc::new(LiveApi::new(web));

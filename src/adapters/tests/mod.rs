@@ -4,3 +4,4 @@ mod disk_cache;
 mod find;
 mod pages;
 mod releases;
+mod settings;

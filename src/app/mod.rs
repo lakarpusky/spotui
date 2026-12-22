@@ -4,6 +4,7 @@ pub mod lookup;
 pub mod model;
 pub mod ports;
 pub mod reducer;
+pub mod settings;
 pub mod state;
 #[cfg(test)]
 mod tests;

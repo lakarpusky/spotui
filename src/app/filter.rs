@@ -218,6 +218,7 @@ fn set_name(state: &mut AppState, name: &str) -> Vec<Effect> {
                 state.tracks_filter = name.to_string();
                 state.tracks.move_matching(name, 0);
             }
+            View::Settings(_) => set_error(state, "There's nothing to filter on this page.".into()),
         },
     }
     vec![]

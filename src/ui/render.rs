@@ -9,7 +9,8 @@ use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::model::{Connection, Cover, Loadable, SearchCategory};
+use crate::app::model::{Connection, Cover, Loadable, RepeatMode, SearchCategory};
+use crate::app::settings::{Quality, Row, SettingsPage};
 use crate::app::state::{ArtistPage, Overlay, Pane, View};
 use crate::app::AppState;
 
@@ -134,7 +135,8 @@ fn open_item(state: &AppState) -> Option<&str> {
     }
     match &state.view {
         View::Artist(page) => Some(&page.uri),
-        View::Tracks => state.active_context.as_deref(),
+        View::Settings(SettingsPage { artist: Some(uri), .. }) => Some(uri),
+        View::Tracks | View::Settings(_) => state.active_context.as_deref(),
     }
 }
 
@@ -256,6 +258,7 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
     let focused = state.focus == Pane::Tracks;
     let title = match &state.view {
         View::Artist(page) => format!("[2] {}", artist_title(state, page)),
+        View::Settings(_) => "[2] SETTINGS".into(),
         View::Tracks => {
             let total = state.tracks.total.max(state.tracks.items.len() as u32);
             let dur = fmt_duration(state.tracks_duration);
@@ -282,9 +285,58 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
     match &state.view {
         View::Artist(page) => artist_page(f, list_area, state, page, &mut view.artist, &mut view.artist_cols),
         View::Tracks => track_list(f, list_area, state, &mut view.tracks),
+        View::Settings(page) => settings_page(f, list_area, state, page),
     }
     now_playing_bar(f, np_area, state);
     list_area
+}
+
+/// One row per setting: its name, then its value, or every choice with the
+/// current one in green.
+fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPage) {
+    const NAME_W: usize = 17;
+    let choice = |text: &'static str, on: bool| Span::styled(text, if on { theme::green() } else { theme::dim() });
+    let dot = || Span::styled(" · ", theme::dim());
+    let lines: Vec<Line> = Row::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let (name, value) = match row {
+                Row::Shuffle => {
+                    let on = state.playback.shuffle;
+                    ("Shuffle", vec![choice(if on { "on" } else { "off" }, on)])
+                }
+                Row::Repeat => {
+                    let is = |mode| state.playback.repeat == mode;
+                    let modes = vec![
+                        choice("off", is(RepeatMode::Off)),
+                        dot(),
+                        choice("list", is(RepeatMode::Context)),
+                        dot(),
+                        choice("song", is(RepeatMode::Track)),
+                    ];
+                    ("Repeat", modes)
+                }
+                Row::LibraryWidth => ("Library width", vec![Span::styled(state.lib_width.to_string(), theme::green())]),
+                Row::Quality => {
+                    let is = |quality| state.quality == quality;
+                    let rates = vec![
+                        choice("160", is(Quality::Kbps160)),
+                        dot(),
+                        choice("320", is(Quality::Kbps320)),
+                        Span::styled(" kbps", theme::dim()),
+                    ];
+                    ("Audio quality", rates)
+                }
+            };
+            let cursor = state.focus == Pane::Tracks && i == page.selected;
+            let style = if cursor { theme::selected() } else { theme::white() };
+            let mut spans = vec![Span::styled(cell(name, NAME_W), style)];
+            spans.extend(value);
+            Line::from(spans)
+        })
+        .collect();
+    f.render_widget(Paragraph::new(lines), area);
 }
 
 /// The track list with its column header.
@@ -587,8 +639,10 @@ fn legend_keys(state: &AppState) -> Vec<(&'static str, &'static str)> {
         && state.active_context.is_some()
         && state.active_context == state.playing_context;
 
+    let on_settings = state.focus == Pane::Tracks && matches!(state.view, View::Settings(_));
+
     let mut keys = Vec::new();
-    if !state.back.is_empty() {
+    if !state.back.is_empty() || matches!(state.view, View::Settings(_)) {
         keys.push(("Esc", "Back"));
     }
     if state.playing_context.is_some() && !playing_shown {
@@ -596,6 +650,8 @@ fn legend_keys(state: &AppState) -> Vec<(&'static str, &'static str)> {
     }
     if on_artist {
         keys.extend([("⏎", "Open"), ("^⏎", "Play")]);
+    } else if on_settings {
+        keys.push(("←/→", "Change"));
     } else {
         keys.push(("⏎", "Play"));
     }
