@@ -9,6 +9,9 @@ use crate::app::state::{Overlay, Pane, View};
 use crate::app::{Action, AppState};
 
 pub fn resolve(state: &AppState, key: KeyEvent) -> Option<Action> {
+    if ctrl(key, 'c') {
+        return Some(Action::Quit);
+    }
     match &state.overlay {
         Overlay::Search { category, .. } => search_keys(key, *category),
         Overlay::Command { .. } => command_keys(key),
@@ -53,7 +56,6 @@ fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
         Char('/') => Action::OpenSearch,
         Char(':') => Action::OpenCommand,
         Char('?') => Action::ToggleKeys,
-        _ if ctrl(key, 'c') => Action::Quit,
         _ => return None,
     })
 }
