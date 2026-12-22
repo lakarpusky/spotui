@@ -74,7 +74,7 @@ add <playlist>  add the song under the cursor to a playlist, by its name or the 
 like            like the picked song (else the one playing)
 save            save the album picked on an artist page, or the open one
 follow          follow the artist page shown
-remove          remove what's under the cursor in the active panel: a playlist, album or artist, a song, an album on an artist page; inside an album, that album
+remove          remove what's under the cursor in the active panel: a playlist, album or artist, a song, an album on an artist page; inside an album, that album; inside an empty playlist, that playlist
 remove <name>   remove a playlist by its full name (any case), from anywhere
 remove album:<name> / artist:<name>   by full name, wherever the cursor is
 remove song:<name>                 the same, out of Liked Songs

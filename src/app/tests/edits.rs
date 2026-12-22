@@ -173,6 +173,20 @@ fn remove_inside_an_album_takes_the_album_wherever_the_cursor_is() {
 }
 
 #[test]
+fn remove_inside_a_playlist_takes_the_playlist_only_when_its_known_to_be_empty() {
+    let mut s = in_playlist(&[]);
+    s.tracks = Paged::default();
+    s.tracks.loading = true;
+    refuses(&mut s, "remove", "Put the cursor on a song first.");
+    reduce(&mut s, Action::PortFailed(Effect::FetchTracks { context: P.into(), offset: 0 }, "offline".into()));
+    refuses(&mut s, "remove", "Put the cursor on a song first.");
+
+    s.tracks.absorb(page(vec![], 0));
+    asks(&mut s, "remove", "Press Enter again to delete “Mix”, or Esc to cancel.");
+    assert!(matches!(edits(&reduce(&mut s, Action::SubmitCommand))[..], [Edit::Remove(p)] if p.uri == P));
+}
+
+#[test]
 fn an_album_goes_only_if_saved() {
     let a = "spotify:album:a";
     let mut s = on_a_card();

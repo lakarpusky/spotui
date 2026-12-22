@@ -1592,7 +1592,8 @@ fn remove_found(state: &mut AppState, lookup: &Lookup, mut found: Vec<Edit>) -> 
 
 /// What `:remove` alone takes: the row, song or card under the cursor in the
 /// active panel. An album's songs aren't the user's to remove, so inside one
-/// it's the album.
+/// it's the album; and an empty playlist has no song to take, so it's the
+/// playlist.
 fn under_cursor(state: &AppState) -> Result<Edit, String> {
     let picked = match (state.focus, &state.view) {
         (Pane::Library, _) => {
@@ -1606,7 +1607,14 @@ fn under_cursor(state: &AppState) -> Result<Edit, String> {
         (Pane::Tracks, View::Artist(_)) => album_target(state).map(Edit::Unsave),
         (Pane::Tracks, View::Tracks) => match state.active_context.as_deref() {
             Some(open) if open.starts_with("spotify:album:") => album_target(state).map(Edit::Unsave),
-            Some(open) => Some(song_out_of(state, open)?),
+            Some(open) => {
+                // Still loading or failed isn't empty.
+                let empty = state.tracks.items.is_empty() && !state.tracks.loading && !state.tracks.failed;
+                match state.playlists.items.iter().find(|p| empty && p.uri == open) {
+                    Some(p) => Some(Edit::Remove(p.clone())),
+                    None => Some(song_out_of(state, open)?),
+                }
+            }
             None => None,
         },
     };
