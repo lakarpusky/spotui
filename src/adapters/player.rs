@@ -15,7 +15,6 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use librespot::core::authentication::Credentials;
-use librespot::core::cache::Cache;
 use librespot::core::config::SessionConfig;
 use librespot::core::error::ErrorKind;
 use librespot::core::session::Session;
@@ -26,6 +25,7 @@ use librespot::playback::audio_backend;
 use librespot::playback::config::{AudioFormat, Bitrate, PlayerConfig};
 use librespot::playback::mixer::{self, Mixer, MixerConfig};
 use librespot::playback::player::{Player as LibrespotPlayer, PlayerEvent, PlayerEventChannel};
+use librespot::protocol::authentication::AuthenticationType;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::app::model::{Connection, Uri};
@@ -33,7 +33,7 @@ use crate::app::ports::{Player, PortError, PortResult};
 use crate::app::settings::{Quality, Settings};
 use crate::app::Action;
 
-use super::paths::config_dir;
+use super::vault::Vault;
 
 /// librespot's keymaster id — the only client Spotify's access point accepts for
 /// streaming. Accepts any 127.0.0.1 loopback redirect, so no app registration.
@@ -49,7 +49,7 @@ pub struct Controller {
     /// The streaming connection. Replaced whenever it drops.
     session: Mutex<Session>,
     /// Holds the saved login used to reconnect.
-    cache: Cache,
+    vault: Arc<Vault>,
     /// One reconnect at a time.
     reconnecting: tokio::sync::Mutex<()>,
     /// The automatic attempts failed; only R tries again.
@@ -80,7 +80,7 @@ impl Controller {
     /// and Spotify rejected them, through the browser. Errors are messages
     /// for the user.
     async fn new_session(&self, allow_login: bool) -> Result<(), String> {
-        let saved = self.cache.credentials().filter(|_| !self.needs_login.load(Relaxed));
+        let saved = self.vault.streaming().filter(|_| !self.needs_login.load(Relaxed));
         let credentials = match saved {
             Some(c) => c,
             None if allow_login => match keymaster_login().await {
@@ -89,8 +89,8 @@ impl Controller {
             },
             None => return Err(LOGIN_REJECTED.into()),
         };
-        let session = Session::new(SessionConfig::default(), Some(self.cache.clone()));
-        if let Err(e) = session.connect(credentials, true).await {
+        let session = Session::new(SessionConfig::default(), None);
+        if let Err(e) = session.connect(credentials, false).await {
             tracing::warn!(%e, "streaming connect failed");
             if e.kind == ErrorKind::PermissionDenied {
                 self.needs_login.store(true, Relaxed);
@@ -100,6 +100,7 @@ impl Controller {
                 "Can't reach Spotify's streaming servers ({e}), so songs can't play. Check your internet connection, then press R to reconnect."
             ));
         }
+        self.vault.save_streaming(reusable_login(&session));
         self.needs_login.store(false, Relaxed);
         self.gave_up.store(false, Relaxed);
         self.player.set_session(session.clone());
@@ -151,19 +152,18 @@ fn watch_connection(controller: &Arc<Controller>) {
 /// Start playback: connect the session (first run logs in via the browser;
 /// later runs reuse cached credentials), build the player, and hand back a
 /// controller plus the player's event stream.
-pub async fn start(tx: UnboundedSender<Action>, settings: &Settings) -> Result<(Arc<Controller>, PlayerEventChannel)> {
-    let cache_dir = config_dir()?.join("librespot");
-    let cache = Cache::new(Some(cache_dir), None, None, None).context("init librespot cache")?;
-
-    let cached = cache.credentials();
-    let session = Session::new(SessionConfig::default(), Some(cache.clone()));
-
-    let credentials = match cached {
+pub async fn start(
+    tx: UnboundedSender<Action>,
+    settings: &Settings,
+    vault: Arc<Vault>,
+) -> Result<(Arc<Controller>, PlayerEventChannel)> {
+    let session = Session::new(SessionConfig::default(), None);
+    let credentials = match vault.streaming() {
         Some(c) => c,
         None => Credentials::with_access_token(keymaster_login().await?),
     };
-    // store=true caches reusable credentials for silent re-login next run.
-    session.connect(credentials, true).await.map_err(|e| anyhow!("session connect failed: {e}"))?;
+    session.connect(credentials, false).await.map_err(|e| anyhow!("session connect failed: {e}"))?;
+    vault.save_streaming(reusable_login(&session));
 
     let backend = audio_backend::find(None).ok_or_else(|| anyhow!("no audio backend"))?;
     let mixer_fn = mixer::find(None).ok_or_else(|| anyhow!("no mixer"))?;
@@ -188,7 +188,7 @@ pub async fn start(tx: UnboundedSender<Action>, settings: &Settings) -> Result<(
         player,
         mixer,
         session: Mutex::new(session),
-        cache,
+        vault,
         reconnecting: tokio::sync::Mutex::new(()),
         gave_up: AtomicBool::new(false),
         needs_login: AtomicBool::new(false),
@@ -224,6 +224,15 @@ pub fn forward_player_events(mut events: PlayerEventChannel, tx: UnboundedSender
             }
         }
     });
+}
+
+/// What Spotify gave the session to log in with next time, without a browser.
+fn reusable_login(session: &Session) -> Credentials {
+    Credentials {
+        username: Some(session.username()),
+        auth_type: AuthenticationType::AUTHENTICATION_STORED_SPOTIFY_CREDENTIALS,
+        auth_data: session.auth_data(),
+    }
 }
 
 /// 0..=100 on the mixer's own scale.

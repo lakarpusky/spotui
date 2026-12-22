@@ -1,4 +1,5 @@
-//! Where spotui keeps cached credentials and its log.
+//! Where spotui keeps its cache, settings and log. The logins are in the
+//! system keychain (`vault`).
 
 use std::path::PathBuf;
 
@@ -11,5 +12,8 @@ pub fn config_dir() -> Result<PathBuf> {
     dir.push(".config");
     dir.push("spotui");
     std::fs::create_dir_all(&dir)?;
+    // Yours only: it holds what you listen to.
+    #[cfg(unix)]
+    let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     Ok(dir)
 }

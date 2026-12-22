@@ -26,6 +26,7 @@ use crate::gate::RateGate;
 use super::disk_cache::{DiskCache, Fresh};
 
 use super::paths::config_dir;
+use super::vault::Vault;
 
 pub const WEB_REDIRECT: &str = "http://127.0.0.1:8889/login";
 pub const API_BASE: &str = "https://api.spotify.com/v1";
@@ -44,15 +45,11 @@ pub const WEB_SCOPES: &[&str] = &[
     "user-follow-modify",
 ];
 
-const KEYRING_SERVICE: &str = "spotui";
-const KEYRING_USER: &str = "refresh_token";
-
-pub async fn login(client_id: &str, gate: Arc<RateGate>) -> Result<Arc<WebAuth>> {
+pub async fn login(client_id: &str, gate: Arc<RateGate>, vault: Arc<Vault>) -> Result<Arc<WebAuth>> {
     let dir = config_dir()?;
-    let cache = dir.join("web.json");
-    let token = reuse_or_login(client_id, &cache).await?;
-    save_refresh(&cache, &token.refresh_token);
-    let auth = Arc::new(WebAuth::new(client_id.to_string(), token, &dir, gate));
+    let token = reuse_or_login(client_id, &vault).await?;
+    vault.save_refresh_token(&token.refresh_token);
+    let auth = Arc::new(WebAuth::new(client_id.to_string(), token, &dir, gate, vault));
     keep_fresh(&auth);
     Ok(auth)
 }
@@ -79,16 +76,13 @@ fn keep_fresh(auth: &Arc<WebAuth>) {
     });
 }
 
-/// A cached refresh token means a silent token mint; otherwise, the browser.
-/// Prefers the system keyring; falls back to the plaintext file.
-async fn reuse_or_login(client_id: &str, cache: &PathBuf) -> Result<OAuthToken> {
+/// A saved refresh token means a silent token mint; otherwise, the browser.
+async fn reuse_or_login(client_id: &str, vault: &Vault) -> Result<OAuthToken> {
     // A refresh keeps the scopes of the login it came from, so a new scope
     // needs a browser login once.
-    if has_every_scope(cache) {
-        if let Some(refresh) = load_refresh(cache) {
-            if let Ok(tok) = refresh_token(client_id, &refresh).await {
-                return Ok(tok);
-            }
+    if let Some(refresh) = vault.refresh_token(WEB_SCOPES) {
+        if let Ok(tok) = refresh_token(client_id, &refresh).await {
+            return Ok(tok);
         }
     }
     let client = OAuthClientBuilder::new(client_id, WEB_REDIRECT, WEB_SCOPES.to_vec())
@@ -99,22 +93,8 @@ async fn reuse_or_login(client_id: &str, cache: &PathBuf) -> Result<OAuthToken> 
         .get_access_token_async()
         .await
         .context("Web API login failed — check your client id and that the redirect URI is registered")?;
-    write_cache(cache, &tok.refresh_token, WEB_SCOPES);
+    vault.save_web_login(&tok.refresh_token, WEB_SCOPES);
     Ok(tok)
-}
-
-/// The saved login was granted every scope in `WEB_SCOPES`.
-fn has_every_scope(path: &PathBuf) -> bool {
-    let granted: Vec<String> = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| serde_json::from_value(v.get("scopes")?.clone()).ok())
-        .unwrap_or_default();
-    WEB_SCOPES.iter().all(|s| granted.iter().any(|g| g == s))
-}
-
-fn write_cache(path: &PathBuf, refresh: &str, scopes: &[&str]) {
-    let _ = std::fs::write(path, serde_json::json!({ "refresh_token": refresh, "scopes": scopes }).to_string());
 }
 
 async fn refresh_token(client_id: &str, refresh: &str) -> Result<OAuthToken> {
@@ -124,38 +104,10 @@ async fn refresh_token(client_id: &str, refresh: &str) -> Result<OAuthToken> {
     client.refresh_token_async(refresh).await.map_err(|e| anyhow!("{e}"))
 }
 
-fn load_refresh(path: &PathBuf) -> Option<String> {
-    // Prefer keyring.
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
-        if let Ok(token) = entry.get_password() {
-            if !token.is_empty() {
-                return Some(token);
-            }
-        }
-    }
-    // Fallback to file.
-    let s = std::fs::read_to_string(path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
-    v.get("refresh_token").and_then(|r| r.as_str()).map(String::from)
-}
-
-fn save_refresh(path: &PathBuf, refresh: &str) {
-    if refresh.is_empty() {
-        return;
-    }
-    // Prefer keyring; always write the file as a fallback. A refresh keeps the
-    // login's scopes.
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
-        let _ = entry.set_password(refresh);
-    }
-    let scopes: Vec<&str> = WEB_SCOPES.iter().copied().filter(|_| has_every_scope(path)).collect();
-    write_cache(path, refresh, &scopes);
-}
-
 pub struct WebAuth {
     http: Client,
     client_id: String,
-    cache: PathBuf,
+    vault: Arc<Vault>,
     token: RwLock<String>,
     refresh_token: RwLock<String>,
     expires: RwLock<SystemTime>,
@@ -274,7 +226,13 @@ fn blocked(endpoint: &str, left: Duration) -> PortError {
 
 impl WebAuth {
     /// Keeps its files in `dir`.
-    pub(super) fn new(client_id: String, token: OAuthToken, dir: &Path, gate: Arc<RateGate>) -> Self {
+    pub(super) fn new(
+        client_id: String,
+        token: OAuthToken,
+        dir: &Path,
+        gate: Arc<RateGate>,
+        vault: Arc<Vault>,
+    ) -> Self {
         let blocks_file = dir.join("rate_limits.json");
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(8))
@@ -284,7 +242,7 @@ impl WebAuth {
         Self {
             http,
             client_id,
-            cache: dir.join("web.json"),
+            vault,
             expires: RwLock::new(expiry(&token)),
             token: RwLock::new(token.access_token),
             refresh_token: RwLock::new(token.refresh_token),
@@ -482,7 +440,7 @@ impl WebAuth {
         *self.token.write().await = tok.access_token;
         if !tok.refresh_token.is_empty() {
             *self.refresh_token.write().await = tok.refresh_token.clone();
-            save_refresh(&self.cache, &tok.refresh_token);
+            self.vault.save_refresh_token(&tok.refresh_token);
         }
         Ok(())
     }

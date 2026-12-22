@@ -1,0 +1,124 @@
+//! Both Spotify logins (Web API and streaming), kept in the system keychain
+//! and nowhere else. One entry holds both, so macOS asks for permission once.
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use keyring::Entry;
+use librespot::core::authentication::Credentials;
+use serde::{Deserialize, Serialize};
+
+/// No `Debug`: it must never reach the log.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Login {
+    refresh_token: Option<String>,
+    /// What the Web API login was granted; a refresh keeps it.
+    scopes: Vec<String>,
+    streaming: Option<Credentials>,
+}
+
+pub struct Vault {
+    /// `None`: no keychain here, so the logins last until spotui quits.
+    entry: Option<Entry>,
+    login: Mutex<Login>,
+}
+
+/// spotui's own entry in the system keychain.
+pub fn system_entry() -> keyring::Result<Entry> {
+    Entry::new("spotui", "login")
+}
+
+impl Vault {
+    /// Reads the keychain once. Logins that older versions left in files in
+    /// `dir` move into it.
+    pub fn open(entry: Option<Entry>, dir: &Path) -> Self {
+        let stored = entry.as_ref().map(Entry::get_password);
+        let login = match stored {
+            Some(Ok(json)) => serde_json::from_str(&json).unwrap_or_default(),
+            Some(Err(keyring::Error::NoEntry)) | None => Login::default(),
+            Some(Err(e)) => {
+                tracing::warn!(%e, "couldn't read the keychain");
+                Login::default()
+            }
+        };
+        let vault = Self { entry, login: Mutex::new(login) };
+        vault.move_in(dir);
+        vault
+    }
+
+    /// The old files go only once the keychain has what they held.
+    fn move_in(&self, dir: &Path) {
+        let (web, streaming) = (dir.join("web.json"), dir.join("librespot").join("credentials.json"));
+        let read = |file: &Path| std::fs::read(file).ok();
+        let (old_web, old_streaming) = (read(&web), read(&streaming));
+        if old_web.is_none() && old_streaming.is_none() {
+            return;
+        }
+        let saved = self.change(|login| {
+            if let Some(old) = old_web.and_then(|b| serde_json::from_slice::<Login>(&b).ok()) {
+                if login.refresh_token.is_none() {
+                    (login.refresh_token, login.scopes) = (old.refresh_token, old.scopes);
+                }
+            }
+            if login.streaming.is_none() {
+                login.streaming = old_streaming.and_then(|b| serde_json::from_slice(&b).ok());
+            }
+        });
+        if saved {
+            let _ = std::fs::remove_file(web);
+            let _ = std::fs::remove_file(&streaming);
+            // Only if nothing else is in it.
+            let _ = std::fs::remove_dir(dir.join("librespot"));
+            tracing::info!("moved the saved logins into the keychain");
+        }
+    }
+
+    /// The Web API login, if it was granted every one of `scopes`.
+    pub fn refresh_token(&self, scopes: &[&str]) -> Option<String> {
+        let login = self.login.lock().ok()?;
+        let granted = scopes.iter().all(|s| login.scopes.iter().any(|g| g == s));
+        login.refresh_token.clone().filter(|_| granted)
+    }
+
+    pub fn save_web_login(&self, refresh: &str, scopes: &[&str]) {
+        self.change(|login| {
+            login.refresh_token = Some(refresh.to_string());
+            login.scopes = scopes.iter().map(|s| s.to_string()).collect();
+        });
+    }
+
+    /// Spotify may hand out a new refresh token with each access token.
+    pub fn save_refresh_token(&self, refresh: &str) {
+        if !refresh.is_empty() {
+            self.change(|login| login.refresh_token = Some(refresh.to_string()));
+        }
+    }
+
+    pub fn streaming(&self) -> Option<Credentials> {
+        self.login.lock().ok()?.streaming.clone()
+    }
+
+    pub fn save_streaming(&self, credentials: Credentials) {
+        self.change(|login| login.streaming = Some(credentials));
+    }
+
+    /// False if the keychain doesn't have it. Never written to a file instead.
+    fn change(&self, edit: impl FnOnce(&mut Login)) -> bool {
+        let Ok(mut login) = self.login.lock() else { return false };
+        let before = login.clone();
+        edit(&mut login);
+        let Some(entry) = &self.entry else { return false };
+        if *login == before {
+            return true;
+        }
+        let saved = serde_json::to_string(&*login).map_err(|e| e.to_string());
+        match saved.and_then(|json| entry.set_password(&json).map_err(|e| e.to_string())) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(%e, "couldn't save the login in the keychain; the next start will ask for it");
+                false
+            }
+        }
+    }
+}

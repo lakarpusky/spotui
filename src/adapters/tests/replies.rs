@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use crate::adapters::api::{releases_query, tracks_query, LiveApi};
 use crate::adapters::auth::{cache_key, WebAuth};
 use crate::adapters::disk_cache::{DiskCache, Fresh};
+use crate::adapters::vault::Vault;
 use crate::app::model::{ReleaseKind, SearchCategory, SearchResults, LIKED_URI};
 use crate::app::ports::{PortResult, SpotifyApi, PAGE};
 use crate::gate::RateGate;
@@ -59,7 +60,13 @@ impl Replies {
             token_type: String::new(),
             scopes: vec![],
         };
-        LiveApi::new(Arc::new(WebAuth::new(String::new(), token, &self.dir, Arc::new(RateGate::new()))))
+        LiveApi::new(Arc::new(WebAuth::new(
+            String::new(),
+            token,
+            &self.dir,
+            Arc::new(RateGate::new()),
+            Arc::new(Vault::open(None, &self.dir)),
+        )))
     }
 }
 

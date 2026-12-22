@@ -34,8 +34,10 @@ cargo run --release
 ```
 
 First launch opens the browser twice (session login on :8888, Web API login on
-:8889) — approve both. Later runs reuse the cached credentials (librespot's in
-`~/.config/spotui/librespot/`, the Web API refresh token in the system keyring).
+:8889) — approve both. Later runs reuse both logins, which are kept in the system
+keychain (macOS Keychain, or the Secret Service on Linux) and never in a file.
+After a rebuild macOS may ask you to allow access to the "spotui" entry; choose
+Always Allow. With no keychain, spotui asks you to log in at every start.
 
 spotui plays audio itself, in-process. It is not a Spotify Connect device and
 doesn't control other devices.
@@ -116,6 +118,7 @@ src/
     auth.rs       Web API OAuth + authed HTTP (reqwest)
     disk_cache.rs Web API answers kept on disk, with freshness rules
     player.rs     in-process librespot player
+    vault.rs      both Spotify logins, in the system keychain
     settings.rs   settings.json, read at startup and written as it changes
   ui/             ratatui rendering + key mapping (pure)
   runtime.rs      owns AppState, drains one action channel, dispatches effects

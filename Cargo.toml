@@ -1,6 +1,6 @@
 [package]
 name = "spotui"
-version = "0.20.1"
+version = "0.21.0"
 edition = "2021"
 description = "A commander-style terminal Spotify client"
 
@@ -24,7 +24,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Album-art decode only (Spotify covers are JPEG); kept minimal for a light build.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-keyring = "3"
+# Without a feature for the system it runs on, keyring silently keeps nothing.
+keyring = { version = "3", features = ["apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
 
 # Pin vergen to avoid the librespot 0.8.0 build-script conflict
 # (two incompatible vergen_lib versions otherwise get pulled in).

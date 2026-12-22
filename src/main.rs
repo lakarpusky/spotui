@@ -77,7 +77,8 @@ async fn build_backend(
     settings: &Settings,
 ) -> Result<Backend> {
     use adapters::api::LiveApi;
-    use adapters::{auth, player};
+    use adapters::vault::{self, Vault};
+    use adapters::{auth, paths, player};
     use app::model::LIKED_URI;
 
     // spotui's own Spotify app (PKCE, so the id isn't a secret). Override with
@@ -85,10 +86,13 @@ async fn build_backend(
     const DEFAULT_CLIENT_ID: &str = "ddae3dc1e70542adbdc6f54354c07132";
     let client_id = std::env::var("SPOTUI_CLIENT_ID").unwrap_or_else(|_| DEFAULT_CLIENT_ID.to_string());
 
-    let web = auth::login(&client_id, gate).await?;
+    // No keychain (a server with no desktop, say): log in at each start.
+    let entry = vault::system_entry().inspect_err(|e| tracing::warn!(%e, "no system keychain")).ok();
+    let vault = Arc::new(Vault::open(entry, &paths::config_dir()?));
+    let web = auth::login(&client_id, gate, vault.clone()).await?;
     // Own the playback: drive librespot's player directly and advance on its
     // end-of-track events, rather than remote-controlling a Connect device.
-    let (controller, events) = player::start(tx.clone(), settings).await?;
+    let (controller, events) = player::start(tx.clone(), settings, vault).await?;
     player::forward_player_events(events, tx, controller.clone());
 
     let api: Arc<dyn SpotifyApi> = Arc::new(LiveApi::new(web));
