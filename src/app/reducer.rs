@@ -392,6 +392,12 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             vec![]
         }
+        CreatedPlaylist(p) => {
+            // It has no songs yet, so its length needs no call.
+            state.playlist_lengths.put(&p.uri, Some(Duration::ZERO));
+            add_playlist(state, p);
+            vec![]
+        }
         PortFailed(effect, msg) => {
             request_failed(state, &effect, &msg);
             set_error(state, msg);
@@ -1537,6 +1543,20 @@ fn edit_list(state: &mut AppState, uri: &str, change: impl FnOnce(&mut Paged<Tra
         row.track_count = row.track_count.saturating_add_signed(delta);
     }
     state.playlist_lengths.remove(uri);
+}
+
+/// Under Liked Songs, which stays first; the cursor kept on its item.
+fn add_playlist(state: &mut AppState, p: model::Playlist) {
+    let list = &mut state.playlists;
+    if !settled(list) {
+        return;
+    }
+    let at = usize::from(list.items[0].uri == model::LIKED_URI);
+    if list.selected >= at {
+        list.selected += 1;
+    }
+    list.items.insert(at, p);
+    list.total += 1;
 }
 
 /// Only what waited for this request stops waiting; the rest is still on its way.

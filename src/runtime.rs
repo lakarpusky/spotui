@@ -228,7 +228,7 @@ async fn dispatch(
         Search { query, cat, offset } => result(api.search(query, *cat, *offset).await, |page| {
             Action::LoadedSearch { query: query.clone(), cat: *cat, offset: *offset, page }
         }),
-        CreatePlaylist { name } => fire(api.create_playlist(name).await.map(|_| ())),
+        CreatePlaylist { name } => result(api.create_playlist(name).await, Action::CreatedPlaylist),
         AddToPlaylist { playlist, track } => fire(api.add_to_playlist(playlist, track).await),
         Edit(edit) => {
             use crate::app::action::Edit::*;

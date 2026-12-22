@@ -82,6 +82,8 @@ pub enum Action {
     Tick,
     /// The effect that failed, and why.
     PortFailed(Effect, String),
+    /// `:new` went through.
+    CreatedPlaylist(Playlist),
     /// A library change went through.
     Edited(Edit),
     /// Whether an album is saved or an artist followed; `None` when the check

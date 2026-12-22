@@ -677,9 +677,14 @@ impl SpotifyApi for LiveApi {
 
     async fn create_playlist(&self, name: &str) -> PortResult<Playlist> {
         let body = serde_json::json!({ "name": name, "public": false });
-        self.auth.send(Method::POST, "/me/playlists", &[], Some(body)).await?;
-        self.library_changed.store(true, std::sync::atomic::Ordering::Relaxed);
-        Ok(Playlist { uri: String::new(), name: name.into(), track_count: 0 })
+        let reply = self.auth.send_json(Method::POST, "/me/playlists", &[], Some(body)).await?;
+        // Dropped from disk too: the next start must list it.
+        self.forget_playlists();
+        let made: WirePlaylist = serde_json::from_value(reply).map_err(|e| PortError::Other(e.to_string()))?;
+        if let (Some(snap), Ok(mut snaps)) = (made.snapshot_id, self.snapshots.lock()) {
+            snaps.insert(made.id.clone(), snap);
+        }
+        Ok(Playlist { uri: format!("spotify:playlist:{}", made.id), name: name.into(), track_count: 0 })
     }
 
     async fn artist_releases(&self, artist: &Uri, group: Option<ReleaseKind>, offset: u32) -> PortResult<Page<Release>> {
