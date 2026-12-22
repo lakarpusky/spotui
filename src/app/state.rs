@@ -155,6 +155,7 @@ impl ArtistPage {
             self.releases.items.clear();
             self.releases_at = Some(Instant::now());
         } else if page.offset as usize != self.releases.items.len() {
+            self.releases.loading = false;
             return;
         }
         self.releases.absorb(page);
@@ -390,6 +391,9 @@ pub struct AppState {
     /// When the search box's query goes out: pushed back by every edit and sent
     /// by `Tick` once typing pauses, so a query costs one call, not one per key.
     pub search_due: Option<Instant>,
+    /// When to ask for the next page of the list the cursor rests in (see
+    /// `reducer::rest_then_page`).
+    pub page_due: Option<Instant>,
     pub tracks: Paged<Track>,
     /// Running sum of loaded track durations. Grows as pages arrive.
     pub tracks_duration: std::time::Duration,
@@ -460,6 +464,7 @@ impl AppState {
             active_context: None,
             search_query: None,
             search_due: None,
+            page_due: None,
             tracks: Paged::default(),
             tracks_duration: std::time::Duration::ZERO,
             track_cache: TrackCache::default(),

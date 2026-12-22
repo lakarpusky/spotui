@@ -132,10 +132,12 @@ fn search_pages_in_near_the_end_and_appends() {
     search_for(&mut s, "ab");
     reduce(&mut s, loaded_search("ab", model::SearchCategory::Songs, 0, songs(0..10), 25));
 
-    let fx = reduce(&mut s, Action::MoveSelection(7));
+    reduce(&mut s, Action::MoveSelection(7));
+    let fx = settle(&mut s);
     assert!(matches!(fx.as_slice(), [Effect::Search { offset: 10, .. }]));
     // Already loading: no duplicate request.
-    assert!(reduce(&mut s, Action::MoveSelection(1)).is_empty());
+    reduce(&mut s, Action::MoveSelection(1));
+    assert!(settle(&mut s).is_empty());
 
     reduce(&mut s, loaded_search("ab", model::SearchCategory::Songs, 10, songs(10..20), 25));
     assert_eq!(search_len(&s), 20);
@@ -153,7 +155,8 @@ fn search_drops_repeats_but_pages_by_raw_count() {
     assert_eq!(search_len(&s), 7);
 
     // The next page's offset is the raw count (8), not the 7 listed.
-    let fx = reduce(&mut s, Action::MoveSelection(4));
+    reduce(&mut s, Action::MoveSelection(4));
+    let fx = settle(&mut s);
     assert!(matches!(fx.as_slice(), [Effect::Search { offset: 8, .. }]));
     reduce(&mut s, loaded_search("ab", model::SearchCategory::Songs, 8, named_songs(&["Four", "Five", "Six"]), 20));
     assert_eq!(search_len(&s), 9);

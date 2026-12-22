@@ -121,8 +121,10 @@ fn more_releases_load_from_the_grids_last_row() {
     let mut s = on_artist_page(first, 25);
     reduce(&mut s, Action::ArtistColumns(4));
     // Rows [0..4] [4..8] [8 9]: the second row is still clear of the end.
-    assert!(api_calls(&reduce(&mut s, Action::MoveSelection(1))).is_empty());
-    let fx = reduce(&mut s, Action::MoveSelection(1));
+    reduce(&mut s, Action::MoveSelection(1));
+    assert!(api_calls(&settle(&mut s)).is_empty());
+    reduce(&mut s, Action::MoveSelection(1));
+    let fx = settle(&mut s);
     assert!(matches!(api_calls(&fx)[..], [Effect::FetchReleases { offset: 10, .. }]), "{fx:?}");
 }
 
@@ -130,11 +132,14 @@ fn more_releases_load_from_the_grids_last_row() {
 fn releases_page_in_ten_at_a_time_three_from_the_end() {
     let first = (0..10).map(|i| release(&format!("a{i}"), model::ReleaseKind::Album)).collect();
     let mut s = on_artist_page(first, 25);
-    let fx = reduce(&mut s, Action::MoveSelection(6));
+    reduce(&mut s, Action::MoveSelection(6));
+    let fx = settle(&mut s);
     assert!(api_calls(&fx).is_empty(), "four from the end: {fx:?}");
-    let fx = reduce(&mut s, Action::MoveSelection(1));
+    reduce(&mut s, Action::MoveSelection(1));
+    let fx = settle(&mut s);
     assert!(matches!(api_calls(&fx)[..], [Effect::FetchReleases { offset: 10, .. }]), "{fx:?}");
-    assert!(reduce(&mut s, Action::MoveSelection(1)).is_empty(), "one page at a time");
+    reduce(&mut s, Action::MoveSelection(1));
+    assert!(api_calls(&settle(&mut s)).is_empty(), "one page at a time");
 }
 
 #[test]

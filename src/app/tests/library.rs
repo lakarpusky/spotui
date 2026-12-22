@@ -37,9 +37,27 @@ fn tracks_page_in_near_end() {
     let mut s = state_with(50, 120, 0);
     s.focus = Pane::Tracks;
     s.tracks.selected = 39;
-    let fx = reduce(&mut s, Action::MoveSelection(1));
-    assert_eq!(fetched_tracks_at(&fx), Some(50));
+    reduce(&mut s, Action::MoveSelection(1));
+    assert_eq!(fetched_tracks_at(&settle(&mut s)), Some(50));
     assert!(s.tracks.loading);
+}
+
+#[test]
+fn paging_waits_for_the_cursor_to_rest() {
+    let mut s = state_with(50, 120, 0);
+    s.focus = Pane::Tracks;
+    s.tracks.selected = 30;
+    for _ in 0..19 {
+        assert!(reduce(&mut s, Action::MoveSelection(1)).is_empty(), "no call while moving");
+    }
+    assert_eq!(s.tracks.selected, 49, "at the end of what's loaded");
+    assert_eq!(fetched_tracks_at(&reduce(&mut s, Action::Tick)), None, "not rested yet");
+    // Held at the hard stop the cursor doesn't move, so the rest isn't pushed out.
+    let due = s.page_due;
+    reduce(&mut s, Action::MoveSelection(1));
+    assert_eq!(s.page_due, due);
+    assert_eq!(fetched_tracks_at(&settle(&mut s)), Some(50), "one call once it rests");
+    assert_eq!(fetched_tracks_at(&settle(&mut s)), None, "and only one");
 }
 
 #[test]
@@ -75,7 +93,8 @@ fn artists_page_in_by_cursor() {
     s.focus = Pane::Library;
     s.lib_mode = LibraryMode::Artists;
     s.artists.selected = 39;
-    let fx = reduce(&mut s, Action::MoveSelection(1));
+    reduce(&mut s, Action::MoveSelection(1));
+    let fx = settle(&mut s);
     assert!(matches!(fx.as_slice(), [Effect::FetchArtists { after: Some(a) }] if a == "spotify:artist:a49"));
 }
 
@@ -146,7 +165,8 @@ fn playlists_page_in_near_end() {
     s.focus = Pane::Library;
     s.lib_mode = LibraryMode::Playlists;
     s.playlists.selected = 39;
-    let fx = reduce(&mut s, Action::MoveSelection(1));
+    reduce(&mut s, Action::MoveSelection(1));
+    let fx = settle(&mut s);
     assert!(fx.iter().any(|e| matches!(e, Effect::FetchPlaylists { offset: 50 })));
 }
 

@@ -13,6 +13,8 @@ const LOAD_MARGIN: usize = 10;
 /// Artist releases come 10 per call, so the next page waits until the cursor
 /// is this close to the end.
 const RELEASE_MARGIN: usize = 3;
+/// How long the cursor rests before the next page is asked for (`page_due`).
+const PAGE_IDLE: Duration = Duration::from_millis(300);
 /// Search pages are only 10 long, so page in a little before the end.
 const SEARCH_MARGIN: usize = 3;
 /// Typing pause after which the query is sent.
@@ -78,11 +80,12 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             if state.focus != Pane::Tracks {
                 return vec![];
             }
+            let before = cursor(state);
             if let View::Artist(page) = &mut state.view {
                 let n = page.choices().len();
                 page.selected = step(page.selected, n, delta, !page.releases.has_more());
             }
-            more_releases(state)
+            rest_then_page(state, before)
         }
         ArtistColumns(n) => {
             state.artist_cols = n.max(1);
@@ -343,6 +346,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 state.last_error = None;
             }
             let mut fx = due_search(state);
+            if state.page_due.is_some_and(|due| Instant::now() >= due) {
+                state.page_due = None;
+                fx.extend(page_in(state));
+            }
             fx.extend(next_background(state));
             fx
         }
@@ -722,14 +729,62 @@ fn advance(state: &mut AppState) -> Vec<Effect> {
 }
 
 fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
-    // Search overlay captures movement when open.
+    let before = cursor(state);
+    if let Overlay::Search { results: Loadable::Loaded(res), selected, total, fetched, .. } = &mut state.overlay {
+        *selected = step(*selected, res.len(), delta, fetched >= total);
+    } else {
+        match state.focus {
+            Pane::Library => match state.lib_mode {
+                LibraryMode::Playlists => state.playlists.move_by(delta),
+                LibraryMode::Artists => state.artists.move_by(delta),
+                LibraryMode::Albums => state.albums.move_by(delta),
+            },
+            Pane::Tracks => match &mut state.view {
+                View::Artist(page) => page.move_rows(delta, state.artist_cols as usize, !page.releases.has_more()),
+                View::Tracks => state.tracks.move_by(delta),
+            },
+            Pane::NowPlaying => {}
+        }
+    }
+    rest_then_page(state, before)
+}
+
+/// Which list the keys move, and where its cursor is.
+fn cursor(state: &AppState) -> (u8, usize) {
+    if let Overlay::Search { results: Loadable::Loaded(_), selected, .. } = &state.overlay {
+        return (0, *selected);
+    }
+    match state.focus {
+        Pane::Library => match state.lib_mode {
+            LibraryMode::Playlists => (1, state.playlists.selected),
+            LibraryMode::Artists => (2, state.artists.selected),
+            LibraryMode::Albums => (3, state.albums.selected),
+        },
+        Pane::Tracks => match &state.view {
+            View::Artist(page) => (4, page.selected),
+            View::Tracks => (5, state.tracks.selected),
+        },
+        Pane::NowPlaying => (6, 0),
+    }
+}
+
+/// Paging waits for the cursor to rest: each move pushes `page_due` out, and
+/// `Tick` asks for the next page once it passes. Scrolling fast sends nothing
+/// until it slows; a cursor held at the end of what's loaded counts as resting.
+fn rest_then_page(state: &mut AppState, before: (u8, usize)) -> Vec<Effect> {
+    if cursor(state) != before {
+        state.page_due = Some(Instant::now() + PAGE_IDLE);
+    }
+    vec![]
+}
+
+/// The next page of the list the keys move, if its cursor is near the loaded
+/// end, more exist, and none is on its way.
+fn page_in(state: &mut AppState) -> Vec<Effect> {
     if let Overlay::Search { results: Loadable::Loaded(res), selected, total, fetched, loading_more, query, category } =
         &mut state.overlay
     {
-        let len = res.len();
-        let has_more = *fetched < *total;
-        *selected = step(*selected, len, delta, !has_more);
-        if has_more && !*loading_more && *selected + SEARCH_MARGIN >= len {
+        if *fetched < *total && !*loading_more && *selected + SEARCH_MARGIN >= res.len() {
             *loading_more = true;
             return vec![Effect::Search { query: search_terms(query), cat: *category, offset: *fetched }];
         }
@@ -739,7 +794,6 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
         Pane::Library => match state.lib_mode {
             LibraryMode::Playlists => {
                 let list = &mut state.playlists;
-                list.move_by(delta);
                 if list.wants_more(LOAD_MARGIN) {
                     list.loading = true;
                     return vec![Effect::FetchPlaylists { offset: list.items.len() as u32 }];
@@ -747,7 +801,6 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
             }
             LibraryMode::Artists => {
                 let list = &mut state.artists;
-                list.move_by(delta);
                 if list.wants_more(LOAD_MARGIN) {
                     list.loading = true;
                     return vec![Effect::FetchArtists { after: list.items.last().map(|a| a.uri.clone()) }];
@@ -755,7 +808,6 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
             }
             LibraryMode::Albums => {
                 let list = &mut state.albums;
-                list.move_by(delta);
                 if list.wants_more(LOAD_MARGIN) {
                     list.loading = true;
                     return vec![Effect::FetchAlbums { offset: list.items.len() as u32 }];
@@ -763,11 +815,9 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
             }
         },
         Pane::Tracks => {
-            if let View::Artist(page) = &mut state.view {
-                page.move_rows(delta, state.artist_cols as usize, !page.releases.has_more());
+            if matches!(state.view, View::Artist(_)) {
                 return more_releases(state);
             }
-            state.tracks.move_by(delta);
             if state.tracks.near_end(LOAD_MARGIN) {
                 return request_more_tracks(state);
             }
