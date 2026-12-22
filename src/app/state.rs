@@ -645,6 +645,7 @@ pub struct AppState {
     /// The playing list's name, saved when playback starts, so it's right
     /// even after browsing away (search results, an album from search).
     pub playing_name: Option<String>,
+    /// `selected` is the song playing.
     pub play_queue: Paged<Track>,
     /// The Esc trail playback started from, restored by `g`.
     pub playing_back: Vec<Uri>,

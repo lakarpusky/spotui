@@ -49,6 +49,7 @@ fn state_with(loaded: usize, total: u32, playing: usize) -> AppState {
     s.tracks.absorb(page((0..loaded).map(track).collect(), total));
     s.playing_context = Some(CTX.into());
     s.play_queue.absorb(page((0..loaded).map(track).collect(), total));
+    s.play_queue.selected = playing;
     s.playback.track = Some(track(playing));
     s
 }

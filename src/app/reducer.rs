@@ -662,7 +662,15 @@ fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     state.tracks_filter.clear();
     state.go_to_song = None;
     let playing = state.playback.track.as_ref().map(|t| t.uri.as_str());
-    if let Some(i) = state.tracks.items.iter().position(|t| Some(t.uri.as_str()) == playing) {
+    let is_playing = |t: &Track| Some(t.uri.as_str()) == playing;
+    // The list on screen may have changed since: then the first copy will do.
+    let at = state.play_queue.selected;
+    let found = if state.tracks.items.get(at).is_some_and(is_playing) {
+        Some(at)
+    } else {
+        state.tracks.items.iter().position(is_playing)
+    };
+    if let Some(i) = found {
         state.tracks.selected = i;
     }
     let ctx = state.active_context.clone().unwrap_or_default();
@@ -673,25 +681,29 @@ fn unavailable(t: &Track) -> String {
     format!("“{}” isn't available on Spotify, so it can't play.", t.title)
 }
 
-/// Start `t` from the list on screen: that list becomes the play queue.
-fn play_from_view(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
-    let list = state.tracks.songs();
+/// Play the list on screen from its cursor: it becomes the play queue.
+fn play_from_view(state: &mut AppState, context: Uri) -> Vec<Effect> {
+    let list = Paged { selected: state.tracks.selected, ..state.tracks.songs() };
     let back = state.back.clone();
-    play_list(state, context, list, t, back)
+    play_list(state, context, list, back)
 }
 
 /// An album from an artist page, from track 1, with it as the queue. Kept in
 /// the track cache, so playing it again costs nothing.
 fn play_album(state: &mut AppState, album: Uri, list: Paged<Track>, back: Vec<Uri>) -> Vec<Effect> {
-    let Some(first) = list.items.first().cloned() else { return vec![] };
+    let list = Paged { selected: 0, ..list };
     let duration = list.items.iter().map(|t| t.duration).sum();
     state.track_cache.put(&album, &list, duration, true);
-    play_list(state, album, list, first, back)
+    play_list(state, album, list, back)
 }
 
-/// Start `t` with `list` (from `context`) as the play queue; `back` is the Esc
-/// trail `g` returns with.
-fn play_list(state: &mut AppState, context: Uri, list: Paged<Track>, t: Track, back: Vec<Uri>) -> Vec<Effect> {
+/// Play `list` (from `context`) from its cursor, as the play queue; `back` is
+/// the Esc trail `g` returns with.
+fn play_list(state: &mut AppState, context: Uri, list: Paged<Track>, back: Vec<Uri>) -> Vec<Effect> {
+    let at = list.selected;
+    if at >= list.items.len() {
+        return vec![];
+    }
     state.failed_in_row = 0;
     state.pending_album = None;
     state.playing_back = back;
@@ -699,10 +711,16 @@ fn play_list(state: &mut AppState, context: Uri, list: Paged<Track>, t: Track, b
     state.playing_context = Some(context.clone());
     state.play_queue = list;
     state.pending_advance = false;
-    state.playback.track = Some(t.clone());
     if state.playback.shuffle {
         rebuild_shuffle_order(state);
     }
+    play_at(state, context, at)
+}
+
+/// Play the queue's song at `at`.
+fn play_at(state: &mut AppState, context: Uri, at: usize) -> Vec<Effect> {
+    let Some(t) = state.play_queue.items.get(at).cloned() else { return vec![] };
+    state.play_queue.selected = at;
     start_track(state, context, t)
 }
 
@@ -715,14 +733,7 @@ fn upcoming(state: &AppState, n: usize) -> Vec<Track> {
     let order: Vec<usize> = if state.playback.shuffle {
         state.shuffle_order.iter().skip(state.shuffle_cursor + 1).copied().collect()
     } else {
-        let start = state
-            .playback
-            .track
-            .as_ref()
-            .and_then(|cur| items.iter().position(|t| t.uri == cur.uri))
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        (start..items.len()).collect()
+        (state.play_queue.selected + 1..items.len()).collect()
     };
     let next: Vec<Track> = order.into_iter().take(n).filter_map(|i| items.get(i).cloned()).collect();
     if next.is_empty() && state.playback.repeat == RepeatMode::Context && !state.play_queue.has_more() {
@@ -748,12 +759,8 @@ fn rebuild_shuffle_order(state: &mut AppState) {
         let j = random_below(state, i + 1);
         order.swap(i, j);
     }
-    if let Some(cur) = &state.playback.track {
-        if let Some(pos) = state.play_queue.items.iter().position(|t| t.uri == cur.uri) {
-            if let Some(idx) = order.iter().position(|&i| i == pos) {
-                order.swap(0, idx);
-            }
-        }
+    if let Some(idx) = order.iter().position(|&i| i == state.play_queue.selected) {
+        order.swap(0, idx);
     }
     state.shuffle_order = order;
     state.shuffle_cursor = 0;
@@ -772,29 +779,17 @@ fn extend_shuffle_order(state: &mut AppState, from: usize) {
     }
 }
 
-/// The track `delta` places from the current one in the play queue.
+/// The place in the play queue `delta` songs from the current one.
 /// Returns None if we need more tracks from the API.
-fn next_track(state: &AppState, delta: i32) -> Option<Track> {
-    let items = &state.play_queue.items;
-    if items.is_empty() {
-        return None;
-    }
-
+fn next_at(state: &AppState, delta: i32) -> Option<usize> {
     // Shuffle walks its own order both ways, so Previous returns to the song heard before.
     if state.playback.shuffle {
-        let idx = state.shuffle_cursor as i32 + delta;
-        if idx < 0 {
-            return None;
-        }
-        return state.shuffle_order.get(idx as usize).and_then(|&i| items.get(i).cloned());
+        let idx = state.shuffle_cursor.checked_add_signed(delta as isize)?;
+        return state.shuffle_order.get(idx).copied();
     }
-
-    let cur = state.playback.track.as_ref()?;
-    let idx = items.iter().position(|t| t.uri == cur.uri)? as i32 + delta;
-    if idx < 0 || idx as usize >= items.len() {
-        return None;
-    }
-    items.get(idx as usize).cloned()
+    // By place, not by song: a list can hold the same one twice.
+    let at = state.play_queue.selected.checked_add_signed(delta as isize)?;
+    (at < state.play_queue.items.len()).then_some(at)
 }
 
 /// Manual skip (n / p keys). Previous always goes to the prior track (in shuffle
@@ -802,13 +797,13 @@ fn next_track(state: &AppState, delta: i32) -> Option<Track> {
 /// tracks when crossing a page boundary.
 fn skip(state: &mut AppState, delta: i32) -> Vec<Effect> {
     // Pick first, then move the cursor (as `advance` does), or each press skips one.
-    let next = next_track(state, delta);
+    let next = next_at(state, delta);
     if next.is_some() && state.playback.shuffle {
         state.shuffle_cursor = (state.shuffle_cursor as i32 + delta) as usize;
     }
 
     match (state.playing_context.clone(), next) {
-        (Some(ctx), Some(t)) => start_track(state, ctx, t),
+        (Some(ctx), Some(at)) => play_at(state, ctx, at),
         (Some(ctx), None) if delta > 0 && state.play_queue.has_more() && !state.play_queue.loading => {
             state.pending_advance = true;
             state.play_queue.loading = true;
@@ -827,21 +822,19 @@ fn advance(state: &mut AppState) -> Vec<Effect> {
             return start_track(state, ctx, t);
         }
     }
-    if let Some(t) = next_track(state, 1) {
+    if let Some(at) = next_at(state, 1) {
         if state.playback.shuffle {
             state.shuffle_cursor = (state.shuffle_cursor + 1).min(state.shuffle_order.len().saturating_sub(1));
         }
-        return start_track(state, ctx, t);
+        return play_at(state, ctx, at);
     }
     if state.play_queue.has_more() && !state.play_queue.loading {
         state.pending_advance = true;
         state.play_queue.loading = true;
         return vec![Effect::FetchTracks { context: ctx, offset: state.play_queue.next_offset() }];
     }
-    if state.playback.repeat == RepeatMode::Context {
-        if let Some(t) = state.play_queue.items.first().cloned() {
-            return start_track(state, ctx, t);
-        }
+    if state.playback.repeat == RepeatMode::Context && !state.play_queue.items.is_empty() {
+        return play_at(state, ctx, 0);
     }
     state.playback.is_playing = false;
     vec![]
@@ -991,7 +984,7 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                     state.tracks_filter.clear();
                     state.overlay = Overlay::None;
                     state.focus = Pane::Tracks;
-                    return play_from_view(state, "spotui:search".into(), t);
+                    return play_from_view(state, "spotui:search".into());
                 }
             }
             SearchResults::Artists(items) => {
@@ -1030,7 +1023,7 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                 if !t.playable {
                     return fail(state, &unavailable(&t));
                 }
-                return play_from_view(state, ctx, t);
+                return play_from_view(state, ctx);
             }
         }
         Pane::Library => {

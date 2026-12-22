@@ -3666,7 +3666,7 @@ dependencies = [
 
 [[package]]
 name = "spotui"
-version = "0.21.2"
+version = "0.21.3"
 dependencies = [
  "anyhow",
  "async-trait",

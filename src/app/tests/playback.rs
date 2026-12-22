@@ -308,3 +308,23 @@ fn picking_an_unavailable_song_says_so_and_leaves_the_current_one_playing() {
     assert_eq!(s.playback.track.as_ref().map(|t| t.uri.as_str()), Some("spotify:track:0"));
     assert!(s.playback.is_playing);
 }
+
+#[test]
+fn a_song_in_the_list_twice_plays_on_from_the_copy_that_was_playing() {
+    // Songs 1 2 1 3, started on the second 1.
+    let mut s = state_with(0, 0, 0);
+    s.tracks.absorb(page([1, 2, 1, 3].map(track).to_vec(), 4));
+    s.focus = Pane::Tracks;
+    s.tracks.selected = 2;
+    assert_eq!(played(&reduce(&mut s, Action::ActivateSelection)), Some("spotify:track:1"));
+    assert_eq!(s.queue.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["t3"], "what's next");
+
+    s.tracks.selected = 0;
+    reduce(&mut s, Action::GoToPlaying);
+    assert_eq!(s.tracks.selected, 2, "g goes to the copy playing");
+
+    assert_eq!(played(&reduce(&mut s, Action::Previous)), Some("spotify:track:2"));
+    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:1"));
+    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:3"));
+    assert!(reduce(&mut s, Action::TrackEnded).is_empty(), "the end");
+}
