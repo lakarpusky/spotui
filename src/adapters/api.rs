@@ -293,6 +293,24 @@ pub struct LiveApi {
 }
 
 impl LiveApi {
+    /// The releases on disk from offset 0, page after page while each is
+    /// cached and fresh; `None` when the first page isn't. Never a call.
+    /// Pages run short now and then, so each starts where the last ended,
+    /// as the reducer pages.
+    fn cached_releases(&self, path: &str, group: Option<ReleaseKind>) -> Option<Page<Release>> {
+        let first: Paging<WireRelease> = self.auth.cached_json(path, &releases_query(group, 0), RELEASES)?;
+        let mut total = first.total;
+        let mut items: Vec<Release> = first.items.into_iter().map(to_release).collect();
+        while (items.len() as u32) < total {
+            let next: Option<Paging<WireRelease>> =
+                self.auth.cached_json(path, &releases_query(group, items.len() as u32), RELEASES);
+            let Some(next) = next.filter(|p| !p.items.is_empty()) else { break };
+            total = next.total;
+            items.extend(next.items.into_iter().map(to_release));
+        }
+        Some(Page { items, offset: 0, total })
+    }
+
     pub fn new(auth: Arc<WebAuth>) -> Self {
         Self {
             auth,
@@ -526,6 +544,13 @@ impl SpotifyApi for LiveApi {
 
     async fn artist_releases(&self, artist: &Uri, group: Option<ReleaseKind>, offset: u32) -> PortResult<Page<Release>> {
         let path = format!("/artists/{}/albums", id_of(artist));
+        // Opened again: every page read before is still on disk, so hand it
+        // all over at once rather than one page per scroll (no call either way).
+        if offset == 0 {
+            if let Some(page) = self.cached_releases(&path, group) {
+                return Ok(page);
+            }
+        }
         let page: Paging<WireRelease> = self.auth.get_json(&path, &releases_query(group, offset), RELEASES).await?;
         let items = page.items.into_iter().map(to_release).collect();
         Ok(Page { items, offset, total: page.total })
