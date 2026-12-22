@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned: a newer clippy brings new lints, which would fail untouched code.
+  RUST: "1.99.0"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # librespot plays through ALSA on Linux.
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - run: |
+          rustup toolchain install "$RUST" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      # --locked: other versions of librespot's build tools don't compile (see vergen in Cargo.toml).
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
