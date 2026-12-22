@@ -99,11 +99,14 @@ pub struct Paged<T> {
     pub loading: bool,
     /// Its first page couldn't be read: empty, but not known to be.
     pub failed: bool,
+    /// The offset of a page on its way when the list was edited: it may be from
+    /// before or after, so it's read again.
+    pub outdated: Option<u32>,
 }
 
 impl<T> Default for Paged<T> {
     fn default() -> Self {
-        Self { items: Vec::new(), selected: 0, total: 0, skipped: 0, loading: false, failed: false }
+        Self { items: Vec::new(), selected: 0, total: 0, skipped: 0, loading: false, failed: false, outdated: None }
     }
 }
 
@@ -114,11 +117,20 @@ impl<T> Paged<T> {
         self.total = page.total.saturating_add_signed(-self.skipped);
         self.loading = false;
         self.failed = false;
+        self.outdated = None;
+    }
+
+    /// Call it before the edit moves where the next page starts.
+    pub fn about_to_change(&mut self) {
+        if self.loading {
+            self.outdated.get_or_insert(self.next_offset());
+        }
     }
 
     pub fn load_failed(&mut self) {
         self.loading = false;
         self.failed = self.items.is_empty();
+        self.outdated = None;
     }
 
     /// Where the next page starts, as Spotify counts.

@@ -707,6 +707,48 @@ fn g_shows_a_song_liked_while_liked_songs_plays() {
     assert_eq!(s.tracks.items[s.tracks.selected].uri, "spotify:track:50", "cursor on the playing song");
 }
 
+/// Spotify's answer at `at`, from its list as it was when it answered.
+fn answer(s: &mut AppState, list: &[Track], at: u32) -> Vec<Effect> {
+    let rest = page_at(list[at as usize..].to_vec(), list.len() as u32, at);
+    reduce(s, Action::LoadedTracks(model::LIKED_URI.into(), rest))
+}
+
+#[test]
+fn a_change_while_the_next_page_loads_neither_repeats_nor_skips_a_song() {
+    let before: Vec<Track> = (0..100).map(track).collect();
+    let mut liked = before.clone();
+    liked.insert(0, track(900));
+    let removed = |i: usize| before.iter().filter(|t| t.uri != track(i).uri).cloned().collect::<Vec<_>>();
+    // The last one isn't loaded yet, so only the page on its way holds it.
+    let changes =
+        [(Edit::Like(track(900)), liked), (Edit::Unlike(track(3)), removed(3)), (Edit::Unlike(track(70)), removed(70))];
+    for (edit, after) in changes {
+        for playing_on in [true, false] {
+            let (mut s, _) = playing_liked();
+            let asked = if playing_on {
+                reduce(&mut s, Action::TrackEnded)
+            } else {
+                reduce(&mut s, Action::MoveSelection(1));
+                settle(&mut s)
+            };
+            let at = fetched_tracks_at(&asked).expect("the next page");
+            reduce(&mut s, Action::Edited(edit.clone()));
+
+            let again = answer(&mut s, &before, at);
+            assert_eq!(played(&again), None, "{edit:?}: not from the old page");
+            let at = fetched_tracks_at(&again).expect("read again");
+            assert_eq!(again.len(), 1, "one call");
+            let fx = answer(&mut s, &after, at);
+            if playing_on {
+                assert_eq!(played(&fx), Some("spotify:track:50"), "{edit:?}");
+            }
+            let uris = |list: &[Track]| list.iter().map(|t| t.uri.clone()).collect::<Vec<_>>();
+            assert_eq!(uris(&s.tracks.items), uris(&after), "{edit:?}: on screen as Spotify has it");
+            assert!(!s.tracks.loading && !s.play_queue.loading);
+        }
+    }
+}
+
 #[test]
 fn g_doesnt_bring_back_the_playing_song_once_removed() {
     let (mut s, _) = playing_liked();

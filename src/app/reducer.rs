@@ -496,6 +496,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
 /// A page of `ctx`'s tracks: it joins the list on screen and/or the play
 /// queue when it continues them.
 fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Track>) -> Vec<Effect> {
+    let again = read_again(state, &ctx, p.offset);
+    if !again.is_empty() {
+        return again;
+    }
     // A page joins a list only if it continues it, so a stale page
     // (the user switched lists meanwhile) or a repeated one is dropped.
     let continues = |list: &Paged<Track>| p.offset == list.next_offset();
@@ -542,6 +546,19 @@ fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Track>) -> Vec<Effect> 
         fx.extend(advance(state));
     }
     fx
+}
+
+/// The page at `offset` was on its way when its list was edited: ask for it
+/// where it starts now. One call when both lists wait for the same page.
+fn read_again(state: &mut AppState, ctx: &Uri, offset: u32) -> Vec<Effect> {
+    let mut starts = Vec::new();
+    for (list, of) in [(&mut state.tracks, &state.active_context), (&mut state.play_queue, &state.playing_context)] {
+        if of.as_ref() == Some(ctx) && list.outdated.take_if(|at| *at == offset).is_some() {
+            starts.push(list.next_offset());
+        }
+    }
+    starts.dedup();
+    starts.into_iter().map(|offset| Effect::FetchTracks { context: ctx.clone(), offset }).collect()
 }
 
 /// Start the next background job unless one is running: the row nearest the
@@ -2119,10 +2136,10 @@ fn shift_queue(state: &mut AppState, edit: &Edit) {
         Edit::TakeOut { playlist, track } => (playlist.uri.as_str(), Some(&track.uri)),
         _ => return,
     };
-    // With a page on its way, there's no telling which list it was cut from.
-    if state.playing_context.as_deref() != Some(list) || state.play_queue.loading {
+    if state.playing_context.as_deref() != Some(list) {
         return;
     }
+    state.play_queue.about_to_change();
     let by = match gone {
         None => 1, // on top
         Some(uri) => {
@@ -2151,7 +2168,10 @@ fn edit_list(
 ) {
     let length = |list: &Paged<Track>| list.items.iter().map(|t| t.duration).sum::<Duration>();
     let open = state.active_context.as_deref() == Some(uri);
-    let seen = if open && settled(&state.tracks) {
+    if open {
+        state.tracks.about_to_change();
+    }
+    let seen = if open && !state.tracks.items.is_empty() {
         let delta = change(&mut state.tracks, &state.tracks_filter);
         state.tracks_duration = length(&state.tracks);
         remember(state, false);
@@ -2218,7 +2238,7 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
                 state.go_to_song = None;
             }
             if state.playing_context.as_ref() == Some(context) {
-                state.play_queue.loading = false;
+                state.play_queue.load_failed();
                 // The song ended waiting for this page, so nothing plays now.
                 if std::mem::take(&mut state.pending_advance) && state.deck == Deck::Empty {
                     state.playback.is_playing = false;
