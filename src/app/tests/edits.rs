@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::app::action::Edit;
+use crate::app::reducer::CHANGE_GAP;
 
 const P: &str = "spotify:playlist:p";
 
@@ -158,9 +159,46 @@ fn add_that_finds_the_song_there_changes_nothing_and_says_so() {
     assert_eq!(edits(&command(&mut s, "add chill")).len(), 1, "asked again, checked again");
 }
 
-/// The edits sent so far are answered.
+/// The pause between two changes has passed.
 fn rested(s: &mut AppState) {
-    s.editing.clear();
+    s.last_change = Some(Instant::now() - CHANGE_GAP);
+}
+
+#[test]
+fn a_run_of_any_length_sends_one_add_even_once_the_first_is_answered() {
+    let mut s = with_playlists();
+    let mut sent = 0;
+    // 1000 adds, 100 ms apart: 100 s, far past the pause.
+    for i in 0..1000 {
+        s.tracks.selected = i % 3;
+        for fx in command(&mut s, if i % 2 == 0 { "add chill" } else { "add rock" }) {
+            let Effect::Edit(edit) = fx else { continue };
+            sent += 1;
+            reduce(&mut s, Action::Edited(edit));
+        }
+        s.last_change = s.last_change.map(|at| at - Duration::from_millis(100));
+    }
+    assert_eq!(sent, 1);
+}
+
+#[test]
+fn a_run_of_adds_sends_only_the_first() {
+    let mut s = with_playlists();
+    let sent = command(&mut s, "add chill").remove(0);
+    for i in [0, 2, 1] {
+        s.tracks.selected = i;
+        assert!(edits(&command(&mut s, "add rock")).is_empty());
+        assert_eq!(s.last_error.as_deref(), Some("One change at a time: wait a moment, then try again."));
+    }
+    rested(&mut s);
+    assert!(edits(&command(&mut s, "add rock")).is_empty(), "the first is still on its way");
+
+    let Effect::Edit(edit) = sent else { panic!("{sent:?}") };
+    s.last_change = Some(Instant::now());
+    reduce(&mut s, Action::Edited(edit));
+    assert!(edits(&command(&mut s, "add rock")).is_empty(), "answered, but too soon for a hand");
+    rested(&mut s);
+    assert_eq!(edits(&command(&mut s, "add rock")).len(), 1);
 }
 
 #[test]
@@ -289,6 +327,23 @@ fn a_failed_edit_can_be_sent_again() {
     reduce(&mut s, Action::PortFailed(sent, "network".into()));
     rested(&mut s);
     assert_eq!(edits(&command(&mut s, "like")).len(), 1);
+}
+
+#[test]
+fn a_run_of_different_changes_sends_only_the_first() {
+    let mut s = with_playlists();
+    let calls = |fx: Vec<Effect>| {
+        fx.iter().filter(|e| matches!(e, Effect::Edit(_) | Effect::CreatePlaylist { .. })).count()
+    };
+    assert_eq!(calls(command(&mut s, "new Trip")), 1);
+    for line in ["new Trip 2", "like", "ulike", "save", "usave", "follow", "ufollow", "add rock", "remove", "remove chill"] {
+        assert_eq!(calls(command(&mut s, line)), 0, ":{line} while :new is on its way");
+    }
+    reduce(&mut s, Action::PortFailed(Effect::CreatePlaylist { name: "Trip".into() }, "offline".into()));
+    assert_eq!(calls(command(&mut s, "like")), 0, "failed, but the run hasn't stopped");
+    assert_eq!(command(&mut s, "vol 40").len(), 1, "only library changes wait");
+    rested(&mut s);
+    assert_eq!(calls(command(&mut s, "like")), 1);
 }
 
 #[test]

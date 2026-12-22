@@ -624,8 +624,10 @@ pub struct AppState {
     pub error_at: Instant,
     /// A confirmation (`:like` …): its action icon and text. An error replaces it.
     pub notice: Option<(&'static str, String)>,
-    /// Library edits on their way, by uri: a repeat sends nothing.
-    pub editing: HashSet<Uri>,
+    /// A library change is on its way: no other goes out until it's answered.
+    pub changing: bool,
+    /// When one was last sent, or tried too soon after another.
+    pub last_change: Option<Instant>,
     /// Albums saved and artists followed (true) or not (false), as checked or
     /// edited this session; the loaded lists answer the rest.
     pub saved: HashMap<Uri, bool>,
@@ -685,7 +687,8 @@ impl AppState {
             last_error: None,
             error_at: Instant::now(),
             notice: None,
-            editing: HashSet::new(),
+            changing: false,
+            last_change: None,
             saved: HashMap::new(),
             checking: HashSet::new(),
             should_quit: false,

@@ -385,7 +385,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         Edited(edit) => edited(state, edit),
         AlreadyAdded(edit) => {
-            state.editing.remove(edit.uri());
+            state.changing = false;
             if let Edit::Add { playlist, track } = &edit {
                 set_notice(state, edit_icon(&edit), already_in(track, playlist));
             }
@@ -400,6 +400,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         CreatedPlaylist(p) => {
+            state.changing = false;
             // It has no songs yet, so its length needs no call.
             state.playlist_lengths.put(&p.uri, Some(Duration::ZERO));
             set_notice(state, "+", format!("Created “{}”", p.name));
@@ -1275,10 +1276,13 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
     if parts.is_empty() {
         return vec![];
     }
+    if CHANGES.contains(&parts[0]) && too_soon(state) {
+        return fail(state, "One change at a time: wait a moment, then try again.");
+    }
     match parts[0] {
         "new" if parts.len() > 1 => {
             let name = parts[1..].join(" ");
-            vec![Effect::CreatePlaylist { name }]
+            send_change(state, Effect::CreatePlaylist { name })
         }
         "new" => {
             set_error(state, "Usage: :new <playlist name>".into());
@@ -1459,10 +1463,29 @@ fn send_edit(state: &mut AppState, edit: Edit) -> Vec<Effect> {
         set_notice(state, edit_icon(&edit), msg);
         return vec![];
     }
-    if !state.editing.insert(edit.uri().to_string()) {
-        return vec![];
+    send_change(state, Effect::Edit(edit))
+}
+
+/// The commands that write to the user's library, one item each.
+const CHANGES: [&str; 9] = ["like", "ulike", "save", "usave", "follow", "ufollow", "add", "remove", "new"];
+
+/// Quiet time before another change goes out.
+pub(super) const CHANGE_GAP: Duration = Duration::from_secs(2);
+
+/// Pasted or scripted, a run of changes sends only its first: each one skipped
+/// restarts the wait, so the run has to stop before another goes out.
+fn too_soon(state: &mut AppState) -> bool {
+    let soon = state.changing || state.last_change.is_some_and(|at| at.elapsed() < CHANGE_GAP);
+    if soon {
+        state.last_change = Some(Instant::now());
     }
-    vec![Effect::Edit(edit)]
+    soon
+}
+
+fn send_change(state: &mut AppState, change: Effect) -> Vec<Effect> {
+    state.changing = true;
+    state.last_change = Some(Instant::now());
+    vec![change]
 }
 
 fn fail(state: &mut AppState, msg: &str) -> Vec<Effect> {
@@ -1562,7 +1585,7 @@ fn edit_icon(edit: &Edit) -> &'static str {
 
 /// The call went through: the lists in memory follow, no refetch.
 fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
-    state.editing.remove(edit.uri());
+    state.changing = false;
     let saved = match &edit {
         Edit::Save(_) | Edit::Follow(_) => Some(true),
         Edit::Unsave(_) | Edit::Unfollow(_) => Some(false),
@@ -1700,9 +1723,7 @@ fn request_failed(state: &mut AppState, effect: &Effect, msg: &str) {
                 }
             }
         }
-        Effect::Edit(edit) => {
-            state.editing.remove(edit.uri());
-        }
+        Effect::Edit(_) | Effect::CreatePlaylist { .. } => state.changing = false,
         _ => {}
     }
 }

@@ -66,7 +66,7 @@ g           go to the list that's playing (shown as "From …" in the player bar
 Ctrl-C      quit
 ```
 
-Commands (`:`). The library edits need two permissions added in 0.10.0, so the first start after updating opens the browser to log in again once.
+Commands (`:`). Those that change your library take one item each, one at a time: in a pasted or scripted run only the first is sent. The library edits need two permissions added in 0.10.0, so the first start after updating opens the browser to log in again once.
 
 ```
 new <name>      create a playlist
