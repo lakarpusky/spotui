@@ -129,9 +129,16 @@ fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result
 }
 
 /// Restore the terminal even on panic, so a crash doesn't leave a broken shell.
+/// Only the main thread's ends the app: another's goes to the log, and the
+/// screen is still in use.
 fn install_panic_hook() {
     let hook = std::panic::take_hook();
+    let main = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
+        tracing::error!(%info, "crashed");
+        if std::thread::current().id() != main {
+            return;
+        }
         let _ = disable_raw_mode();
         if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
             let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
