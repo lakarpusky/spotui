@@ -18,7 +18,9 @@ fn a_new_playlist_joins_the_library_under_liked_songs_at_no_cost() {
     let mut s = AppState::new();
     reduce(&mut s, Action::LoadedPlaylists(page(vec![playlist(model::LIKED_URI), playlist("a")], 2)));
     s.playlists.selected = 1;
-    assert!(reduce(&mut s, Action::CreatedPlaylist(playlist("new"))).is_empty());
+    let made = Playlist { name: "Mix".into(), ..playlist("new") };
+    assert!(reduce(&mut s, Action::CreatedPlaylist(made)).is_empty());
+    assert_eq!(s.notice, Some(("+", "Created “Mix”".into())));
     let uris: Vec<&str> = s.playlists.items.iter().map(|p| p.uri.as_str()).collect();
     assert_eq!(uris, [model::LIKED_URI, "new", "a"]);
     assert_eq!((s.playlists.selected, s.playlists.total), (2, 3), "the cursor stays on its playlist");

@@ -395,6 +395,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         CreatedPlaylist(p) => {
             // It has no songs yet, so its length needs no call.
             state.playlist_lengths.put(&p.uri, Some(Duration::ZERO));
+            set_notice(state, "+", format!("Created “{}”", p.name));
             add_playlist(state, p);
             vec![]
         }
