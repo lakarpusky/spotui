@@ -94,3 +94,18 @@ fn a_filtered_library_list_names_its_filter_and_says_when_nothing_matches() {
     let out = screen(&s);
     assert!(out.contains("No matches loaded") && out.contains("↓ for more"), "{out}");
 }
+
+#[test]
+fn a_filtered_track_list_names_its_filter_and_says_when_nothing_matches() {
+    let mut s = AppState::new();
+    s.active_context = Some("spotify:album:x".into());
+    s.tracks.absorb(crate::app::ports::Page { items: vec![track(1), track(2)], offset: 0, total: 2 });
+    s.tracks_filter = "song 2".into();
+    let out = screen(&s);
+    assert!(out.contains("· “song 2”"), "{out}");
+    assert!(out.contains("Song 2") && !out.contains("Song 1"), "{out}");
+    let row = out.lines().find(|l| l.contains("Song 2")).unwrap_or_default();
+    assert!(row.trim_start_matches(['│', ' ']).starts_with("1 "), "numbered as shown: {row}");
+    s.tracks_filter = "zz".into();
+    assert!(screen(&s).contains("No matches"));
+}

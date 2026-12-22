@@ -277,12 +277,12 @@ fn each_list_keeps_its_filter_and_slash_alone_clears_it() {
 }
 
 #[test]
-fn name_filters_work_only_in_the_library_panel() {
+fn name_filters_work_in_panels_1_and_2_only() {
     let mut s = artists_named(&["Nas"], 1);
-    s.focus = Pane::Tracks;
+    s.focus = Pane::NowPlaying;
     assert!(command(&mut s, "/nas").is_empty());
     assert_eq!(s.lib_filter(), "");
-    assert_eq!(s.last_error.as_deref(), Some("Name filters work in the library panel."));
+    assert_eq!(s.last_error.as_deref(), Some("Name filters work in panels 1 and 2."));
 }
 
 #[test]
@@ -294,4 +294,55 @@ fn playlist_lengths_skip_what_the_filter_hides() {
     command(&mut s, "/chill");
     let fx = reduce(&mut s, Action::Tick);
     assert!(matches!(fx.as_slice(), [Effect::FetchPlaylistLengths { uri, .. }] if uri == "b"), "{fx:?}");
+}
+
+/// A track list with `titles` loaded of `total`, focused.
+fn tracks_titled(titles: &[&str], total: u32) -> AppState {
+    let mut s = paged_tracks(titles.len(), total);
+    for (t, title) in s.tracks.items.iter_mut().zip(titles) {
+        t.title = title.to_string();
+    }
+    s
+}
+
+#[test]
+fn a_track_filter_shows_matches_and_plays_the_whole_list() {
+    let mut s = tracks_titled(&["Intro", "Love Song", "Outro", "Lovely"], 4);
+    assert!(command(&mut s, "/love").is_empty());
+    assert_eq!(s.tracks.selected, 1);
+    reduce(&mut s, Action::MoveSelection(1));
+    assert_eq!(s.tracks.selected, 3, "skips what the filter hides");
+    let fx = reduce(&mut s, Action::ActivateSelection);
+    assert_eq!(played(&fx), Some("spotify:track:3"));
+    assert_eq!(s.play_queue.items.len(), 4, "the queue is the whole list");
+}
+
+#[test]
+fn a_filtered_track_list_reads_more_only_from_its_last_match() {
+    let mut titles = vec!["x"; 50];
+    titles[2] = "Love A";
+    titles[9] = "Love B";
+    let mut s = tracks_titled(&titles, 80);
+    command(&mut s, "/love");
+    assert!(fetched_tracks_at(&settle(&mut s)).is_none(), "nothing without a key");
+    reduce(&mut s, Action::MoveSelection(1));
+    assert_eq!(fetched_tracks_at(&settle(&mut s)), Some(50));
+    reduce(&mut s, Action::MoveSelection(1));
+    assert!(fetched_tracks_at(&settle(&mut s)).is_none(), "one page at a time");
+}
+
+#[test]
+fn a_track_filter_clears_when_another_list_opens_or_on_g() {
+    let mut s = tracks_titled(&["Intro", "Love Song"], 2);
+    command(&mut s, "/love");
+    s.playlists.absorb(page(vec![playlist("spotify:playlist:p")], 1));
+    s.focus = Pane::Library;
+    reduce(&mut s, Action::ActivateSelection);
+    assert_eq!(s.tracks_filter, "");
+
+    let mut s = tracks_titled(&["Intro", "Love Song"], 2);
+    command(&mut s, "/love");
+    reduce(&mut s, Action::GoToPlaying);
+    assert_eq!(s.tracks_filter, "", "the playing song must show");
+    assert_eq!(s.tracks.selected, 0);
 }

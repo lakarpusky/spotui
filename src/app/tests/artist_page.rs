@@ -594,3 +594,31 @@ fn albums_read_under_all_show_under_the_filter() {
     command(&mut s, "albums");
     assert_eq!(artist_page(&s).choices().len(), 14, "all 14 albums loaded, whichever list read them");
 }
+
+#[test]
+fn a_name_filter_on_an_artist_page_works_with_type_filters_and_esc() {
+    use model::ReleaseKind::*;
+    let mut s = on_artist_page(vec![release("Live a", Album), release("b", Album), release("Live c", Single)], 3);
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    assert!(api_calls(&command(&mut s, "/live")).is_empty());
+    assert_eq!(artist_page(&s).choices().len(), 2);
+    command(&mut s, "albums");
+    assert_eq!(artist_page(&s).choices().len(), 1, "both filters apply");
+
+    reduce(&mut s, Action::ActivateSelection);
+    reduce(&mut s, Action::Back);
+    assert_eq!(artist_page(&s).name_filter, "live", "Esc: as it was left");
+    open_from_library(&mut s);
+    assert_eq!(artist_page(&s).name_filter, "", "opened anew: everything");
+}
+
+#[test]
+fn a_name_filtered_artist_page_reads_more_only_from_its_last_match() {
+    let mut s = on_artist_page(albums(0..10), 30);
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    assert!(api_calls(&command(&mut s, "/a1")).is_empty());
+    assert!(api_calls(&settle(&mut s)).is_empty(), "nothing without a key");
+    reduce(&mut s, Action::MoveSelection(1));
+    let fx = settle(&mut s);
+    assert!(matches!(api_calls(&fx)[..], [Effect::FetchReleases { offset: 10, .. }]), "{fx:?}");
+}

@@ -246,7 +246,8 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
             let dur = fmt_duration(state.tracks_duration);
             let suffix = if state.tracks.has_more() { "+" } else { "" };
             let loading = if state.tracks.loading { " · loading…" } else { "" };
-            format!("[2] {} · {} tracks · {}{}{}", list_name(state), total, dur, suffix, loading)
+            let filter = if state.tracks_filter.is_empty() { String::new() } else { format!(" · “{}”", state.tracks_filter) };
+            format!("[2] {} · {} tracks · {}{}{}{}", list_name(state), total, dur, suffix, filter, loading)
         }
     };
     let hint = Line::from(vec![Span::raw(" "), Span::styled("?", theme::amber()), Span::styled(" Keys ", theme::dim())]);
@@ -276,7 +277,10 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
     let focused = state.focus == Pane::Tracks;
     // Below the column header and its rule.
     let visible = list_area.height.saturating_sub(2) as usize;
-    let start = scroll(offset, state.tracks.selected, state.tracks.items.len(), visible);
+    let filter = state.tracks_filter.as_str();
+    let hits = state.tracks.matching(filter);
+    let at = hits.iter().position(|&i| i == state.tracks.selected).unwrap_or(0);
+    let start = scroll(offset, at, hits.len(), visible);
     let playing = state.playback.track.as_ref().map(|t| t.uri.as_str());
 
     let w = list_area.width as usize;
@@ -304,7 +308,9 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
     )));
     lines.push(Line::from(Span::styled("─".repeat(w), theme::dim())));
 
-    for (i, t) in state.tracks.items.iter().enumerate().skip(start).take(visible) {
+    // Numbered as shown: filtered, 1..n over the matches.
+    for (n, &i) in hits.iter().enumerate().skip(start).take(visible) {
+        let t = &state.tracks.items[i];
         let is_playing = Some(t.uri.as_str()) == playing;
         let is_sel = focused && i == state.tracks.selected;
         let style = if is_playing {
@@ -314,7 +320,7 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
         } else {
             theme::white()
         };
-        let num = if is_playing { "▶".to_string() } else { format!("{}", i + 1) };
+        let num = if is_playing { "▶".to_string() } else { format!("{}", n + 1) };
         let row = format!(
             "{}{}{}{}{}",
             cell(&num, num_w),
@@ -328,6 +334,9 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
 
     if state.tracks.loading {
         lines.push(Line::from(Span::styled("  loading more…", theme::dim())));
+    } else if hits.is_empty() && !state.tracks.items.is_empty() {
+        let text = if state.tracks.has_more() { "No matches in what's loaded · ↓ for more" } else { "No matches" };
+        lines.push(Line::from(Span::styled(text, theme::dim())));
     }
 
     f.render_widget(Paragraph::new(lines), list_area);
@@ -340,6 +349,9 @@ fn artist_title(state: &AppState, page: &ArtistPage) -> String {
     let following = state.artists.items.iter().any(|a| a.uri == page.uri);
     let mut parts = vec![if following { format!("{name} ✓") } else { name }];
     parts.extend(filter_label(page).or_else(|| catalog_label(state.release_totals.get(&page.uri))));
+    if !page.name_filter.is_empty() {
+        parts.push(format!("“{}”", page.name_filter));
+    }
     parts.join(" · ")
 }
 
@@ -415,7 +427,7 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
         // Load failed: the error toast says so.
     } else if lines.len() == 1 && !loading {
         let more = !page.fully_loaded();
-        let empty = empty_filter_label(page.filter);
+        let empty = if page.name_filter.is_empty() { empty_filter_label(page.filter) } else { "No matches" };
         let text = if more { format!("{empty} in what's loaded · ↓ for more") } else { empty.to_string() };
         lines.push(Line::from(Span::styled(text, theme::dim())));
     } else if lines.len() == 1 || loading {

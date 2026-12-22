@@ -140,6 +140,18 @@ impl Named for Album {
     }
 }
 
+impl Named for Track {
+    fn name(&self) -> &str {
+        &self.title
+    }
+}
+
+impl Named for Release {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
 /// The filter keeps `item`: its name holds `filter`, any case.
 pub fn shows(item: &impl Named, filter: &str) -> bool {
     filter.is_empty() || item.name().to_lowercase().contains(&filter.to_lowercase())
@@ -196,6 +208,8 @@ pub struct ArtistPage {
     pub selected: usize,
     releases_at: Option<Instant>,
     pub filter: ReleaseFilter,
+    /// Name filter (`:/text`), on top of `filter`.
+    pub name_filter: String,
     /// Each filter group's own list, and when its first page came.
     groups: HashMap<ReleaseKind, (Paged<Release>, Option<Instant>)>,
     /// Seeded groups still waiting for Spotify's own total.
@@ -225,6 +239,7 @@ impl ArtistPage {
             selected: 0,
             releases_at: None,
             filter: ReleaseFilter::All,
+            name_filter: String::new(),
             groups: HashMap::new(),
             seeded: HashSet::new(),
         }
@@ -386,7 +401,8 @@ impl ArtistPage {
 
     pub fn choices(&self) -> Vec<usize> {
         let Some(list) = self.shown() else { return vec![] };
-        let mut idx: Vec<usize> = (0..list.items.len()).filter(|&i| self.filter.keeps(&list.items[i])).collect();
+        let keeps = |r: &Release| self.filter.keeps(r) && shows(r, &self.name_filter);
+        let mut idx: Vec<usize> = (0..list.items.len()).filter(|&i| keeps(&list.items[i])).collect();
         if self.filter == ReleaseFilter::All {
             let rank = |k: ReleaseKind| ReleaseKind::ORDER.iter().position(|o| *o == k);
             idx.sort_by_key(|&i| rank(list.items[i].kind));
@@ -626,6 +642,8 @@ pub struct AppState {
     /// When the resting cursor's next page is asked for (`rest_then_page`).
     pub page_due: Option<Instant>,
     pub tracks: Paged<Track>,
+    /// Name filter (`:/text`) on the track list shown; cleared when another opens.
+    pub tracks_filter: String,
     /// Running sum of loaded track durations. Grows as pages arrive.
     pub tracks_duration: std::time::Duration,
     pub track_cache: TrackCache,
@@ -703,6 +721,7 @@ impl AppState {
             search_due: None,
             page_due: None,
             tracks: Paged::default(),
+            tracks_filter: String::new(),
             tracks_duration: std::time::Duration::ZERO,
             track_cache: TrackCache::default(),
             playing_context: None,

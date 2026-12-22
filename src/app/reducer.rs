@@ -589,6 +589,8 @@ fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     }
     // Also when on screen: it may have been opened another way since.
     state.back = state.playing_back.clone();
+    // The playing song must show.
+    state.tracks_filter.clear();
     let playing = state.playback.track.as_ref().map(|t| t.uri.as_str());
     if let Some(i) = state.tracks.items.iter().position(|t| Some(t.uri.as_str()) == playing) {
         state.tracks.selected = i;
@@ -786,7 +788,7 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
             }
             Pane::Tracks => match &mut state.view {
                 View::Artist(page) => page.move_rows(delta, state.artist_cols as usize, page.fully_loaded()),
-                View::Tracks => state.tracks.move_by(delta),
+                View::Tracks => state.tracks.move_matching(&state.tracks_filter, delta),
             },
             Pane::NowPlaying => {}
         }
@@ -864,7 +866,7 @@ fn page_in(state: &mut AppState) -> Vec<Effect> {
             if matches!(state.view, View::Artist(_)) {
                 return more_releases(state);
             }
-            if state.tracks.near_end(LOAD_MARGIN) {
+            if state.tracks.wants_more_matching(&state.tracks_filter, LOAD_MARGIN) {
                 return request_more_tracks(state);
             }
         }
@@ -895,6 +897,7 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                     state.tracks.selected = selected;
                     state.tracks_duration = tracks.iter().map(|t| t.duration).sum();
                     state.active_context = Some("spotui:search".into());
+                    state.tracks_filter.clear();
                     state.overlay = Overlay::None;
                     state.focus = Pane::Tracks;
                     return play_from_view(state, "spotui:search".into(), t);
@@ -925,7 +928,7 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                 return activate_artist_row(state);
             }
             if let (Some(ctx), Some(t)) =
-                (state.active_context.clone(), state.tracks.items.get(state.tracks.selected).cloned())
+                (state.active_context.clone(), state.tracks.picked(&state.tracks_filter).cloned())
             {
                 return play_from_view(state, ctx, t);
             }
@@ -973,11 +976,13 @@ fn open_artist(state: &mut AppState, uri: Uri, keep_filter: bool) -> Vec<Effect>
     // No track list behind the page, so keys that act on a track find none.
     remember(state, false);
     state.active_context = None;
+    state.tracks_filter.clear();
     state.tracks = Paged::default();
     state.tracks_duration = Duration::ZERO;
     let mut page = state.artist_pages.remove(&uri).unwrap_or_else(|| ArtistPage::new(uri.clone(), name));
-    if !keep_filter && page.filter != ReleaseFilter::All {
+    if !keep_filter && (page.filter != ReleaseFilter::All || !page.name_filter.is_empty()) {
         page.filter = ReleaseFilter::All;
+        page.name_filter.clear();
         page.selected = 0;
     }
     state.view = View::Artist(page);
@@ -991,6 +996,8 @@ fn open_artist(state: &mut AppState, uri: Uri, keep_filter: bool) -> Vec<Effect>
 fn wants_more_releases(state: &AppState) -> bool {
     let margin = RELEASE_MARGIN.max(state.artist_cols as usize);
     let View::Artist(page) = &state.view else { return false };
+    // Name-filtered, more is read only from the last match.
+    let margin = if page.name_filter.is_empty() { margin } else { 1 };
     page.shown().is_some_and(|list| !list.loading)
         && !page.fully_loaded()
         && page.selected + margin >= page.choices().len()
@@ -1142,6 +1149,7 @@ fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     }
     remember(state, false);
     state.active_context = Some(uri.clone());
+    state.tracks_filter.clear();
     if let Some(hit) = state.track_cache.fresh(&uri).cloned() {
         state.tracks = Paged { items: hit.items, total: hit.total, selected: hit.selected, loading: false };
         state.tracks_duration = hit.duration;
@@ -1231,18 +1239,29 @@ fn search_terms(query: &str) -> String {
     query.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `:/text` filters the library list shown by name; `:/` clears it. No call:
+/// `:/text` filters the focused panel's list by name; `:/` clears it. No call:
 /// more is read only when ↓ asks at the last match.
-fn set_lib_filter(state: &mut AppState, name: &str) -> Vec<Effect> {
-    if state.focus != Pane::Library {
-        set_error(state, "Name filters work in the library panel.".into());
-        return vec![];
-    }
-    state.lib_filters[state.lib_mode.index()] = name.to_string();
-    match state.lib_mode {
-        LibraryMode::Playlists => state.playlists.move_matching(name, 0),
-        LibraryMode::Artists => state.artists.move_matching(name, 0),
-        LibraryMode::Albums => state.albums.move_matching(name, 0),
+fn set_name_filter(state: &mut AppState, name: &str) -> Vec<Effect> {
+    match state.focus {
+        Pane::Library => {
+            state.lib_filters[state.lib_mode.index()] = name.to_string();
+            match state.lib_mode {
+                LibraryMode::Playlists => state.playlists.move_matching(name, 0),
+                LibraryMode::Artists => state.artists.move_matching(name, 0),
+                LibraryMode::Albums => state.albums.move_matching(name, 0),
+            }
+        }
+        Pane::Tracks => match &mut state.view {
+            View::Artist(page) => {
+                page.name_filter = name.to_string();
+                page.selected = 0;
+            }
+            View::Tracks => {
+                state.tracks_filter = name.to_string();
+                state.tracks.move_matching(name, 0);
+            }
+        },
+        Pane::NowPlaying => set_error(state, "Name filters work in panels 1 and 2.".into()),
     }
     vec![]
 }
@@ -1254,7 +1273,7 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
     let line = input.trim().to_string();
     state.overlay = Overlay::None;
     if let Some(name) = line.strip_prefix('/') {
-        return set_lib_filter(state, name.trim());
+        return set_name_filter(state, name.trim());
     }
     let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.is_empty() {

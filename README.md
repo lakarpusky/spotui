@@ -79,7 +79,7 @@ On an artist page:
 albums / singles / eps / compilations (comp)   show only that kind of release
 all                                     show everything again
 
-In the library panel:
+In the focused panel (library list, track list, artist page):
 /<name>         show only the items whose name holds it (any case)
 /               show everything again
 ```
