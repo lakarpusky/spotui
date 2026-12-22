@@ -8,14 +8,15 @@ use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
 use librespot::oauth::OAuthToken;
+use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 use crate::adapters::api::{releases_query, tracks_query, LiveApi};
-use crate::adapters::auth::{cache_key, WebAuth};
+use crate::adapters::auth::{cache_key, read_refresh, WebAuth};
 use crate::adapters::disk_cache::{DiskCache, Fresh};
 use crate::adapters::vault::Vault;
 use crate::app::model::{ReleaseKind, SearchCategory, SearchResults, LIKED_URI};
-use crate::app::ports::{PortResult, SpotifyApi, PAGE};
+use crate::app::ports::{PortError, PortResult, SpotifyApi, PAGE};
 use crate::gate::RateGate;
 
 const ID: &str = "0123456789012345678901";
@@ -197,4 +198,17 @@ fn liked_songs_is_read_again_when_one_was_liked_and_another_removed() {
 
     newest("c");
     assert!(api(&r).is_err(), "same count, another song: Spotify is asked");
+}
+
+#[test]
+fn only_a_refused_login_asks_for_a_new_one() {
+    let read = |status: u16, body: &str| read_refresh(StatusCode::from_u16(status).unwrap(), body, "old");
+    assert!(matches!(read(400, r#"{"error":"invalid_grant"}"#), Err(PortError::Unauthorized)));
+    for (status, body) in [(400, r#"{"error":"invalid_client"}"#), (429, ""), (503, "<html>"), (200, "<html>")] {
+        assert!(!matches!(read(status, body), Ok(_) | Err(PortError::Unauthorized)), "{status} {body}");
+    }
+    let kept = read(200, r#"{"access_token":"a","expires_in":3600}"#).unwrap();
+    assert_eq!(kept.refresh_token, "old", "none sent back: the old one still works");
+    let replaced = read(200, r#"{"access_token":"a","refresh_token":"new"}"#).unwrap();
+    assert_eq!(replaced.refresh_token, "new");
 }

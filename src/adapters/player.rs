@@ -89,17 +89,19 @@ impl Controller {
             },
             None => return Err(LOGIN_REJECTED.into()),
         };
-        let session = Session::new(SessionConfig::default(), None);
-        if let Err(e) = session.connect(credentials, false).await {
-            tracing::warn!(%e, "streaming connect failed");
-            if e.kind == ErrorKind::PermissionDenied {
-                self.needs_login.store(true, Relaxed);
-                return Err(LOGIN_REJECTED.into());
+        let session = match connect(credentials).await {
+            Ok(session) => session,
+            Err(e) => {
+                tracing::warn!(%e, "streaming connect failed");
+                if e.kind == ErrorKind::PermissionDenied {
+                    self.needs_login.store(true, Relaxed);
+                    return Err(LOGIN_REJECTED.into());
+                }
+                return Err(format!(
+                    "Can't reach Spotify's streaming servers ({e}), so songs can't play. Check your internet connection, then press R to reconnect."
+                ));
             }
-            return Err(format!(
-                "Can't reach Spotify's streaming servers ({e}), so songs can't play. Check your internet connection, then press R to reconnect."
-            ));
-        }
+        };
         self.vault.save_streaming(reusable_login(&session));
         self.needs_login.store(false, Relaxed);
         self.gave_up.store(false, Relaxed);
@@ -149,6 +151,12 @@ fn watch_connection(controller: &Arc<Controller>) {
     });
 }
 
+async fn connect(credentials: Credentials) -> Result<Session, librespot::core::Error> {
+    let session = Session::new(SessionConfig::default(), None);
+    session.connect(credentials, false).await?;
+    Ok(session)
+}
+
 /// Start playback: connect the session (first run logs in via the browser;
 /// later runs reuse cached credentials), build the player, and hand back a
 /// controller plus the player's event stream.
@@ -157,12 +165,19 @@ pub async fn start(
     settings: &Settings,
     vault: Arc<Vault>,
 ) -> Result<(Arc<Controller>, PlayerEventChannel)> {
-    let session = Session::new(SessionConfig::default(), None);
-    let credentials = match vault.streaming() {
-        Some(c) => c,
-        None => Credentials::with_access_token(keymaster_login().await?),
+    let failed = |e: librespot::core::Error| anyhow!("session connect failed: {e}");
+    let session = match vault.streaming() {
+        Some(saved) => match connect(saved).await {
+            // Refused for good, so it takes a new login.
+            Err(e) if e.kind == ErrorKind::PermissionDenied => None,
+            session => Some(session.map_err(failed)?),
+        },
+        None => None,
     };
-    session.connect(credentials, false).await.map_err(|e| anyhow!("session connect failed: {e}"))?;
+    let session = match session {
+        Some(session) => session,
+        None => connect(Credentials::with_access_token(keymaster_login().await?)).await.map_err(failed)?,
+    };
     vault.save_streaming(reusable_login(&session));
 
     let backend = audio_backend::find(None).ok_or_else(|| anyhow!("no audio backend"))?;

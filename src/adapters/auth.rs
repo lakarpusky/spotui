@@ -18,6 +18,7 @@ use anyhow::{anyhow, Context, Result};
 use librespot::oauth::{OAuthClientBuilder, OAuthToken};
 use reqwest::{Client, Method, StatusCode};
 use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use tokio::sync::RwLock;
 
 use crate::app::ports::{PortError, PortResult};
@@ -30,6 +31,7 @@ use super::vault::Vault;
 
 pub const WEB_REDIRECT: &str = "http://127.0.0.1:8889/login";
 pub const API_BASE: &str = "https://api.spotify.com/v1";
+const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 
 pub const WEB_SCOPES: &[&str] = &[
     "user-read-playback-state",
@@ -81,8 +83,16 @@ async fn reuse_or_login(client_id: &str, vault: &Vault) -> Result<OAuthToken> {
     // A refresh keeps the scopes of the login it came from, so a new scope
     // needs a browser login once.
     if let Some(refresh) = vault.refresh_token(WEB_SCOPES) {
-        if let Ok(tok) = refresh_token(client_id, &refresh).await {
-            return Ok(tok);
+        match refresh_token(&http_client(), client_id, &refresh).await {
+            Ok(tok) => return Ok(tok),
+            // Only this one is worth a new login.
+            Err(PortError::Unauthorized) => {}
+            Err(PortError::Network(e)) => {
+                return Err(anyhow!(
+                    "Can't reach Spotify ({e}). Check your internet connection, then start spotui again."
+                ))
+            }
+            Err(e) => return Err(anyhow!("Spotify couldn't renew your login ({e}). Try again in a while.")),
         }
     }
     let client = OAuthClientBuilder::new(client_id, WEB_REDIRECT, WEB_SCOPES.to_vec())
@@ -97,11 +107,56 @@ async fn reuse_or_login(client_id: &str, vault: &Vault) -> Result<OAuthToken> {
     Ok(tok)
 }
 
-async fn refresh_token(client_id: &str, refresh: &str) -> Result<OAuthToken> {
-    let client = OAuthClientBuilder::new(client_id, WEB_REDIRECT, WEB_SCOPES.to_vec())
+fn http_client() -> Client {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(15))
         .build()
-        .context("building OAuth client")?;
-    client.refresh_token_async(refresh).await.map_err(|e| anyhow!("{e}"))
+        .unwrap_or_else(|_| Client::new())
+}
+
+/// Our own call, not librespot's: that one has no timeout, and can't tell a
+/// refused login from no network.
+async fn refresh_token(http: &Client, client_id: &str, refresh: &str) -> PortResult<OAuthToken> {
+    let form = [("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", client_id)];
+    let no_network = |e: reqwest::Error| PortError::Network(e.without_url().to_string());
+    let resp = http.post(TOKEN_URL).form(&form).send().await.map_err(no_network)?;
+    let status = resp.status();
+    read_refresh(status, &resp.text().await.map_err(no_network)?, refresh)
+}
+
+/// `Unauthorized` only when Spotify says the login itself is no longer good
+/// (expired after 180 days, revoked or replaced).
+pub(super) fn read_refresh(status: StatusCode, body: &str, refresh: &str) -> PortResult<OAuthToken> {
+    #[derive(Deserialize)]
+    struct Token {
+        access_token: String,
+        #[serde(default)]
+        expires_in: Option<u64>,
+        /// Only when it replaces the one sent.
+        #[serde(default)]
+        refresh_token: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Refused {
+        error: String,
+    }
+    if !status.is_success() {
+        let why = serde_json::from_str::<Refused>(body).map(|r| r.error).unwrap_or_default();
+        if why == "invalid_grant" {
+            return Err(PortError::Unauthorized);
+        }
+        return Err(PortError::Http { status: status.as_u16(), message: format!("status {} {why}", status.as_u16()) });
+    }
+    let token: Token =
+        serde_json::from_str(body).map_err(|e| PortError::Other(format!("unreadable login reply: {e}")))?;
+    Ok(OAuthToken {
+        access_token: token.access_token,
+        refresh_token: token.refresh_token.filter(|t| !t.is_empty()).unwrap_or_else(|| refresh.to_string()),
+        expires_at: Instant::now() + Duration::from_secs(token.expires_in.unwrap_or(3600)),
+        token_type: "Bearer".into(),
+        scopes: vec![],
+    })
 }
 
 pub struct WebAuth {
@@ -234,13 +289,8 @@ impl WebAuth {
         vault: Arc<Vault>,
     ) -> Self {
         let blocks_file = dir.join("rate_limits.json");
-        let http = Client::builder()
-            .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(15))
-            .build()
-            .unwrap_or_else(|_| Client::new());
         Self {
-            http,
+            http: http_client(),
             client_id,
             vault,
             expires: RwLock::new(expiry(&token)),
@@ -379,7 +429,7 @@ impl WebAuth {
         for attempt in 0..2u8 {
             self.gate.wait().await;
             let token = self.token.read().await.clone();
-            let mut rb = self.http.request(method.clone(), &url).query(query).bearer_auth(token);
+            let mut rb = self.http.request(method.clone(), &url).query(query).bearer_auth(&token);
             if let Some(b) = &body {
                 rb = rb.json(b);
             } else if matches!(method, Method::PUT | Method::POST) {
@@ -391,7 +441,7 @@ impl WebAuth {
             let status = resp.status();
 
             if status == StatusCode::UNAUTHORIZED && attempt == 0 {
-                let _ = self.refresh().await;
+                self.refresh_after(&token).await?;
                 continue;
             }
             if status == StatusCode::TOO_MANY_REQUESTS {
@@ -433,15 +483,23 @@ impl WebAuth {
         Err(PortError::Unauthorized)
     }
 
+    /// `used` was refused. Another call may have replaced it meanwhile.
+    async fn refresh_after(&self, used: &str) -> PortResult<()> {
+        let _one_at_a_time = self.refreshing.lock().await;
+        if *self.token.read().await != used {
+            return Ok(());
+        }
+        self.refresh().await
+    }
+
+    /// Hold `refreshing` while it runs.
     async fn refresh(&self) -> PortResult<()> {
         let refresh = self.refresh_token.read().await.clone();
-        let tok = refresh_token(&self.client_id, &refresh).await.map_err(|_| PortError::Unauthorized)?;
+        let tok = refresh_token(&self.http, &self.client_id, &refresh).await?;
         *self.expires.write().await = expiry(&tok);
         *self.token.write().await = tok.access_token;
-        if !tok.refresh_token.is_empty() {
-            *self.refresh_token.write().await = tok.refresh_token.clone();
-            self.vault.save_refresh_token(&tok.refresh_token);
-        }
+        self.vault.save_refresh_token(&tok.refresh_token);
+        *self.refresh_token.write().await = tok.refresh_token;
         Ok(())
     }
 }
