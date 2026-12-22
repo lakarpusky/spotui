@@ -1,46 +1,58 @@
 # spotui
 
-A commander-style terminal Spotify client — three keybind-driven panes
-(library / tracks / now-playing), a search overlay, and a WinAmp-green bottom
-bar. Rust + ratatui, with in-process librespot for audio and a small
-hand-rolled reqwest client for the Spotify Web API (metadata and library).
+A terminal Spotify player driven from the keyboard. Your library is on the left,
+the open list or artist on the right, and the player below it. It plays the
+audio itself, so the Spotify app doesn't need to be running.
 
-Core goals: **simple, light, efficient.** Single loop-owned state, a pure
-reducer, lazy paging, hexagonal ports so the backend is swappable.
+It's written in Rust with ratatui and librespot, and aims to be simple, light,
+and sparing with calls to Spotify.
 
 ## Requirements
 
-- **Spotify Premium** (librespot streams only on Premium).
-- Rust (stable) and your platform's audio dev libraries:
-  - macOS: nothing extra (CoreAudio).
-  - Linux: `libasound2-dev` and `pkg-config` (ALSA, for the rodio backend).
-  - Windows: nothing extra (WASAPI).
-- The Web API uses spotui's built-in Spotify app id. To use your own app
-  instead (its own rate quota):
-  1. Create an app at <https://developer.spotify.com/dashboard>.
-  2. Add this redirect URI exactly: `http://127.0.0.1:8889/login`.
-  3. Export its **Client ID** as `SPOTUI_CLIENT_ID`.
+- **Spotify Premium.** Streaming doesn't work without it.
+- **macOS or Linux.** On Linux you also need:
+  - `libasound2-dev` and `pkg-config` to build it (Debian and Ubuntu names);
+  - a keychain that speaks the Secret Service (GNOME Keyring, KWallet) to stay
+    logged in. Without one, spotui asks you to log in at every start.
+- **Rust**, from <https://rustup.rs>.
 
-Auth is split, the way spotify-player does it: the **streaming session** uses
-librespot's keymaster id (the only id Spotify's access point accepts — no
-registration, loopback on port 8888), and the **Web API** uses your app id
-(spotui's app, or yours via `SPOTUI_CLIENT_ID`). That means **two browser
-logins on first run**, one per id.
-
-## Run (live — the real thing)
+## Install
 
 ```sh
-cargo run --release
+git clone https://github.com/lakarpusky/spotui.git
+cd spotui
+cargo install --path . --locked
 ```
 
-First launch opens the browser twice (session login on :8888, Web API login on
-:8889) — approve both. Later runs reuse both logins, which are kept in the system
-keychain (macOS Keychain, or the Secret Service on Linux) and never in a file.
-After a rebuild macOS may ask you to allow access to the "spotui" entry; choose
-Always Allow. With no keychain, spotui asks you to log in at every start.
+This puts `spotui` in `~/.cargo/bin`. Keep `--locked`: librespot doesn't build
+with some newer versions of its dependencies.
 
-spotui plays audio itself, in-process. It is not a Spotify Connect device and
-doesn't control other devices.
+### Your own Spotify app
+
+spotui has a Spotify app built in, but Spotify lets it serve only its owner and
+up to five accounts the owner has added. For anyone else the login works, and
+then nothing loads. Unless your account is one of those, make your own app:
+
+1. Create one at <https://developer.spotify.com/dashboard>, for the Web API.
+2. Add this redirect URI, exactly: `http://127.0.0.1:8889/login`.
+3. Put its **Client ID** in your shell's profile:
+
+   ```sh
+   export SPOTUI_CLIENT_ID=your-client-id
+   ```
+
+## First run
+
+```sh
+spotui
+```
+
+The browser opens twice; approve both. One login is for your library and search,
+through the app above. The other is for streaming, which Spotify allows only
+through librespot's own id.
+
+Both logins are kept in the system keychain, never in a file. macOS may ask you
+to allow access after each new build: choose **Always Allow**.
 
 ## Keys
 
@@ -54,7 +66,7 @@ Enter       play track / open playlist, artist or album
 Ctrl+Enter  artist page: play the album without opening it (needs a terminal
             with the kitty keyboard protocol; elsewhere it opens it)
 Esc / ⌫     back to the artist page an album was opened from, or the list :go left
-< > (, .)   shrink / grow the focused side pane
+< > (, .)   shrink / grow the library, while it has the focus
 Space       play / pause
 n / p       next / previous (p does nothing on the first track)
 ← → (h l)   seek ∓5s (on an artist page: move between albums; in the settings: change the value)
@@ -68,7 +80,7 @@ g           go to the list that's playing (shown as "From …" in the player bar
 Ctrl-C      quit
 ```
 
-Commands (`:`). Those that change your library take one item each, one at a time: in a pasted or scripted run only the first is sent. The library edits need two permissions added in 0.10.0, so the first start after updating opens the browser to log in again once.
+Commands (`:`). Those that change your library take one item each, one at a time: in a pasted or scripted run only the first is sent.
 
 ```
 new <name>      create a playlist
@@ -100,6 +112,61 @@ In the focused panel (library list, track list, artist page):
 /               show everything again
 ```
 
+## What spotui can and can't do
+
+spotui uses a Spotify app in **Development Mode**. Spotify grants full Web API
+access only to commercial partners, so these limits apply to any personal
+client. spotui lists only what it can open.
+
+- **Plays:** Liked Songs, your own and collaborative playlists, saved albums,
+  followed artists, and anything you find in search (songs, albums, artists).
+- **Not available:** other users' playlists, Spotify's editorial and
+  algorithmic playlists (Discover Weekly, Daily Mix…), radio and
+  recommendations, related artists, new releases, follower counts.
+- Opening an artist shows their page, titled like a playlist (name, ✓ if
+  followed, release count): their albums, then singles & EPs. Enter opens
+  one, Esc comes back; Ctrl+Enter plays it from its first track.
+- Search fetches 10 results at a time; scrolling near the end loads the next
+  10, up to 1000.
+- Songs Spotify marks as unavailable are grey, except inside albums, where it
+  doesn't say.
+- Audio quality is 160 or 320 kbps (160 unless changed in `:settings`), from the
+  next start.
+- It isn't a Spotify Connect device, and doesn't control other devices.
+- There's no queue of your own yet: the list you play from is what plays next.
+
+## Files
+
+Everything is in `~/.config/spotui`, which only you can open:
+
+| File | Holds |
+|---|---|
+| `settings.json` | the volume and what `:settings` changes |
+| `cache/` | Spotify's replies, so lists open without asking again. Safe to delete, but they're then read from Spotify again |
+| `rate_limits.json` | what Spotify has paused for this app, and until when |
+| `spotui.log` | the log. Start with `RUST_LOG=spotui=debug` for more |
+
+To log out, delete the `spotui` entry from the system keychain.
+
+## Development
+
+```sh
+cargo run --release
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+GitHub runs the last three on every push to `main` and on pull requests.
+
+Don't run `cargo update`. librespot 0.8 doesn't build with a newer `vergen`, so
+`Cargo.toml` pins it to 9.0.6 and `Cargo.lock` is part of the repo. If the pin is
+lost, the build fails with a `vergen_lib::entries::Add` error; restore it with:
+
+```sh
+cargo update -p vergen --precise 9.0.6
+```
+
 ## Architecture
 
 ```
@@ -120,6 +187,7 @@ src/
     player.rs     in-process librespot player
     vault.rs      both Spotify logins, in the system keychain
     settings.rs   settings.json, read at startup and written as it changes
+  gate.rs         paces every Web API call
   ui/             ratatui rendering + key mapping (pure)
   runtime.rs      owns AppState, drains one action channel, dispatches effects
   main.rs         terminal setup/teardown, wiring
@@ -147,38 +215,6 @@ hold only the fields used, so Spotify dropping a field doesn't break us.
 **Swapping the backend** is implementing two traits (`SpotifyApi`, `Player`);
 nothing in `app/` changes.
 
-## Build pin (important)
+---
 
-librespot's build script breaks against the latest `vergen` (a transitive dep),
-so `Cargo.toml` pins `vergen = "=9.0.6"`, the last version compatible with
-librespot 0.8. `Cargo.lock` is not tracked. Don't run `cargo update` — if the
-pin is lost, the build fails with a `vergen_lib::entries::Add` trait error.
-Restore it with:
-
-```sh
-cargo update -p vergen --precise 9.0.6
-```
-
-## What spotui can and can't do
-
-spotui is a personal player built on a Spotify app in **Development Mode**.
-Spotify grants full Web API access only to commercial partners, so these
-limits apply to any personal client. spotui lists only what it can open; the
-full breakdown is in `tasks/00-product.md`.
-
-- **Plays:** Liked Songs, your own and collaborative playlists, saved albums,
-  followed artists, and anything you find in search (songs, albums, artists).
-- **Not available:** other users' playlists, Spotify's editorial and
-  algorithmic playlists (Discover Weekly, Daily Mix…), radio and
-  recommendations, related artists, new releases, follower counts.
-- Opening an artist shows their page, titled like a playlist (name, ✓ if
-  followed, release count): their albums, then singles & EPs. Enter opens
-  one, Esc comes back; Ctrl+Enter plays it from its first track.
-- Search fetches 10 results at a time; scrolling near the end loads the next
-  10, up to 1000.
-- One Spotify app serves up to 5 accounts (added under User Management).
-- The volume is spotui's own: it doesn't move the system volume, or follow it.
-- The volume and the settings are kept between runs in
-  `~/.config/spotui/settings.json`. Audio quality (160 or 320 kbps, 160 unless
-  changed) applies from the next start.
-- Built on **librespot 0.8**. No user queue yet.
+Made w/ Claude - Opus 5.6
