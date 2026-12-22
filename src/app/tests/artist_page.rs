@@ -86,39 +86,33 @@ fn a_revisited_artist_costs_nothing_until_its_releases_are_a_day_old() {
 }
 
 #[test]
-fn artist_sections_go_albums_singles_compilations() {
+fn releases_list_albums_then_singles_then_compilations() {
     use model::ReleaseKind::*;
     let s = on_artist_page(
         vec![release("c1", Compilation), release("a1", Album), release("s1", Single), release("a2", Album)],
         4,
     );
-    let p = artist_page(&s);
-    assert_eq!(p.sections(), [(Album, vec![1, 3]), (Single, vec![2]), (Compilation, vec![0])]);
-    assert_eq!(p.choices(), [1, 3, 2, 0]);
+    assert_eq!(artist_page(&s).choices(), [1, 3, 2, 0]);
 }
 
 #[test]
-fn the_artist_grid_moves_by_rows_keeping_the_column_across_sections() {
-    use model::ReleaseKind::*;
-    // Albums a0..a4 in rows [a0 a1 a2] [a3 a4]; singles [s0 s1].
-    let mut items: Vec<_> = (0..5).map(|i| release(&format!("a{i}"), Album)).collect();
-    items.extend((0..2).map(|i| release(&format!("s{i}"), Single)));
+fn the_artist_grid_moves_by_rows_keeping_the_column() {
+    // Seven releases, three per row: [0 1 2] [3 4 5] [6].
+    let items = (0..7).map(|i| release(&format!("r{i}"), model::ReleaseKind::Album)).collect();
     let mut s = on_artist_page(items, 7);
     reduce(&mut s, Action::ArtistColumns(3));
     let at = |s: &AppState| artist_page(s).selected;
 
     reduce(&mut s, Action::MoveAcross(2));
-    assert_eq!(at(&s), 2, "a2");
+    assert_eq!(at(&s), 2);
     reduce(&mut s, Action::MoveSelection(1));
-    assert_eq!(at(&s), 4, "a short row takes its last card: a4");
+    assert_eq!(at(&s), 5, "same column, next row");
     reduce(&mut s, Action::MoveSelection(1));
-    assert_eq!(at(&s), 6, "into singles, same column clamped: s1");
+    assert_eq!(at(&s), 6, "a short last row takes its last card");
+    reduce(&mut s, Action::MoveSelection(-2));
+    assert_eq!(at(&s), 0);
     reduce(&mut s, Action::MoveSelection(-1));
-    assert_eq!(at(&s), 4, "back to the albums' last row: a4");
-    reduce(&mut s, Action::MoveSelection(-1));
-    assert_eq!(at(&s), 1, "a1");
-    reduce(&mut s, Action::MoveSelection(-1));
-    assert_eq!(at(&s), 6, "fully loaded: wraps to the bottom section");
+    assert_eq!(at(&s), 6, "fully loaded: wraps to the last row");
 }
 
 #[test]

@@ -84,14 +84,6 @@ pub fn play_modes(p: &crate::app::model::Playback) -> Vec<Span<'static>> {
     vec![shuffle, Span::raw("  "), repeat, Span::raw("   ")]
 }
 
-pub fn section_title(kind: ReleaseKind) -> &'static str {
-    match kind {
-        ReleaseKind::Album => "Albums",
-        ReleaseKind::Single => "Singles & EPs",
-        ReleaseKind::Compilation => "Compilations",
-    }
-}
-
 /// "Album", "Single", "EP" or "Compilation". Spotify files EPs as singles;
 /// by its own rule a release of 4 or more tracks is an EP.
 pub fn release_type(r: &Release) -> &'static str {

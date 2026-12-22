@@ -160,58 +160,45 @@ impl ArtistPage {
         self.releases.absorb(page);
     }
 
-    /// Releases grouped by kind, in `ReleaseKind::ORDER`, as indexes into
-    /// `releases`. Empty kinds are left out.
-    pub fn sections(&self) -> Vec<(ReleaseKind, Vec<usize>)> {
-        ReleaseKind::ORDER
-            .into_iter()
-            .filter_map(|kind| {
-                let idx: Vec<usize> =
-                    self.releases.items.iter().enumerate().filter(|(_, r)| r.kind == kind).map(|(i, _)| i).collect();
-                (!idx.is_empty()).then_some((kind, idx))
-            })
-            .collect()
-    }
-
-    /// The releases the cursor can land on, in section order; `selected` indexes this.
+    /// The releases in display order, as indexes into `releases`: albums,
+    /// then singles & EPs, then compilations (`ReleaseKind::ORDER`), each in
+    /// Spotify's order. `selected` indexes this.
     pub fn choices(&self) -> Vec<usize> {
-        self.sections().into_iter().flat_map(|(_, idx)| idx).collect()
+        let rank = |k: ReleaseKind| ReleaseKind::ORDER.iter().position(|o| *o == k);
+        let mut idx: Vec<usize> = (0..self.releases.items.len()).collect();
+        idx.sort_by_key(|&i| rank(self.releases.items[i].kind));
+        idx
     }
 
     /// Move the cursor `rows` card rows down (up when negative) in a grid
-    /// `cols` wide, keeping the column. Past a section's last row it enters
-    /// the next section; past the last one it stops, or wraps when `wrap`.
+    /// `cols` wide, keeping the column; a short last row takes its last card.
+    /// Past the first or last row it stops, or wraps when `wrap`.
     pub fn move_rows(&mut self, rows: i32, cols: usize, wrap: bool) {
-        let lens: Vec<usize> = self.sections().iter().map(|(_, idx)| idx.len()).collect();
-        let total: usize = lens.iter().sum();
-        if total == 0 {
+        let n = self.releases.items.len();
+        if n == 0 {
             return;
         }
         let cols = cols.max(1);
-        let (mut s, mut i) = (0, self.selected.min(total - 1));
-        while i >= lens[s] {
-            i -= lens[s];
-            s += 1;
-        }
+        let mut i = self.selected.min(n - 1);
         for _ in 0..rows.unsigned_abs() {
             let col = i % cols;
-            if rows > 0 {
-                if i / cols + 1 < lens[s].div_ceil(cols) {
-                    i = (i + cols).min(lens[s] - 1);
-                    continue;
+            i = if rows > 0 {
+                if i / cols + 1 < n.div_ceil(cols) {
+                    (i + cols).min(n - 1)
+                } else if wrap {
+                    col
+                } else {
+                    break;
                 }
-                s = if s + 1 < lens.len() { s + 1 } else if wrap { 0 } else { break };
-                i = col.min(lens[s] - 1);
+            } else if i >= cols {
+                i - cols
+            } else if wrap {
+                ((n - 1) / cols * cols + col).min(n - 1)
             } else {
-                if i >= cols {
-                    i -= cols;
-                    continue;
-                }
-                s = if s > 0 { s - 1 } else if wrap { lens.len() - 1 } else { break };
-                i = ((lens[s] - 1) / cols * cols + col).min(lens[s] - 1);
-            }
+                break;
+            };
         }
-        self.selected = lens[..s].iter().sum::<usize>() + i;
+        self.selected = i;
     }
 
     #[cfg(test)]

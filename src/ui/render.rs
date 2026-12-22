@@ -3,7 +3,7 @@
 
 
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use ratatui::Frame;
@@ -13,7 +13,7 @@ use crate::app::model::{Connection, Cover, Loadable, SearchCategory};
 use crate::app::state::{ArtistPage, Overlay, Pane, View};
 use crate::app::AppState;
 
-use super::labels::{album_info, catalog_label, list_name, play_modes, playlist_info, release_type, section_title};
+use super::labels::{album_info, catalog_label, list_name, play_modes, playlist_info, release_type};
 use super::text::{cell, column, fmt_duration, or_placeholder, rcell, scroll, truncate, wrap};
 
 use super::theme;
@@ -344,8 +344,9 @@ fn grid_cols(width: usize) -> usize {
     ((width + CARD_GAP) / (CARD_W + CARD_GAP)).max(1)
 }
 
-/// An artist's page: a grid of release cards per section (albums, singles &
-/// EPs, compilations). Reports its column count for the reducer's up/down.
+/// An artist's page: one grid of release cards, albums first, then singles &
+/// EPs and compilations; each card names its type. Reports its column count
+/// for the reducer's up/down.
 fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, offset: &mut usize, cols_out: &mut u16) {
     let focused = state.focus == Pane::Tracks;
     let playing = state.playback.track.as_ref();
@@ -355,67 +356,57 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
     let text_w = CARD_W.min(w).saturating_sub(COVER_COLS as usize + 1);
     let (cover_w, cover_h) = (COVER_COLS as usize, COVER_ROWS as usize);
     let gap = " ".repeat(CARD_GAP);
-    let heading = theme::white().add_modifier(Modifier::BOLD);
     let blank_cover = Style::default().bg(Color::Rgb(32, 32, 32));
 
-    let mut lines: Vec<Line> = Vec::new();
+    // A blank line above the first row, like the one between rows.
+    let mut lines: Vec<Line> = vec![Line::from("")];
     let (mut sel_top, mut sel_bottom) = (0, 0);
-    let mut choice = 0;
-    for (kind, items) in page.sections() {
-        if !lines.is_empty() {
+    for (row_i, row) in page.choices().chunks(cols).enumerate() {
+        if row_i > 0 {
             lines.push(Line::from(""));
         }
-        let heading_line = lines.len();
-        lines.push(Line::from(Span::styled(section_title(kind), heading)));
-        for (row_i, row) in items.chunks(cols).enumerate() {
-            if row_i > 0 {
-                lines.push(Line::from(""));
+        let top = lines.len();
+        let mut block: Vec<Vec<Span>> = vec![Vec::new(); cover_h];
+        for (c, &i) in row.iter().enumerate() {
+            let r = &page.releases.items[i];
+            let selected = row_i * cols + c == page.selected;
+            if selected {
+                // The first row scrolls back into view with its gap above.
+                (sel_top, sel_bottom) = (if row_i == 0 { 0 } else { top }, top + cover_h - 1);
             }
-            let top = lines.len();
-            let mut block: Vec<Vec<Span>> = vec![Vec::new(); cover_h];
-            for (c, &i) in row.iter().enumerate() {
-                let r = &page.releases.items[i];
-                let selected = choice == page.selected;
-                if selected {
-                    // A first-row card brings its section heading into view.
-                    sel_top = if row_i == 0 { heading_line } else { top };
-                    sel_bottom = top + cover_h - 1;
-                }
-                choice += 1;
 
-                let on = playing.is_some_and(|p| !r.name.is_empty() && p.album == r.name);
-                let (title_st, meta_st) = if on {
-                    (theme::playing(), theme::playing())
-                } else if focused && selected {
-                    (theme::selected(), theme::selected())
-                } else {
-                    (theme::white(), theme::dim())
-                };
-                let title = if on { format!("▶ {}", r.name) } else { r.name.clone() };
-                let meta = match r.year {
-                    Some(y) => format!("{y} · {}", release_type(r)),
-                    None => release_type(r).to_string(),
-                };
+            let on = playing.is_some_and(|p| !r.name.is_empty() && p.album == r.name);
+            let (title_st, meta_st) = if on {
+                (theme::playing(), theme::playing())
+            } else if focused && selected {
+                (theme::selected(), theme::selected())
+            } else {
+                (theme::white(), theme::dim())
+            };
+            let title = if on { format!("▶ {}", r.name) } else { r.name.clone() };
+            let meta = match r.year {
+                Some(y) => format!("{y} · {}", release_type(r)),
+                None => release_type(r).to_string(),
+            };
 
-                let art = match r.cover_url.as_deref().and_then(|u| state.cover_cache.get(u)) {
-                    Some(cover) => cover_lines(cover, cover_w, cover_h),
-                    None => vec![vec![Span::styled(" ".repeat(cover_w), blank_cover)]; cover_h],
-                };
-                let text = [(title, title_st), (meta, meta_st)];
-                for ((line, spans), (t, st)) in block.iter_mut().zip(art).zip(text) {
-                    if c > 0 {
-                        line.push(Span::raw(gap.clone()));
-                    }
-                    line.extend(spans);
-                    line.push(Span::raw(" "));
-                    line.push(Span::styled(cell(&t, text_w), st));
+            let art = match r.cover_url.as_deref().and_then(|u| state.cover_cache.get(u)) {
+                Some(cover) => cover_lines(cover, cover_w, cover_h),
+                None => vec![vec![Span::styled(" ".repeat(cover_w), blank_cover)]; cover_h],
+            };
+            let text = [(title, title_st), (meta, meta_st)];
+            for ((line, spans), (t, st)) in block.iter_mut().zip(art).zip(text) {
+                if c > 0 {
+                    line.push(Span::raw(gap.clone()));
                 }
+                line.extend(spans);
+                line.push(Span::raw(" "));
+                line.push(Span::styled(cell(&t, text_w), st));
             }
-            lines.extend(block.into_iter().map(Line::from));
         }
+        lines.extend(block.into_iter().map(Line::from));
     }
-    if lines.is_empty() || page.releases.loading {
-        if !lines.is_empty() {
+    if lines.len() == 1 || page.releases.loading {
+        if lines.len() > 1 {
             lines.push(Line::from(""));
         }
         lines.push(Line::from(Span::styled("loading…", theme::dim())));
