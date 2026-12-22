@@ -192,3 +192,15 @@ fn search_results_are_not_cached() {
     load(&mut s, "spotui:search", 3);
     assert!(!s.track_cache.contains("spotui:search"));
 }
+
+#[test]
+fn a_query_never_outgrows_what_spotify_accepts() {
+    let mut s = AppState::new();
+    reduce(&mut s, Action::OpenSearch);
+    for _ in 0..300 {
+        reduce(&mut s, Action::SearchInput('é'));
+    }
+    assert!(s.last_error.is_some(), "says why the letters stop");
+    let fx = reduce(&mut s, Action::ActivateSelection);
+    assert!(matches!(&fx[..], [Effect::Search { query, .. }] if query.chars().count() == 250), "{fx:?}");
+}

@@ -20,6 +20,8 @@ const RELEASE_MARGIN: usize = 3;
 const PAGE_IDLE: Duration = Duration::from_millis(300);
 /// Search pages are only 10 long, so page in a little before the end.
 const SEARCH_MARGIN: usize = 3;
+/// Spotify refuses a longer query.
+const QUERY_MAX: usize = 250;
 /// Typing pause after which the query is sent.
 const SEARCH_IDLE: Duration = Duration::from_millis(300);
 /// Cap on cached covers (each ~12 KB); cleared wholesale when exceeded.
@@ -174,7 +176,12 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             };
             vec![]
         }
-        SearchInput(c) => search_edit(state, |q| q.push(c)),
+        SearchInput(c) => match &state.overlay {
+            Overlay::Search { query, .. } if query.chars().count() >= QUERY_MAX => {
+                fail(state, &format!("A search can be {QUERY_MAX} characters at most."))
+            }
+            _ => search_edit(state, |q| q.push(c)),
+        },
         SearchBackspace => search_edit(state, |q| {
             q.pop();
         }),
