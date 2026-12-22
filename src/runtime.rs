@@ -124,7 +124,7 @@ impl Runtime {
         Ok(())
     }
 
-    /// The artist grid's width comes from the last draw; up/down need it.
+    /// Up/down on the artist grid need its width, known only from the last draw.
     fn sync_columns(&mut self) {
         let cols = self.viewports.artist_cols();
         if cols != self.state.artist_cols {

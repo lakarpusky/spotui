@@ -52,8 +52,7 @@ pub struct Release {
     pub cover_url: Option<String>,
 }
 
-/// The section a release is listed under (Spotify's `album_type`). Singles
-/// include EPs.
+/// Spotify's `album_type`. Singles include EPs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReleaseKind {
     Album,
@@ -62,21 +61,19 @@ pub enum ReleaseKind {
 }
 
 impl ReleaseKind {
-    /// Section order on an artist page.
+    /// The order Spotify lists them in, and the page shows them.
     pub const ORDER: [ReleaseKind; 3] = [Self::Album, Self::Single, Self::Compilation];
 }
 
 impl Release {
-    /// Spotify files EPs as singles; by its own rule one of 4 or more tracks
-    /// is an EP.
+    /// Spotify files EPs as singles; by its rule 4+ tracks is an EP.
     pub fn is_ep(&self) -> bool {
         self.kind == ReleaseKind::Single && self.track_count >= 4
     }
 }
 
-/// What an artist page shows (`:albums`, `:singles`, `:eps`, `:compilations`,
-/// `:all`). Each filter but `All` reads its own group from Spotify; singles
-/// and EPs share the singles group and split it by `Release::is_ep`.
+/// What an artist page shows (`:albums` … `:all`). Singles and EPs share
+/// Spotify's singles group.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ReleaseFilter {
     #[default]
@@ -88,7 +85,6 @@ pub enum ReleaseFilter {
 }
 
 impl ReleaseFilter {
-    /// The command word for a filter, as typed after `:`.
     pub fn parse(word: &str) -> Option<Self> {
         Some(match word {
             "all" => Self::All,
@@ -100,7 +96,7 @@ impl ReleaseFilter {
         })
     }
 
-    /// The Spotify group it reads (`include_groups`); `None` reads them all.
+    /// The `include_groups` it reads; `None` is all of them.
     pub fn group(self) -> Option<ReleaseKind> {
         match self {
             Self::All => None,

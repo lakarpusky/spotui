@@ -85,7 +85,6 @@ pub fn play_modes(p: &crate::app::model::Playback) -> Vec<Span<'static>> {
     vec![shuffle, Span::raw("  "), repeat, Span::raw("   ")]
 }
 
-/// "Album", "Single", "EP" or "Compilation".
 pub fn release_type(r: &Release) -> &'static str {
     match r.kind {
         ReleaseKind::Album => "Album",
@@ -95,10 +94,7 @@ pub fn release_type(r: &Release) -> &'static str {
     }
 }
 
-/// A filtered artist page's count: "12 albums", "3 EPs". Counted from the
-/// list once it's all in; till then the group's own total where Spotify
-/// gives one, else just the name.
-/// `None` when nothing is filtered.
+/// "12 albums", "3 EPs": a count only when exact, else the name. `None` unfiltered.
 pub fn filter_label(page: &ArtistPage) -> Option<String> {
     let (one, many, title) = match page.filter {
         ReleaseFilter::All => return None,
@@ -114,7 +110,7 @@ pub fn filter_label(page: &ArtistPage) -> Option<String> {
             && page.total_known()
             && matches!(page.filter, ReleaseFilter::Albums | ReleaseFilter::Compilations)
         {
-            // The group's own total; the all-releases list's counts every kind.
+            // The all-releases total counts every kind.
             Some(list.total)
         } else {
             None
@@ -126,7 +122,6 @@ pub fn filter_label(page: &ArtistPage) -> Option<String> {
     })
 }
 
-/// What an artist page says when its filter keeps nothing: "No EPs".
 pub fn empty_filter_label(filter: ReleaseFilter) -> &'static str {
     match filter {
         ReleaseFilter::All => "No releases",

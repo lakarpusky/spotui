@@ -455,3 +455,47 @@ fn a_mistyped_command_says_so_and_does_nothing() {
     assert_eq!(s.last_error.as_deref(), Some("Unknown command: :singel"));
     assert_eq!(artist_page(&s).filter, model::ReleaseFilter::All);
 }
+
+/// Albums `a0..a<n>` in order, as Spotify lists them.
+fn albums(range: std::ops::Range<usize>) -> Vec<model::Release> {
+    range.map(|i| release(&format!("a{i}"), model::ReleaseKind::Album)).collect()
+}
+
+#[test]
+fn albums_read_under_a_filter_are_not_fetched_again_for_all() {
+    use model::ReleaseKind::*;
+    let mut s = on_artist_page(albums(0..3), 25);
+    command(&mut s, "albums");
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    reduce(&mut s, Action::MoveSelection(2));
+    settle(&mut s);
+    reduce(&mut s, Action::LoadedReleases(ARTIST.into(), Some(Album), page_at(albums(3..6), 6, 3)));
+
+    command(&mut s, "all");
+    assert_eq!(artist_page(&s).choices().len(), 6, "the 3 albums read under :albums are here");
+    reduce(&mut s, Action::MoveSelection(5));
+    let fx = settle(&mut s);
+    assert!(
+        matches!(api_calls(&fx)[..], [Effect::FetchReleases { group: None, offset: 6, .. }]),
+        "the next call reads past them: {fx:?}"
+    );
+}
+
+#[test]
+fn albums_read_under_all_show_under_the_filter() {
+    use model::ReleaseKind::*;
+    let mut s = on_artist_page(albums(0..3), 40);
+    command(&mut s, "albums");
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    reduce(&mut s, Action::MoveSelection(2));
+    settle(&mut s);
+    reduce(&mut s, Action::LoadedReleases(ARTIST.into(), Some(Album), page_at(albums(3..4), 30, 3)));
+
+    command(&mut s, "all");
+    reduce(&mut s, Action::MoveSelection(3));
+    settle(&mut s);
+    reduce(&mut s, Action::LoadedReleases(ARTIST.into(), None, page_at(albums(4..14), 40, 4)));
+
+    command(&mut s, "albums");
+    assert_eq!(artist_page(&s).choices().len(), 14, "all 14 albums loaded, whichever list read them");
+}

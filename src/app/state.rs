@@ -126,23 +126,18 @@ pub struct ArtistPage {
     pub uri: Uri,
     /// From the row it was opened from (library or search): no call.
     pub name: String,
-    /// Every release, all groups in one list (albums first).
     pub releases: Paged<Release>,
-    /// Cursor over the releases shown, in row order (`choices`).
+    /// Index into `choices()`.
     pub selected: usize,
     releases_at: Option<Instant>,
-    /// What the grid shows: every release, or one group's.
     pub filter: ReleaseFilter,
-    /// Each filtered group's own list, read on its filter's first use, with
-    /// when its first page came.
+    /// Each filter group's own list, and when its first page came.
     groups: HashMap<ReleaseKind, (Paged<Release>, Option<Instant>)>,
-    /// Groups started from the all-releases list (`seed_group`) whose own
-    /// total hasn't come yet.
+    /// Seeded groups still waiting for Spotify's own total.
     seeded: HashSet<ReleaseKind>,
 }
 
-/// A first page replaces the list (a refresh); any other page must continue
-/// it, or it's stale and dropped.
+/// Page 0 replaces the list; any other page must continue it or is dropped.
 fn add_page(list: &mut Paged<Release>, at: &mut Option<Instant>, page: Page<Release>) {
     if page.offset == 0 {
         list.items.clear();
@@ -170,15 +165,15 @@ impl ArtistPage {
         }
     }
 
-    /// The list a filter reads, `None` being the all-releases list. What's
-    /// already here comes first: every release once they're all in (exact),
-    /// else the filter's own group once it's been read, else those of its kind
-    /// among the releases loaded so far. Only with none of those is the group
-    /// read (`load_releases`).
+    /// Where the filter reads (`None`: the all-releases list). What's here comes
+    /// first; its group is fetched only when nothing of its kind is loaded.
     pub fn source(&self) -> Option<ReleaseKind> {
         let kind = self.filter.group()?;
         let read = self.releases_at.is_some();
-        if read && !self.releases.has_more() {
+        // A kind is complete once a later kind shows up.
+        let rank = |k: ReleaseKind| ReleaseKind::ORDER.iter().position(|o| *o == k);
+        let kind_all_in = self.releases.items.iter().any(|r| rank(r.kind) > rank(kind));
+        if read && (!self.releases.has_more() || kind_all_in) {
             return None;
         }
         if self.groups.get(&kind).is_some_and(|(list, at)| at.is_some() || list.loading) {
@@ -190,7 +185,6 @@ impl ArtistPage {
         Some(kind)
     }
 
-    /// The list the filter reads has had its first page.
     pub fn shown_read(&self) -> bool {
         match self.source() {
             None => self.releases_at.is_some(),
@@ -198,7 +192,7 @@ impl ArtistPage {
         }
     }
 
-    /// The list the filter reads needs its first page: never read, or a day old.
+    /// Missing, or past its TTL.
     pub fn releases_stale(&self) -> bool {
         let at = match self.source() {
             None => self.releases_at,
@@ -207,7 +201,7 @@ impl ArtistPage {
         !matches!(at, Some(at) if at.elapsed() < Self::RELEASES_TTL)
     }
 
-    /// The list the filter reads; `None` for a group not asked for yet.
+    /// `None` for a group not fetched yet.
     pub fn shown(&self) -> Option<&Paged<Release>> {
         match self.source() {
             None => Some(&self.releases),
@@ -222,11 +216,9 @@ impl ArtistPage {
         }
     }
 
-    /// Everything the filter can show is loaded: nothing more to ask for, the
-    /// cursor may wrap, and the count is exact. A group's own list knows its
-    /// total. In the all-releases list Spotify lists the groups in order
-    /// (albums, singles, compilations; checked on every cached listing
-    /// 2026-12-22), so a kind is complete once a later kind shows up.
+    /// Nothing more of the filter's kind to fetch. Spotify lists the groups in
+    /// order (albums, singles, compilations), so in the all-releases list a kind
+    /// is complete once a later one shows up.
     pub fn fully_loaded(&self) -> bool {
         let Some(list) = self.shown() else { return false };
         if !list.has_more() {
@@ -241,11 +233,9 @@ impl ArtistPage {
         }
     }
 
-    /// Start the filter's own group from the releases of its kind already
-    /// loaded (same order as the group listing), to read on where they end:
-    /// its exact total then comes with the first call. Until that reply the
-    /// all-releases total stands in, an upper bound, so a failed call leaves
-    /// more to ask for rather than looking complete.
+    /// Start the filter's group from its releases already loaded, to fetch on and
+    /// get its exact total. Until then the all-releases total stands in, so a
+    /// failed call doesn't look complete.
     pub fn seed_group(&mut self, kind: ReleaseKind) {
         let items: Vec<Release> = self.releases.items.iter().filter(|r| r.kind == kind).cloned().collect();
         let list = Paged { items, total: self.releases.total, selected: 0, loading: false };
@@ -253,12 +243,11 @@ impl ArtistPage {
         self.seeded.insert(kind);
     }
 
-    /// The shown list's `total` is Spotify's for it, not a stand-in.
+    /// `total` is Spotify's own, not the seed's stand-in.
     pub fn total_known(&self) -> bool {
         self.source().is_none_or(|kind| !self.seeded.contains(&kind))
     }
 
-    /// A failed call: nothing is on its way any more.
     pub fn stop_loading(&mut self) {
         self.releases.loading = false;
         for (list, _) in self.groups.values_mut() {
@@ -271,7 +260,6 @@ impl ArtistPage {
         self.releases_at
     }
 
-    /// A page of every group (`None`) or of one group's own list.
     pub fn add_releases(&mut self, group: Option<ReleaseKind>, page: Page<Release>) {
         match group {
             None => add_page(&mut self.releases, &mut self.releases_at, page),
@@ -284,12 +272,38 @@ impl ArtistPage {
                 }
             }
         }
+        self.sync_groups();
     }
 
-    /// The releases shown, in display order, as indexes into `shown()`. All
-    /// of them: albums, then singles & EPs, then compilations
-    /// (`ReleaseKind::ORDER`), each in Spotify's order. Filtered: those the
-    /// filter keeps, singles and EPs split apart. `selected` indexes this.
+    /// Whichever list has read further fills in the other (same order), so a
+    /// filter switch never refetches. Only between fresh lists, one a prefix of the other.
+    fn sync_groups(&mut self) {
+        let fresh = |at: Option<Instant>| at.is_some_and(|t| t.elapsed() < Self::RELEASES_TTL);
+        if !fresh(self.releases_at) {
+            return;
+        }
+        for (kind, (group, at)) in self.groups.iter_mut() {
+            if !fresh(*at) {
+                continue;
+            }
+            let mine: Vec<Release> = self.releases.items.iter().filter(|r| r.kind == *kind).cloned().collect();
+            let n = mine.len().min(group.items.len());
+            if mine[..n].iter().zip(&group.items[..n]).any(|(a, b)| a.uri != b.uri) {
+                continue;
+            }
+            if group.items.len() > mine.len() {
+                // Only if the all-releases list ends inside this kind.
+                if self.releases.items.last().is_some_and(|r| r.kind == *kind) {
+                    self.releases.items.extend(group.items[mine.len()..].iter().cloned());
+                }
+            } else {
+                group.items.extend(mine.into_iter().skip(n));
+            }
+        }
+    }
+
+    /// Indexes into `shown()` in display order: albums, singles & EPs,
+    /// compilations; filtered, only what the filter keeps.
     pub fn choices(&self) -> Vec<usize> {
         let Some(list) = self.shown() else { return vec![] };
         let mut idx: Vec<usize> = (0..list.items.len()).filter(|&i| self.filter.keeps(&list.items[i])).collect();
@@ -300,9 +314,7 @@ impl ArtistPage {
         idx
     }
 
-    /// Move the cursor `rows` card rows down (up when negative) in a grid
-    /// `cols` wide, keeping the column; a short last row takes its last card.
-    /// Past the first or last row it stops, or wraps when `wrap`.
+    /// Move by card rows in a `cols`-wide grid, keeping the column; wraps when `wrap`.
     pub fn move_rows(&mut self, rows: i32, cols: usize, wrap: bool) {
         let n = self.choices().len();
         if n == 0 {
@@ -494,7 +506,7 @@ pub struct AppState {
     /// Resizable side-pane widths (columns).
     pub lib_width: u16,
     pub np_width: u16,
-    /// Cards per row on the artist page, as last drawn (`Action::ArtistColumns`).
+    /// Cards per row as last drawn (`Action::ArtistColumns`).
     pub artist_cols: u16,
 
     pub playlists: Paged<Playlist>,
@@ -520,8 +532,7 @@ pub struct AppState {
     /// When the search box's query goes out: pushed back by every edit and sent
     /// by `Tick` once typing pauses, so a query costs one call, not one per key.
     pub search_due: Option<Instant>,
-    /// When to ask for the next page of the list the cursor rests in (see
-    /// `reducer::rest_then_page`).
+    /// When the resting cursor's next page is asked for (`rest_then_page`).
     pub page_due: Option<Instant>,
     pub tracks: Paged<Track>,
     /// Running sum of loaded track durations. Grows as pages arrive.
@@ -551,8 +562,7 @@ pub struct AppState {
     /// to the first newly loaded track (used when Next/EndOfTrack hits the
     /// page boundary).
     pub pending_advance: bool,
-    /// Album picked on an artist page, waiting for its tracks; it plays when
-    /// they arrive. A newer pick replaces it.
+    /// Album picked to play (Ctrl+Enter), waiting for its tracks.
     pub pending_album: Option<Uri>,
 
     /// Shuffled play order of the play queue (indices).

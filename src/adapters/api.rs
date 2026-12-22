@@ -26,8 +26,7 @@ const SEARCH_MAX: u32 = 1000;
 const SEARCH_PAGE: u32 = 10;
 /// Stop listing the user's playlists after this many (a safety cap).
 const PLAYLISTS_MAX: u32 = 1000;
-/// Releases per page on an artist page: `/artists/{id}/albums` caps `limit`
-/// at 10 (400 "Invalid limit" above it).
+/// `/artists/{id}/albums` caps `limit` at 10 (400 "Invalid limit" above).
 const RELEASES_PAGE: u32 = 10;
 
 use super::auth::WebAuth;
@@ -203,8 +202,7 @@ struct Me {
     id: String,
 }
 
-/// An item of `GET /artists/{id}/albums`. `album_group` is deprecated, so the
-/// section comes from `album_type`.
+/// `album_group` is deprecated, so the kind comes from `album_type`.
 #[derive(Deserialize)]
 struct WireRelease {
     id: String,
@@ -220,9 +218,8 @@ struct WireRelease {
     images: Vec<WireImage>,
 }
 
-/// Every group in one paged list (albums first), or only `group` for a
-/// filter. The all-groups query is shared by the fetch and the disk peek, so
-/// both hit the same cache key.
+/// Every group (albums first), or one `group`. The fetch and the disk peek
+/// share it, so they hit one cache key.
 fn releases_query(group: Option<ReleaseKind>, offset: u32) -> Vec<(&'static str, String)> {
     let groups = match group {
         None => "album,single,compilation",
@@ -233,6 +230,35 @@ fn releases_query(group: Option<ReleaseKind>, offset: u32) -> Vec<(&'static str,
     let mut q = page_query(offset, RELEASES_PAGE);
     q.push(("include_groups", groups.to_string()));
     q
+}
+
+/// Rebuild a listing from stored pages (`read(group, offset)`). Listings share
+/// one order, so where the all-releases pages run out inside a kind, that
+/// kind's own pages carry on. A missing page ends it early, never wrong.
+pub(crate) fn assemble_releases(
+    group: Option<ReleaseKind>,
+    read: impl Fn(Option<ReleaseKind>, u32) -> Option<(Vec<Release>, u32)>,
+) -> Option<Page<Release>> {
+    let (mut items, mut total) = read(group, 0)?;
+    // Past page one, an empty page means nothing more is stored.
+    let next = |g, offset: usize| read(g, offset as u32).filter(|(more, _)| !more.is_empty());
+    while (items.len() as u32) < total {
+        if let Some((more, t)) = next(group, items.len()) {
+            items.extend(more);
+            total = t;
+            continue;
+        }
+        let Some(kind) = items.last().map(|r| r.kind).filter(|_| group.is_none()) else { break };
+        let have = items.iter().filter(|r| r.kind == kind).count();
+        let before = items.len();
+        if let Some((more, _)) = next(Some(kind), have) {
+            items.extend(more.into_iter().filter(|r| r.kind == kind));
+        }
+        if items.len() == before {
+            break;
+        }
+    }
+    Some(Page { items, offset: 0, total })
 }
 
 fn to_release(r: WireRelease) -> Release {
@@ -293,22 +319,12 @@ pub struct LiveApi {
 }
 
 impl LiveApi {
-    /// The releases on disk from offset 0, page after page while each is
-    /// cached and fresh; `None` when the first page isn't. Never a call.
-    /// Pages run short now and then, so each starts where the last ended,
-    /// as the reducer pages.
+    /// A listing from fresh pages on disk; `None` without its first page. Never a call.
     fn cached_releases(&self, path: &str, group: Option<ReleaseKind>) -> Option<Page<Release>> {
-        let first: Paging<WireRelease> = self.auth.cached_json(path, &releases_query(group, 0), RELEASES)?;
-        let mut total = first.total;
-        let mut items: Vec<Release> = first.items.into_iter().map(to_release).collect();
-        while (items.len() as u32) < total {
-            let next: Option<Paging<WireRelease>> =
-                self.auth.cached_json(path, &releases_query(group, items.len() as u32), RELEASES);
-            let Some(next) = next.filter(|p| !p.items.is_empty()) else { break };
-            total = next.total;
-            items.extend(next.items.into_iter().map(to_release));
-        }
-        Some(Page { items, offset: 0, total })
+        assemble_releases(group, |g, offset| {
+            let page: Paging<WireRelease> = self.auth.cached_json(path, &releases_query(g, offset), RELEASES)?;
+            Some((page.items.into_iter().map(to_release).collect(), page.total))
+        })
     }
 
     pub fn new(auth: Arc<WebAuth>) -> Self {
@@ -544,8 +560,7 @@ impl SpotifyApi for LiveApi {
 
     async fn artist_releases(&self, artist: &Uri, group: Option<ReleaseKind>, offset: u32) -> PortResult<Page<Release>> {
         let path = format!("/artists/{}/albums", id_of(artist));
-        // Opened again: every page read before is still on disk, so hand it
-        // all over at once rather than one page per scroll (no call either way).
+        // A reopen gets every stored page at once, not one per scroll.
         if offset == 0 {
             if let Some(page) = self.cached_releases(&path, group) {
                 return Ok(page);

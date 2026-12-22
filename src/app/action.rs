@@ -48,7 +48,7 @@ pub enum Action {
     LoadedAlbums(Page<Album>),
     LoadedTracks(Uri, Page<Track>),
     /// A page of the artist's (first field) releases.
-    /// An artist's releases: every group (`None`), or one filter's group.
+    /// `None`: every group.
     LoadedReleases(Uri, Option<ReleaseKind>, Page<Release>),
     /// Release counts already on disk, per artist: fills library rows.
     PeekedReleases(Vec<(Uri, u32)>),

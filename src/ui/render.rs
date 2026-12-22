@@ -329,25 +329,20 @@ fn artist_title(state: &AppState, page: &ArtistPage) -> String {
     let name = state.context_name(&page.uri).unwrap_or_else(|| "Artist".into());
     let following = state.artists.items.iter().any(|a| a.uri == page.uri);
     let mut parts = vec![if following { format!("{name} ✓") } else { name }];
-    // Filtered (`:albums` …), the count is the filter's.
     parts.extend(filter_label(page).or_else(|| catalog_label(state.release_totals.get(&page.uri))));
     parts.join(" · ")
 }
 
-/// Release cards on the artist page, laid out like the now-playing song: the
-/// cover on the left, the title beside it, the year and type below.
+/// Release cards, laid out like the now-playing song.
 const CARD_TEXT_W: usize = 24;
 const CARD_W: usize = COVER_COLS as usize + 1 + CARD_TEXT_W;
 const CARD_GAP: usize = 3;
 
-/// Cards per row in a panel `width` columns wide.
 fn grid_cols(width: usize) -> usize {
     ((width + CARD_GAP) / (CARD_W + CARD_GAP)).max(1)
 }
 
-/// An artist's page: one grid of release cards, albums first, then singles &
-/// EPs and compilations; each card names its type. Reports its column count
-/// for the reducer's up/down.
+/// Reports its column count, which the reducer's up/down needs.
 fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, offset: &mut usize, cols_out: &mut u16) {
     let focused = state.focus == Pane::Tracks;
     let playing = state.playback.track.as_ref();
@@ -359,7 +354,6 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
     let gap = " ".repeat(CARD_GAP);
     let blank_cover = Style::default().bg(Color::Rgb(32, 32, 32));
 
-    // A blank line above the first row, like the one between rows.
     let shown: &[crate::app::model::Release] = page.shown().map_or(&[], |list| &list.items);
     let loading = page.shown().is_none_or(|list| list.loading);
     let mut lines: Vec<Line> = vec![Line::from("")];
@@ -374,7 +368,6 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
             let r = &shown[i];
             let selected = row_i * cols + c == page.selected;
             if selected {
-                // The first row scrolls back into view with its gap above.
                 (sel_top, sel_bottom) = (if row_i == 0 { 0 } else { top }, top + cover_h - 1);
             }
 
@@ -409,7 +402,7 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
         lines.extend(block.into_iter().map(Line::from));
     }
     if lines.len() == 1 && !loading && !page.shown_read() {
-        // Its load failed: the error says so, the grid stays blank.
+        // Load failed: the error toast says so.
     } else if lines.len() == 1 && !loading {
         let more = !page.fully_loaded();
         let empty = empty_filter_label(page.filter);
@@ -422,7 +415,6 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
         lines.push(Line::from(Span::styled("loading…", theme::dim())));
     }
 
-    // Keep the whole selected card on screen.
     let visible = area.height as usize;
     let mut start = scroll(offset, sel_bottom, lines.len(), visible);
     if start > sel_top {
