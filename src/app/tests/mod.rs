@@ -15,6 +15,7 @@ mod background;
 mod commands;
 mod edits;
 mod errors;
+mod go;
 mod library;
 mod playback;
 mod search;
@@ -28,6 +29,7 @@ fn track(i: usize) -> Track {
         artists: vec![],
         artist_uri: None,
         album: String::new(),
+        album_uri: None,
         duration: Duration::from_secs(180),
         cover_url: None,
     }

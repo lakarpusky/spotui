@@ -51,7 +51,7 @@ Tab         switch between the library and the main panel
 Enter       play track / open playlist, artist or album
 Ctrl+Enter  artist page: play the album without opening it (needs a terminal
             with the kitty keyboard protocol; elsewhere it opens it)
-Esc / ⌫     back to the artist page an album was opened from
+Esc / ⌫     back to the artist page an album was opened from, or the list :go left
 < > (, .)   shrink / grow the focused side pane
 Space       play / pause
 n / p       next / previous (p does nothing on the first track)
@@ -80,6 +80,7 @@ remove album:<name> / artist:<name>   by full name, wherever the cursor is
 remove song:<name>                 the same, out of Liked Songs
 remove song:<name> in:<playlist>   out of one of your own playlists
                 only what you added can be removed; a playlist takes a second Enter, since that deletes it
+go:artist / go:album   open the artist or album of the song under the cursor (Esc comes back to it)
 vol <0-100>     set volume
 play / pause
 shuffle / repeat

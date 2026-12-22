@@ -63,7 +63,7 @@ fn id_of(uri: &str) -> &str {
 /// A playlist's tracks with only the fields we use: smaller for large ones.
 fn tracks_query(offset: u32, limit: u32) -> Vec<(&'static str, String)> {
     let mut q = page_query(offset, limit);
-    q.push(("fields", "total,items(item(uri,name,duration_ms,artists(name,id),album(name,images)))".to_string()));
+    q.push(("fields", "total,items(item(uri,name,duration_ms,artists(name,id),album(id,name,images)))".to_string()));
     q
 }
 
@@ -127,6 +127,9 @@ struct WireTrack {
 
 #[derive(Deserialize, Default)]
 struct WireTrackAlbum {
+    /// Local files have none.
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     name: String,
     #[serde(default)]
@@ -149,15 +152,16 @@ fn to_track(t: WireTrack) -> Track {
         .uri
         .or_else(|| t.id.as_ref().map(|i| format!("spotify:track:{i}")))
         .unwrap_or_default();
-    let (album, cover_url) = match t.album {
-        Some(a) => (a.name, smallest_cover(&a.images)),
-        None => (String::new(), None),
+    let (album, album_uri, cover_url) = match t.album {
+        Some(a) => (a.name, a.id.map(|i| format!("spotify:album:{i}")), smallest_cover(&a.images)),
+        None => (String::new(), None, None),
     };
     Track {
         uri,
         artist_uri: t.artists.first().and_then(|a| a.id.clone()).map(|i| format!("spotify:artist:{i}")),
         artists: t.artists.into_iter().map(|a| a.name).collect(),
         album,
+        album_uri,
         cover_url,
         title: t.name,
         duration: Duration::from_millis(t.duration_ms),
@@ -592,7 +596,12 @@ impl SpotifyApi for LiveApi {
                 let items = p
                     .items
                     .into_iter()
-                    .map(|t| Track { album: album.name.clone(), cover_url: cover_url.clone(), ..to_track(t) })
+                    .map(|t| Track {
+                        album: album.name.clone(),
+                        album_uri: Some(context.to_string()),
+                        cover_url: cover_url.clone(),
+                        ..to_track(t)
+                    })
                     .collect::<Vec<_>>();
                 (items, p.total)
             };

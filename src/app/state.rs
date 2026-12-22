@@ -580,9 +580,11 @@ pub struct AppState {
 
     /// What the main panel shows: the track list or an artist page.
     pub view: View,
-    /// Artist pages to go back to with Esc, most recent last: an album opened
-    /// from an artist page returns to it.
+    /// What Esc goes back to, most recent last: the artist page an album was
+    /// opened from, or the list `:go` left.
     pub back: Vec<Uri>,
+    /// `:go:album`: the album opening, and the song to put the cursor on.
+    pub go_to_song: Option<(Uri, Uri)>,
     /// Artist pages seen this session, so revisiting one is instant.
     pub artist_pages: HashMap<Uri, ArtistPage>,
 
@@ -685,6 +687,7 @@ impl AppState {
             albums: Paged::default(),
             view: View::Tracks,
             back: Vec::new(),
+            go_to_song: None,
             artist_pages: HashMap::new(),
             active_context: None,
             search_query: None,

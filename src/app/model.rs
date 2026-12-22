@@ -16,6 +16,7 @@ pub struct Track {
     pub artists: Vec<String>,
     pub artist_uri: Option<Uri>,
     pub album: String,
+    pub album_uri: Option<Uri>,
     pub duration: Duration,
     /// Album-art thumbnail URL, if the source carried one.
     pub cover_url: Option<Uri>,
