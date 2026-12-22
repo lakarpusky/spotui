@@ -79,6 +79,8 @@ pub enum Action {
     TrackEnded,
     /// librespot couldn't play or preload this track, and why.
     PlaybackFailed(Uri, String),
+    /// The player started, resumed or paused this track, or fell behind: where it is.
+    PlayerAt(Uri, Duration),
     /// The song is about to end: get the next one ready.
     PreloadNext,
     /// The streaming connection changed.

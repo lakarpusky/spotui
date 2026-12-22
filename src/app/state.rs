@@ -23,6 +23,8 @@ pub enum Pane {
 pub enum Deck {
     #[default]
     Empty,
+    /// Asked for, no sound yet.
+    Loading,
     Loaded,
 }
 
@@ -882,11 +884,11 @@ impl AppState {
         None
     }
 
-    /// Progress to show = last known progress + time since the last push,
-    /// clamped to track length. Keeps the bar moving between playback events
+    /// Progress to show = last known progress + time since the last push while
+    /// there's sound, clamped to track length. Keeps the bar moving between playback events
     /// without the reducer doing clock math.
     pub fn display_progress(&self) -> Duration {
-        if !self.playback.is_playing {
+        if !self.playback.is_playing || self.deck != Deck::Loaded {
             return self.playback.progress;
         }
         let p = self.playback.progress + self.last_sync.elapsed();

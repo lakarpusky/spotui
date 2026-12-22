@@ -381,8 +381,19 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         },
         TrackEnded => {
             state.failed_in_row = 0;
+            // The bar stays full while the next page is read.
+            state.playback.progress = state.display_progress();
             state.deck = Deck::Empty;
             advance(state)
+        }
+        PlayerAt(uri, position) => {
+            let current = state.playback.track.as_ref().is_some_and(|t| t.uri == uri);
+            if current && state.deck != Deck::Empty {
+                state.deck = Deck::Loaded;
+                state.playback.progress = position;
+                state.last_sync = Instant::now();
+            }
+            vec![]
         }
         PreloadNext => preload_next(state),
         Connection(c) => connection_changed(state, c),
@@ -392,6 +403,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         // The next song couldn't be made ready, or one skipped since: this one plays on.
         PlaybackFailed(uri, _) if state.playback.track.as_ref().is_some_and(|t| t.uri != uri) => vec![],
         PlaybackFailed(_, msg) => {
+            state.playback.progress = state.display_progress();
             state.deck = Deck::Empty;
             let why = match &state.playback.track {
                 Some(t) if msg.contains("unavailable") => unavailable(t),
@@ -412,8 +424,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 );
             }
             state.playback.is_playing = false;
-            state.playback.progress = state.display_progress();
-            state.last_sync = Instant::now();
             vec![]
         }
         Tick => {
@@ -605,7 +615,7 @@ fn want_cover(state: &AppState, url: Option<&str>) -> Option<Effect> {
 /// playback and don't ask Spotify for a device queue any more.
 fn start_track(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
     state.playback.track = Some(t.clone());
-    state.deck = Deck::Loaded;
+    state.deck = Deck::Loading;
     state.playback.is_playing = true;
     state.playback.progress = Duration::ZERO;
     state.last_sync = Instant::now();
@@ -647,7 +657,7 @@ fn connection_changed(state: &mut AppState, c: Connection) -> Vec<Effect> {
     let play = std::mem::take(&mut state.resume_on_reconnect);
     let Some(t) = state.playback.track.clone() else { return vec![] };
     state.playback.is_playing = play;
-    state.deck = Deck::Loaded;
+    state.deck = Deck::Loading;
     state.last_sync = Instant::now();
     vec![Effect::Play {
         context: state.playing_context.clone().unwrap_or_default(),
@@ -881,6 +891,7 @@ fn advance(state: &mut AppState) -> Vec<Effect> {
         return vec![Effect::FetchTracks { context: ctx, offset: state.play_queue.next_offset() }];
     }
     state.playback.is_playing = false;
+    state.playback.progress = Duration::ZERO;
     vec![]
 }
 

@@ -261,6 +261,11 @@ pub fn forward_player_events(mut events: PlayerEventChannel, tx: UnboundedSender
                 PlayerEvent::Stopped { track_id, .. } => {
                     Some(Action::PlaybackFailed(track_id.to_string(), "playback stopped".into()))
                 }
+                PlayerEvent::Playing { track_id, position_ms, .. }
+                | PlayerEvent::Paused { track_id, position_ms, .. }
+                | PlayerEvent::PositionCorrection { track_id, position_ms, .. } => {
+                    Some(Action::PlayerAt(track_id.to_string(), Duration::from_millis(position_ms.into())))
+                }
                 PlayerEvent::TimeToPreloadNextTrack { .. } => Some(Action::PreloadNext),
                 _ => None,
             };

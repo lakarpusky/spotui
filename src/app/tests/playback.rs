@@ -418,3 +418,18 @@ fn a_song_that_cant_be_made_ready_doesnt_stop_the_one_playing() {
     assert!(reduce(&mut s, Action::PlaybackFailed(track(1).uri, "track unavailable".into())).is_empty());
     assert!(s.playback.is_playing && s.last_error.is_none());
 }
+
+#[test]
+fn the_bar_moves_with_the_sound_not_with_the_key() {
+    let mut s = state_with(3, 3, 0);
+    s.playback.is_playing = true;
+    reduce(&mut s, Action::Next);
+    s.last_sync -= Duration::from_secs(4);
+    assert_eq!(s.display_progress(), Duration::ZERO, "still loading");
+
+    reduce(&mut s, Action::PlayerAt(track(0).uri, Duration::from_secs(90)));
+    assert_eq!(s.display_progress(), Duration::ZERO, "the song before this one");
+    reduce(&mut s, Action::PlayerAt(track(1).uri, Duration::from_secs(1)));
+    s.last_sync -= Duration::from_secs(4);
+    assert_eq!(s.display_progress().as_secs(), 5);
+}
