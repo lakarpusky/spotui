@@ -87,6 +87,8 @@ pub struct Playlist {
     pub uri: Uri,
     pub name: String,
     pub track_count: u32,
+    /// The user's own, not one shared with them (collaborative).
+    pub owned: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

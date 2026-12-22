@@ -3,7 +3,7 @@
 
 use super::*;
 
-fn release(id: &str, kind: model::ReleaseKind) -> model::Release {
+pub(super) fn release(id: &str, kind: model::ReleaseKind) -> model::Release {
     model::Release { uri: format!("spotify:album:{id}"), name: id.into(), kind, year: Some(2020), track_count: 10, cover_url: None }
 }
 
@@ -32,7 +32,7 @@ fn open_a_playlist(s: &mut AppState) {
 }
 
 /// An artist page opened from the library, with `releases` of `total` loaded.
-fn on_artist_page(releases: Vec<model::Release>, total: u32) -> AppState {
+pub(super) fn on_artist_page(releases: Vec<model::Release>, total: u32) -> AppState {
     let mut s = AppState::new();
     open_from_library(&mut s);
     reduce(&mut s, Action::LoadedReleases(ARTIST.into(), None, page(releases, total)));

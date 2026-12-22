@@ -432,6 +432,14 @@ impl LiveApi {
         }
     }
 
+    /// The snapshot in the reply makes the playlist's stored pages stale at once.
+    fn playlist_edited(&self, playlist: &str, reply: &serde_json::Value) {
+        if let (Some(snap), Ok(mut snaps)) = (reply.get("snapshot_id").and_then(|s| s.as_str()), self.snapshots.lock()) {
+            snaps.insert(id_of(playlist).to_string(), snap.to_string());
+        }
+        self.forget_playlists();
+    }
+
     /// The playlist list and Liked Songs' count.
     fn forget_playlists(&self) {
         self.auth.forget("/me/tracks", &page_query(0, 1));
@@ -492,7 +500,7 @@ impl SpotifyApi for LiveApi {
         if let Ok(mut t) = self.liked_total.lock() {
             *t = Some(liked.total);
         }
-        let mut items = vec![Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), track_count: liked.total }];
+        let mut items = vec![Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), track_count: liked.total, owned: true }];
         let mut api_offset = 0;
         loop {
             let page: Paging<WirePlaylist> =
@@ -510,6 +518,7 @@ impl SpotifyApi for LiveApi {
                     .into_iter()
                     .filter(|p| p.collaborative || p.owner.id.as_deref() == Some(me.as_str()))
                     .map(|p| Playlist {
+                        owned: p.owner.id.as_deref() == Some(me.as_str()),
                         uri: format!("spotify:playlist:{}", p.id),
                         name: p.name,
                         track_count: p.items.total.max(p.tracks.total),
@@ -694,7 +703,7 @@ impl SpotifyApi for LiveApi {
         if let (Some(snap), Ok(mut snaps)) = (made.snapshot_id, self.snapshots.lock()) {
             snaps.insert(made.id.clone(), snap);
         }
-        Ok(Playlist { uri: format!("spotify:playlist:{}", made.id), name: name.into(), track_count: 0 })
+        Ok(Playlist { uri: format!("spotify:playlist:{}", made.id), name: name.into(), track_count: 0, owned: true })
     }
 
     async fn artist_releases(&self, artist: &Uri, group: Option<ReleaseKind>, offset: u32) -> PortResult<Page<Release>> {
@@ -767,11 +776,15 @@ impl SpotifyApi for LiveApi {
         let path = format!("/playlists/{}/items", id_of(playlist));
         let body = serde_json::json!({ "uris": [track] });
         let reply = self.auth.send_json(Method::POST, &path, &[], Some(body)).await?;
-        // The new snapshot makes its stored pages stale at once.
-        if let (Some(snap), Ok(mut snaps)) = (reply.get("snapshot_id").and_then(|s| s.as_str()), self.snapshots.lock()) {
-            snaps.insert(id_of(playlist).to_string(), snap.to_string());
-        }
-        self.forget_playlists();
+        self.playlist_edited(playlist, &reply);
+        Ok(())
+    }
+
+    async fn remove_from_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()> {
+        let path = format!("/playlists/{}/items", id_of(playlist));
+        let body = serde_json::json!({ "items": [{ "uri": track }] });
+        let reply = self.auth.send_json(Method::DELETE, &path, &[], Some(body)).await?;
+        self.playlist_edited(playlist, &reply);
         Ok(())
     }
 

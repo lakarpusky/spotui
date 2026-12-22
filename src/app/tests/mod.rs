@@ -64,7 +64,7 @@ fn fetched_tracks_at(effects: &[Effect]) -> Option<u32> {
 }
 
 fn playlist(uri: &str) -> Playlist {
-    Playlist { uri: uri.into(), name: String::new(), track_count: 0 }
+    Playlist { uri: uri.into(), name: String::new(), track_count: 0, owned: true }
 }
 
 fn artist(uri: &str) -> model::Artist {

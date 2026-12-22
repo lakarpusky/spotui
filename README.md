@@ -71,11 +71,15 @@ Commands (`:`). Those that change your library take one item each, one at a time
 ```
 new <name>      create a playlist
 add <playlist>  add the song under the cursor to a playlist, by its name or the start of it (any case)
-like / ulike    like the picked song (else the one playing), or unlike it
-save / usave    save the album picked on an artist page, or the open one; or unsave it
-follow / ufollow  follow the artist page shown, or unfollow it
-remove          remove the playlist picked in the library, or the open one; for one of yours that deletes it
-remove <name>   the same by its full name (any case), from anywhere
+like            like the picked song (else the one playing)
+save            save the album picked on an artist page, or the open one
+follow          follow the artist page shown
+remove          remove what's under the cursor in the active panel: a playlist, album or artist, a song, an album on an artist page; inside an album, that album
+remove <name>   remove a playlist by its full name (any case), from anywhere
+remove album:<name> / artist:<name>   by full name, wherever the cursor is
+remove song:<name>                 the same, out of Liked Songs
+remove song:<name> in:<playlist>   out of one of your own playlists
+                only what you added can be removed; a playlist takes a second Enter, since that deletes it
 vol <0-100>     set volume
 play / pause
 shuffle / repeat
@@ -101,6 +105,7 @@ src/
     ports.rs      SpotifyApi + Player traits (the swap points)
     action.rs     Action (mutates) + Effect (I/O to run)
     reducer.rs    reduce(): (state, action) -> Vec<Effect>, pure & sync
+    lookup.rs     finding something added by its name (:remove album:<name> …)
     filter.rs     every filter: release types, names, the : filter commands
   adapters/
     api.rs        Web API calls, minimal Wire* structs

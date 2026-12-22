@@ -122,6 +122,16 @@ fn a_saved_album_is_marked_in_its_title() {
 }
 
 #[test]
+fn a_removal_waiting_for_enter_shows_its_prompt_over_anything_else() {
+    let mut s = AppState::new();
+    s.overlay = crate::app::state::Overlay::Command { input: "remove trip".into() };
+    s.confirm = Some(("p".into(), "Press Enter again".into()));
+    s.last_error = Some("Spotify said no".into());
+    let out = screen(&s);
+    assert!(out.contains("⚠ Press Enter again") && out.contains("remove trip") && !out.contains("said no"), "{out}");
+}
+
+#[test]
 fn a_confirmation_floats_like_an_error_with_its_action_icon() {
     let mut s = AppState::new();
     s.notice = Some(("♥", "Liked “Song 1”".into()));

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use super::lookup::{Listed, Lookup};
 use super::model::{
     Album, Artist, Connection, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
 };
@@ -93,6 +94,8 @@ pub enum Action {
     Edited(Edit),
     /// `:add` found the song in the playlist, so nothing was sent.
     AlreadyAdded(Edit),
+    /// The list `:remove <kind>:<name>` looks in, read whole.
+    ReadAdded(Lookup, Listed),
     /// Whether an album is saved or an artist followed; `None` when the check
     /// failed (logged).
     CheckedSaved(Uri, Option<bool>),
@@ -123,12 +126,14 @@ pub enum Edit {
     Remove(Playlist),
     /// A song at the end of a playlist.
     Add { playlist: Playlist, track: Track },
+    /// A song out of a playlist the user owns, every copy of it.
+    TakeOut { playlist: Playlist, track: Track },
 }
 
 impl Edit {
     pub fn uri(&self) -> &str {
         match self {
-            Self::Like(t) | Self::Unlike(t) | Self::Add { track: t, .. } => &t.uri,
+            Self::Like(t) | Self::Unlike(t) | Self::Add { track: t, .. } | Self::TakeOut { track: t, .. } => &t.uri,
             Self::Remove(p) => &p.uri,
             Self::Save(a) | Self::Unsave(a) => &a.uri,
             Self::Follow(a) | Self::Unfollow(a) => &a.uri,
@@ -152,6 +157,9 @@ pub enum Effect {
     Search { query: String, cat: SearchCategory, offset: u32 },
     CreatePlaylist { name: String },
     Edit(Edit),
+    /// Read a whole list of added things to look through: disk first, then
+    /// Spotify.
+    ReadAdded(Lookup),
     /// Ask Spotify whether this album is saved or artist followed, for its ✓.
     CheckSaved { uri: Uri },
 

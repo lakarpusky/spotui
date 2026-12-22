@@ -654,6 +654,11 @@ pub struct AppState {
     /// hand, no other of those goes out.
     pub batch: bool,
     pub typing: Typing,
+    /// The playlist `:remove` waits on Enter to remove, and its prompt. The
+    /// command line stays open meanwhile; editing or closing it calls it off.
+    pub confirm: Option<(Uri, String)>,
+    /// An album to remove once Spotify says it's in the library.
+    pub pending_remove: Option<Album>,
     /// Albums saved and artists followed (true) or not (false), as checked or
     /// edited this session; the loaded lists answer the rest.
     pub saved: HashMap<Uri, bool>,
@@ -716,6 +721,8 @@ impl AppState {
             changing: false,
             batch: false,
             typing: Typing::default(),
+            confirm: None,
+            pending_remove: None,
             saved: HashMap::new(),
             checking: HashSet::new(),
             should_quit: false,
@@ -738,9 +745,23 @@ impl AppState {
 
     /// An album saved or an artist followed, as far as anything here says.
     pub fn in_library(&self, uri: &str) -> bool {
-        self.saved.get(uri).copied().unwrap_or_else(|| {
-            self.albums.items.iter().any(|a| a.uri == uri) || self.artists.items.iter().any(|a| a.uri == uri)
-        })
+        self.library_says(uri) == Some(true)
+    }
+
+    /// The same, `None` when nothing here can tell: not checked this session,
+    /// and its list isn't fully loaded.
+    pub fn library_says(&self, uri: &str) -> Option<bool> {
+        if let Some(saved) = self.saved.get(uri) {
+            return Some(*saved);
+        }
+        let (listed, complete) = if uri.starts_with("spotify:artist:") {
+            let l = &self.artists;
+            (l.items.iter().any(|a| a.uri == uri), !l.items.is_empty() && !l.has_more())
+        } else {
+            let l = &self.albums;
+            (l.items.iter().any(|a| a.uri == uri), !l.items.is_empty() && !l.has_more())
+        };
+        if listed { Some(true) } else { complete.then_some(false) }
     }
 
     /// A list's name for display, from whatever is loaded: Liked Songs, the

@@ -86,6 +86,11 @@ impl Named for Release {
     }
 }
 
+/// A name as commands compare it: any case, any spacing.
+pub fn plain(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
 /// The filter keeps `item`: its name holds `filter`, any case.
 pub fn shows(item: &impl Named, filter: &str) -> bool {
     filter.is_empty() || item.name().to_lowercase().contains(&filter.to_lowercase())

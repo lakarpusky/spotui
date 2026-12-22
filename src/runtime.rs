@@ -17,6 +17,7 @@ use ratatui::Terminal;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time;
 
+use crate::adapters::find::read_added;
 use crate::app::ports::{Player, SpotifyApi, PAGE};
 use crate::app::state::Overlay;
 use crate::app::{bootstrap_effects, reduce, Action, AppState, Effect};
@@ -251,6 +252,7 @@ async fn dispatch(
             let done = match edit {
                 Like(_) | Save(_) | Follow(_) => api.save_to_library(&uri).await,
                 Unlike(_) | Unsave(_) | Unfollow(_) | Remove(_) => api.remove_from_library(&uri).await,
+                TakeOut { playlist, .. } => api.remove_from_playlist(&playlist.uri, &uri).await,
                 Add { playlist, .. } => match api.playlist_has(&playlist.uri, &uri).await {
                     Ok(true) => return Ok(Some(Action::AlreadyAdded(edit.clone()))),
                     Ok(false) => api.add_to_playlist(&playlist.uri, &uri).await,
@@ -258,6 +260,9 @@ async fn dispatch(
                 },
             };
             result(done, |()| Action::Edited(edit.clone()))
+        }
+        ReadAdded(lookup) => {
+            result(read_added(api.as_ref(), &lookup.among).await, |all| Action::ReadAdded(lookup.clone(), all))
         }
         // Only for a ✓: a failure is logged, not shown.
         CheckSaved { uri } => background(api.in_library(uri).await, effect, |saved| Action::CheckedSaved(uri.clone(), saved)),

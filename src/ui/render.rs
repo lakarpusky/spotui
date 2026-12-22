@@ -32,7 +32,10 @@ pub fn draw(f: &mut Frame, state: &AppState, view: &mut Viewports) {
         Overlay::None => {}
     }
     // Drawn last so it floats over the list and any overlay.
-    if let Some(msg) = connection_notice(state).or(state.last_error.as_deref()) {
+    if let Some((_, prompt)) = &state.confirm {
+        // Over anything else: Enter mustn't confirm what isn't on screen.
+        toast(f, list_area, "⚠", prompt, theme::amber());
+    } else if let Some(msg) = connection_notice(state).or(state.last_error.as_deref()) {
         toast(f, list_area, "⚠", msg, theme::amber());
     } else if let Some((icon, msg)) = &state.notice {
         toast(f, list_area, icon, msg, theme::green());

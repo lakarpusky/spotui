@@ -1,7 +1,8 @@
-//! Library edits from the command line: `:like` `:ulike` `:save` `:usave`
-//! `:follow` `:ufollow` `:remove`. One call each, none when the lists here
-//! already show it's done.
+//! Library edits from the command line: `:like` `:save` `:follow` `:add`
+//! `:remove`. One call each, none when the lists here already show it's done;
+//! only what the user added can be removed.
 
+use super::artist_page::{on_artist_page, release};
 use super::*;
 use crate::app::action::Edit;
 
@@ -17,7 +18,7 @@ fn in_playlist(liked: &[usize]) -> AppState {
     let liked_list = Paged { items: liked.iter().map(|&i| track(i)).collect(), total: liked.len() as u32, selected: 0, loading: false };
     s.track_cache.put(model::LIKED_URI, &liked_list, Duration::ZERO, true);
     s.playlists.absorb(page(vec![Playlist { name: "Mix".into(), track_count: 3, ..playlist(P) }], 1));
-    s.playlists.items.insert(0, Playlist { uri: model::LIKED_URI.into(), name: "Liked Songs".into(), track_count: liked.len() as u32 });
+    s.playlists.items.insert(0, Playlist { uri: model::LIKED_URI.into(), name: "Liked Songs".into(), track_count: liked.len() as u32, owned: true });
     s.active_context = Some(P.into());
     s.tracks.absorb(page((0..3).map(track).collect(), 3));
     s.tracks.selected = 1;
@@ -39,7 +40,8 @@ fn like_sends_one_call_and_liked_songs_follows() {
     let Some(Effect::Edit(edit)) = fx.into_iter().next() else { unreachable!() };
     reduce(&mut s, Action::Edited(edit));
     assert_eq!(liked_count(&s), 2);
-    assert!(s.track_cache.peek(model::LIKED_URI).is_none(), "read again on its next open");
+    let liked: Vec<&str> = s.track_cache.peek(model::LIKED_URI).unwrap().items.iter().map(|t| t.uri.as_str()).collect();
+    assert_eq!(liked, ["spotify:track:1", "spotify:track:7"], "in place: opening it costs nothing");
     assert_eq!(s.notice, Some(("♥", "Liked “t1”".into())));
 }
 
@@ -48,14 +50,6 @@ fn liking_a_song_already_liked_costs_nothing() {
     let mut s = in_playlist(&[1]);
     assert!(edits(&command(&mut s, "like")).is_empty());
     assert_eq!(s.notice.as_ref().map(|n| n.1.as_str()), Some("“t1” is already in Liked Songs"));
-    assert!(edits(&command(&mut s, "ulike")).len() == 1, "liked: unliking goes out");
-}
-
-#[test]
-fn unliking_a_song_not_in_a_fully_loaded_liked_list_costs_nothing() {
-    let mut s = in_playlist(&[7]);
-    assert!(edits(&command(&mut s, "ulike")).is_empty());
-    assert_eq!(s.notice.as_ref().map(|n| n.1.as_str()), Some("“t1” isn't in Liked Songs"));
 }
 
 #[test]
@@ -68,12 +62,285 @@ fn like_with_no_song_picked_takes_the_one_playing() {
     assert!(matches!(edits(&command(&mut s, "like"))[..], [Edit::Like(t)] if t.uri == "spotify:track:9"));
 }
 
-/// The uri `:remove` asks Spotify to drop, if it asks.
-fn removes(s: &mut AppState, line: &str) -> Option<String> {
-    match &edits(&command(s, line))[..] {
-        [Edit::Remove(p)] => Some(p.uri.clone()),
-        [] => None,
-        other => panic!("{other:?}"),
+/// The change `:remove` sends, if any; a playlist takes a second Enter.
+fn removes(s: &mut AppState, line: &str) -> Option<Edit> {
+    let fx = command(s, line);
+    let fx = if s.confirm.is_some() { reduce(s, Action::SubmitCommand) } else { fx };
+    edits(&fx).first().map(|&e| e.clone())
+}
+
+/// `:remove` sends nothing, not even a check, and says why.
+fn refuses(s: &mut AppState, line: &str, why: &str) {
+    let fx = command(s, line);
+    assert!(fx.is_empty(), ":{line} {fx:?}");
+    assert_eq!(s.last_error.as_deref(), Some(why), ":{line}");
+}
+
+fn album(uri: &str) -> model::Album {
+    model::Album { uri: uri.into(), name: "B".into(), artist: String::new(), cover_url: None, track_count: None }
+}
+
+/// An artist page with the cursor on its only card, the album "a".
+fn on_a_card() -> AppState {
+    let mut s = on_artist_page(vec![release("a", model::ReleaseKind::Album)], 1);
+    s.focus = Pane::Tracks;
+    s
+}
+
+/// `:remove` sends nothing yet: the line stays open and asks for Enter.
+fn asks(s: &mut AppState, line: &str, prompt: &str) {
+    assert!(command(s, line).is_empty());
+    assert_eq!(s.confirm.as_ref().map(|c| c.1.as_str()), Some(prompt));
+    assert!(matches!(&s.overlay, Overlay::Command { input } if input == line), "still open, as typed");
+}
+
+#[test]
+fn a_playlist_is_deleted_on_a_second_enter_with_the_line_still_open() {
+    const CHILL: &str = "Press Enter again to delete “Chill”, or Esc to cancel.";
+    let mut s = with_playlists();
+    asks(&mut s, "remove chill", CHILL);
+    let fx = reduce(&mut s, Action::SubmitCommand);
+    assert!(matches!(edits(&fx)[..], [Edit::Remove(p)] if p.uri == "chill"));
+    assert!(matches!(s.overlay, Overlay::None) && s.confirm.is_none(), "done: the line closes");
+
+    for cancel in [Action::CloseOverlay, Action::CommandBackspace, Action::CommandInput('x')] {
+        let mut s = with_playlists();
+        asks(&mut s, "remove chill", CHILL);
+        reduce(&mut s, cancel);
+        assert!(s.confirm.is_none());
+        assert!(edits(&reduce(&mut s, Action::SubmitCommand)).is_empty(), "called off");
+    }
+}
+
+#[test]
+fn a_pasted_name_is_confirmed_by_hand_not_by_the_paste() {
+    for (gap, sent) in [(0, 0), (200, 1)] {
+        let mut s = with_playlists();
+        assert!(keyed(&mut s, "remove chill", &[0]).is_empty());
+        reduce(&mut s, Action::KeyAfter(Duration::from_millis(gap)));
+        assert_eq!(edits(&reduce(&mut s, Action::SubmitCommand)).len(), sent, "Enter after {gap} ms");
+    }
+}
+
+#[test]
+fn remove_takes_every_copy_of_the_song_out_of_an_own_playlist() {
+    let mut s = in_playlist(&[]);
+    s.tracks.items.push(track(1));
+    s.tracks.total = 4;
+    s.playlists.items[1].track_count = 4;
+    s.playlist_lengths.put(P, Some(Duration::from_secs(720)));
+    let Some(Edit::TakeOut { playlist, track }) = removes(&mut s, "remove") else { panic!("not sent") };
+    assert_eq!((playlist.uri.as_str(), track.uri.as_str()), (P, "spotify:track:1"));
+
+    reduce(&mut s, Action::Edited(Edit::TakeOut { playlist, track }));
+    let left: Vec<&str> = s.tracks.items.iter().map(|t| t.uri.as_str()).collect();
+    assert_eq!(left, ["spotify:track:0", "spotify:track:2"]);
+    assert_eq!((s.tracks.total, s.tracks.selected, s.playlists.items[1].track_count), (2, 1, 2));
+    assert_eq!(s.playlist_lengths.get(P), Some(&Some(Duration::from_secs(360))), "no call to read it again");
+    assert_eq!(s.notice, Some(("−", "Removed “t1” from Mix".into())));
+}
+
+#[test]
+fn songs_go_only_from_liked_songs_and_own_playlists() {
+    let mut s = in_playlist(&[]);
+    const NOT_YOURS: &str = "“t1” isn't in a list of yours here. Open Liked Songs or your own playlist to remove it.";
+    s.playlists.items[1].owned = false;
+    refuses(&mut s, "remove", NOT_YOURS);
+    asks(&mut s, "remove mix", "Press Enter again to remove “Mix”, or Esc to cancel.");
+    s.active_context = Some("spotui:search".into());
+    refuses(&mut s, "remove", NOT_YOURS);
+    s.active_context = Some(model::LIKED_URI.into());
+    s.playback.track = Some(track(9));
+    let sent = removes(&mut s, "remove");
+    assert!(matches!(&sent, Some(Edit::Unlike(t)) if t.uri == "spotify:track:1"), "{sent:?}");
+}
+
+#[test]
+fn remove_inside_an_album_takes_the_album_wherever_the_cursor_is() {
+    let a = "spotify:album:a";
+    for (selected, liked) in [(0, vec![]), (2, vec![2])] {
+        let mut s = in_playlist(&liked);
+        s.active_context = Some(a.into());
+        s.tracks.selected = selected;
+        s.saved.insert(a.into(), true);
+        let Some(edit @ Edit::Unsave(_)) = removes(&mut s, "remove") else { panic!("the album, not the song") };
+        assert_eq!(edit.uri(), a);
+        reduce(&mut s, Action::Edited(edit));
+        assert!(!s.in_library(a));
+        assert!(command(&mut s, "remove").is_empty());
+        assert!(s.last_error.as_deref().is_some_and(|m| m.contains("isn't in your albums")), "{:?}", s.last_error);
+    }
+}
+
+#[test]
+fn an_album_goes_only_if_saved() {
+    let a = "spotify:album:a";
+    let mut s = on_a_card();
+    s.saved.insert(a.into(), false);
+    refuses(&mut s, "remove", "“a” isn't in your albums, so there's nothing to remove.");
+    s.saved.insert(a.into(), true);
+    assert!(matches!(removes(&mut s, "remove"), Some(Edit::Unsave(x)) if x.uri == a));
+    s.changing = false;
+
+    // In the library list, the row under the cursor, and the next one takes its place.
+    s.saved.clear();
+    s.albums.absorb(page(vec![album(a), album("spotify:album:b"), album("spotify:album:c")], 3));
+    s.albums.selected = 1;
+    s.focus = Pane::Library;
+    s.lib_mode = LibraryMode::Albums;
+    let Some(edit @ Edit::Unsave(_)) = removes(&mut s, "remove") else { panic!("not sent") };
+    assert_eq!(edit.uri(), "spotify:album:b");
+    reduce(&mut s, Action::Edited(edit));
+    assert_eq!(s.albums.items[s.albums.selected].uri, "spotify:album:c");
+}
+
+#[test]
+fn an_album_nothing_here_knows_is_checked_first_and_goes_only_if_saved() {
+    const A: &str = "spotify:album:a";
+    let checked = |answer| {
+        let mut s = on_a_card();
+        let fx = command(&mut s, "remove");
+        assert!(matches!(&fx[..], [Effect::CheckSaved { uri }] if uri == A), "{fx:?}");
+        assert!(command(&mut s, "remove").is_empty(), "one at a time");
+        let fx = reduce(&mut s, Action::CheckedSaved(A.into(), answer));
+        (edits(&fx).len(), s)
+    };
+    assert_eq!(checked(Some(true)).0, 1);
+    for (answer, why) in [(Some(false), "“a” isn't in your albums, so there's nothing to remove."), (None, "Couldn't check your library, so nothing was removed. Try again.")] {
+        let (sent, s) = checked(answer);
+        assert_eq!((sent, s.last_error.as_deref(), s.changing), (0, Some(why), false));
+    }
+
+    // The page's own check is on its way: its answer serves.
+    let mut s = on_a_card();
+    s.checking.insert(A.into());
+    assert!(command(&mut s, "remove").is_empty());
+    assert_eq!(edits(&reduce(&mut s, Action::CheckedSaved(A.into(), Some(true)))).len(), 1);
+
+    let mut s = on_a_card();
+    let sent = command(&mut s, "remove").remove(0);
+    reduce(&mut s, Action::PortFailed(sent, "limited".into()));
+    assert!(matches!(command(&mut s, "remove")[..], [Effect::CheckSaved { .. }]), "a failed check can be asked again");
+}
+
+/// An album list, a followed artist and Liked Songs all loaded, with the
+/// cursor on a song of Mix, which is none of them.
+fn all_loaded() -> AppState {
+    let mut s = in_playlist(&[1, 5]);
+    let by = |uri: &str, name: &str, artist: &str| model::Album { name: name.into(), artist: artist.into(), ..album(uri) };
+    s.albums.absorb(page(vec![by("a", "Lemonade", "Beyoncé"), by("b", "Hits", "Queen"), by("c", "hits", "Abba")], 3));
+    s.artists.absorb(page(vec![artist("spotify:artist:x")], 1));
+    s
+}
+
+#[test]
+fn remove_by_kind_and_name_ignores_the_cursor() {
+    for focus in [Pane::Library, Pane::Tracks, Pane::NowPlaying] {
+        for (line, uri) in [
+            ("remove album:lemonade", "a"),
+            ("remove Album: LEMONADE", "a"),
+            ("remove artist:x", "spotify:artist:x"),
+            ("remove song:t5", "spotify:track:5"),
+            ("remove song:t2 in:mix", "spotify:track:2"),
+        ] {
+            let mut s = all_loaded();
+            s.focus = focus;
+            let sent = removes(&mut s, line);
+            assert_eq!(sent.as_ref().map(|e| e.uri()), Some(uri), ":{line} {:?}", s.last_error);
+            assert_eq!(matches!(sent, Some(Edit::TakeOut { .. })), line.contains("in:"), "Liked Songs unless in: says");
+        }
+    }
+}
+
+#[test]
+fn a_name_not_found_or_shared_removes_nothing_and_says_so() {
+    let mut s = all_loaded();
+    for (line, why) in [
+        ("remove album:Lemon", "“Lemon” isn't in your albums, so there's nothing to remove."),
+        ("remove artist:Nas", "“Nas” isn't in the artists you follow, so there's nothing to remove."),
+        ("remove song:t2", "“t2” isn't in Liked Songs, so there's nothing to remove."),
+        ("remove song:t5 in:Mix", "“t5” isn't in Mix, so there's nothing to remove."),
+        ("remove song:t5 in:Nope", "No playlist named “Nope”."),
+        ("remove album:hits", "2 in your albums are named “hits” (by Queen; Abba). Put the cursor on one in the library, then :remove."),
+        ("remove album:", "Usage: :remove album:<name>"),
+        ("remove song: in:Mix", "Usage: :remove song:<name>, or song:<name> in:<playlist>"),
+        ("remove song:t1 in:", "Usage: :remove song:<name>, or song:<name> in:<playlist>"),
+    ] {
+        refuses(&mut s, line, why);
+    }
+    s.playlists.items[1].owned = false;
+    refuses(&mut s, "remove song:t2 in:Mix", "“Mix” isn't your playlist, so you can't remove its songs.");
+}
+
+#[test]
+fn a_list_not_all_here_is_looked_through_once_then_answers() {
+    let mut s = all_loaded();
+    s.albums.total = 80;
+    let fx = command(&mut s, "remove album:Lemonade");
+    let [Effect::ReadAdded(lookup)] = &fx[..] else { panic!("a second one could be further on: {fx:?}") };
+    assert!(command(&mut s, "remove artist:x").is_empty(), "one at a time");
+
+    let all = crate::app::lookup::Listed::Albums(s.albums.items.clone());
+    let fx = reduce(&mut s, Action::ReadAdded(lookup.clone(), all));
+    assert!(matches!(edits(&fx)[..], [Edit::Unsave(a)] if a.uri == "a"));
+    s.changing = false;
+    refuses(&mut s, "remove album:Gone", "“Gone” isn't in your albums, so there's nothing to remove.");
+
+    s.albums.total = 80;
+    let sent = command(&mut s, "remove album:Gone").remove(0);
+    reduce(&mut s, Action::PortFailed(sent, "offline".into()));
+    assert_eq!(command(&mut s, "remove album:Gone").len(), 1, "a failed search can be asked again");
+}
+
+#[test]
+fn nothing_leaves_the_lists_here_until_spotify_has_removed_it() {
+    let counts = |s: &AppState| {
+        let liked = s.track_cache.peek(model::LIKED_URI).map_or(0, |c| c.items.len());
+        (s.albums.items.len(), s.artists.items.len(), s.playlists.items.len(), s.tracks.items.len(), liked)
+    };
+    for line in ["remove album:Lemonade", "remove artist:x", "remove Mix", "remove song:t5", "remove song:t2 in:Mix"] {
+        let mut s = all_loaded();
+        let before = counts(&s);
+        let edit = removes(&mut s, line).unwrap_or_else(|| panic!(":{line} asks Spotify"));
+        assert_eq!(counts(&s), before, ":{line} sent, not answered");
+        reduce(&mut s, Action::PortFailed(Effect::Edit(edit.clone()), "offline".into()));
+        assert_eq!(counts(&s), before, ":{line} refused by Spotify");
+        reduce(&mut s, Action::Edited(edit));
+        assert_ne!(counts(&s), before, ":{line} done by Spotify");
+    }
+}
+
+#[test]
+fn liked_songs_is_read_once_for_any_number_of_removals() {
+    let mut s = in_playlist(&[]);
+    s.track_cache.remove(model::LIKED_URI);
+    let fx = command(&mut s, "remove song:t5");
+    let [Effect::ReadAdded(lookup)] = &fx[..] else { panic!("{fx:?}") };
+    let all = crate::app::lookup::Listed::Songs((0..788).map(track).collect());
+    let mut fx = reduce(&mut s, Action::ReadAdded(lookup.clone(), all));
+    for next in ["remove song:t700", "remove song:t9", "remove song:t5"] {
+        let [Effect::Edit(edit @ Edit::Unlike(_))] = &fx[..] else { panic!("only the removal: {fx:?}") };
+        reduce(&mut s, Action::Edited(edit.clone()));
+        fx = command(&mut s, next);
+    }
+    assert!(fx.is_empty(), "t5 went first");
+    assert_eq!(s.last_error.as_deref(), Some("“t5” isn't in Liked Songs, so there's nothing to remove."));
+    assert_eq!(s.track_cache.peek(model::LIKED_URI).map(|c| c.total), Some(785));
+    assert_eq!(s.active_context.as_deref(), Some(P), "what's open stays open");
+}
+
+#[test]
+fn remove_alone_is_the_cursor_and_a_word_is_a_playlists_name() {
+    let mut s = in_playlist(&[]);
+    for word in ["song", "album", "artist", "playlist"] {
+        refuses(&mut s, &format!("remove {word}"), &format!("No playlist named “{word}”."));
+    }
+    s.focus = Pane::Library;
+    refuses(&mut s, "remove", "Liked Songs can't be removed.");
+    s.focus = Pane::NowPlaying;
+    refuses(&mut s, "remove", "Put the cursor on what to remove first.");
+    for gone in ["ulike", "usave", "ufollow"] {
+        refuses(&mut s, gone, &format!("Unknown command: :{gone}"));
     }
 }
 
@@ -83,27 +350,27 @@ fn remove_takes_the_playlist_under_the_cursor_and_leaves_the_open_one() {
     s.playlists.absorb(page(vec![Playlist { name: "Chill".into(), ..playlist("spotify:playlist:c") }], 3));
     s.focus = Pane::Library;
     s.playlists.selected = 2;
-    let fx = command(&mut s, "remove");
-    let [Edit::Remove(p)] = &edits(&fx)[..] else { panic!("{fx:?}") };
-    assert_eq!(p.uri, "spotify:playlist:c");
-    assert_eq!(removes(&mut s, "remove"), None, "already on its way");
+    let Some(edit @ Edit::Remove(_)) = removes(&mut s, "remove") else { panic!("not sent") };
+    assert_eq!(edit.uri(), "spotify:playlist:c");
+    assert!(removes(&mut s, "remove").is_none(), "already on its way");
 
-    assert!(reduce(&mut s, Action::Edited(Edit::Remove(p.clone()))).is_empty());
+    assert!(reduce(&mut s, Action::Edited(edit)).is_empty());
     assert_eq!((s.playlists.items.len(), s.playlists.total, s.playlists.selected), (2, 2, 1));
     assert_eq!(s.active_context.as_deref(), Some(P), "the open one stays");
     assert_eq!(s.notice, Some(("−", "Removed “Chill”".into())));
 }
 
 #[test]
-fn remove_inside_a_playlist_takes_it_and_goes_back_to_liked_songs() {
+fn removing_the_open_playlist_goes_back_to_liked_songs() {
     let mut s = in_playlist(&[7]);
     s.playing_context = Some(P.into());
     s.play_queue.absorb(page((0..3).map(track).collect(), 3));
-    let fx = command(&mut s, "remove");
-    let [Edit::Remove(p)] = &edits(&fx)[..] else { panic!("{fx:?}") };
-    assert_eq!(p.uri, P);
+    s.focus = Pane::Library;
+    s.playlists.selected = 1;
+    let Some(edit @ Edit::Remove(_)) = removes(&mut s, "remove") else { panic!("not sent") };
+    assert_eq!(edit.uri(), P);
 
-    reduce(&mut s, Action::Edited(Edit::Remove(p.clone())));
+    reduce(&mut s, Action::Edited(edit));
     assert_eq!(s.active_context.as_deref(), Some(model::LIKED_URI));
     assert!(s.track_cache.peek(P).is_none());
     assert_eq!(s.play_queue.items.len(), 3, "what's playing goes on");
@@ -115,11 +382,12 @@ fn remove_by_name_needs_one_full_match() {
     let row = |uri: &str, name: &str| Playlist { name: name.into(), ..playlist(uri) };
     s.playlists.absorb(page(vec![row("a", "Playlist Prueba"), row("b", "Twin"), row("c", "twin")], 5));
     s.focus = Pane::NowPlaying;
-    assert_eq!(removes(&mut s, "remove playlist"), None);
-    assert_eq!(s.last_error.as_deref(), Some("No playlist named “playlist”."), "part of a name isn't enough");
-    assert_eq!(removes(&mut s, "remove twin"), None);
+    refuses(&mut s, "remove Prueba", "No playlist named “Prueba”.");
+    refuses(&mut s, "remove liked songs", "Liked Songs can't be removed.");
+    assert!(removes(&mut s, "remove twin").is_none());
     assert!(s.last_error.as_deref().is_some_and(|m| m.starts_with("2 playlists are named")));
-    assert_eq!(removes(&mut s, "remove playlist  PRUEBA").as_deref(), Some("a"), "any case, from any panel");
+    let sent = removes(&mut s, "remove playlist  PRUEBA");
+    assert_eq!(sent.as_ref().map(|e| e.uri()), Some("a"), "any case, from any panel");
 }
 
 /// Playlist P open on track 1, with Chill (2 min), Chile and Rock beside it.
@@ -246,22 +514,6 @@ fn add_needs_a_song_under_the_cursor_that_isnt_there_yet() {
 }
 
 #[test]
-fn remove_never_touches_songs_or_liked_songs() {
-    let mut s = in_playlist(&[0, 1]);
-    s.active_context = Some(model::LIKED_URI.into());
-    for line in ["remove", "remove liked songs"] {
-        assert_eq!(removes(&mut s, line), None);
-        assert_eq!(s.last_error.as_deref(), Some("Liked Songs can't be removed."));
-    }
-    s.active_context = Some("spotify:album:a".into());
-    assert_eq!(removes(&mut s, "remove"), None);
-    s.focus = Pane::Library;
-    s.lib_mode = LibraryMode::Artists;
-    assert_eq!(removes(&mut s, "remove"), None);
-    assert_eq!(s.last_error.as_deref(), Some("Pick one of your playlists, or open it."));
-}
-
-#[test]
 fn save_takes_the_open_album_and_saving_twice_costs_nothing() {
     let mut s = in_playlist(&[]);
     s.active_context = Some("spotify:album:a".into());
@@ -280,19 +532,17 @@ fn save_takes_the_open_album_and_saving_twice_costs_nothing() {
 
 #[test]
 fn a_save_is_remembered_with_the_albums_list_not_loaded() {
-    let mut s = in_playlist(&[]);
-    s.active_context = Some("spotify:album:a".into());
+    let mut s = on_a_card();
     let fx = command(&mut s, "save");
     let [Edit::Save(a)] = &edits(&fx)[..] else { panic!("{fx:?}") };
     reduce(&mut s, Action::Edited(Edit::Save(a.clone())));
     assert!(s.albums.items.is_empty() && s.in_library("spotify:album:a"));
     assert!(edits(&command(&mut s, "save")).is_empty(), "known saved: 0 calls");
 
-    let fx = command(&mut s, "usave");
-    let [Edit::Unsave(a)] = &edits(&fx)[..] else { panic!("{fx:?}") };
-    reduce(&mut s, Action::Edited(Edit::Unsave(a.clone())));
+    let Some(edit @ Edit::Unsave(_)) = removes(&mut s, "remove") else { panic!("not sent") };
+    reduce(&mut s, Action::Edited(edit));
     assert!(!s.in_library("spotify:album:a"));
-    assert!(edits(&command(&mut s, "usave")).is_empty(), "known unsaved: 0 calls");
+    assert!(command(&mut s, "remove").is_empty(), "known unsaved: 0 calls");
 }
 
 #[test]
@@ -326,9 +576,11 @@ fn follow_on_an_artist_page_and_the_artists_list_follows() {
     assert_eq!(s.artists.items[0].uri, "spotify:artist:x");
     assert_eq!(s.notice, Some(("✓", "Following X".into())));
 
-    let fx = command(&mut s, "ufollow");
-    let [Edit::Unfollow(a)] = &edits(&fx)[..] else { panic!("{fx:?}") };
-    reduce(&mut s, Action::Edited(Edit::Unfollow(a.clone())));
+    s.focus = Pane::Library;
+    s.lib_mode = LibraryMode::Artists;
+    s.artists.selected = 0;
+    let Some(edit @ Edit::Unfollow(_)) = removes(&mut s, "remove") else { panic!("not sent") };
+    reduce(&mut s, Action::Edited(edit));
     assert_eq!(s.artists.items.len(), 1);
     assert_eq!(s.notice, Some(("✕", "Unfollowed X".into())));
 }
@@ -348,7 +600,7 @@ fn a_run_of_different_changes_sends_only_the_first() {
         fx.iter().filter(|e| matches!(e, Effect::Edit(_) | Effect::CreatePlaylist { .. })).count()
     };
     assert_eq!(calls(command(&mut s, "new Trip")), 1);
-    for line in ["new Trip 2", "like", "ulike", "save", "usave", "follow", "ufollow", "add rock", "remove", "remove chill"] {
+    for line in ["new Trip 2", "like", "save", "follow", "add rock", "remove", "remove chill"] {
         assert_eq!(calls(command(&mut s, line)), 0, ":{line} while :new is on its way");
     }
     reduce(&mut s, Action::PortFailed(Effect::CreatePlaylist { name: "Trip".into() }, "offline".into()));

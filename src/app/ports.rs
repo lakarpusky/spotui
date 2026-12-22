@@ -76,6 +76,7 @@ pub trait SpotifyApi: Send + Sync {
     /// from `offset`. One call.
     async fn playlist_lengths(&self, playlist: &Uri, offset: u32) -> PortResult<LengthPage>;
     async fn create_playlist(&self, name: &str) -> PortResult<Playlist>;
+    async fn remove_from_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()>;
     /// From the stored pages while the playlist is unchanged, else read live.
     async fn playlist_has(&self, playlist: &Uri, track: &Uri) -> PortResult<bool>;
     async fn add_to_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()>;
