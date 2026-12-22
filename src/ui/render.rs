@@ -557,13 +557,19 @@ fn legend(f: &mut Frame, area: Rect, state: &AppState) {
     let (k7, v7) =
         if matches!(state.connection, Connection::Offline(_)) { ("R", "Reconnect") } else { ("</>", "Resize") };
     let on_artist = state.focus == Pane::Tracks && matches!(state.view, View::Artist(_));
-    let (move_k, play_k, play_v) = if on_artist { ("←↑↓→", "⏎/^⏎", "Open/Play") } else { ("↑/↓", "⏎", "Play") };
+    // One entry per action (arrow keys need none); a key pair shares one only
+    // when it's the same action both ways (n/p, +/-, </>).
+    if on_artist {
+        l.extend(key_hint("⏎", "Open"));
+        l.extend(key_hint("^⏎", "Play"));
+    } else {
+        l.extend(key_hint("⏎", "Play"));
+    }
     for (k, v) in [
-        (move_k, "Move"),
-        (play_k, play_v),
         ("␣", "Pause"),
         ("n/p", "Skip"),
-        ("s/r", "Shuffle/Repeat"),
+        ("s", "Shuffle"),
+        ("r", "Repeat"),
         ("+/-", "Volume"),
         (k7, v7),
         ("/", "Search"),
