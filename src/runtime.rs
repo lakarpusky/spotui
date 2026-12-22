@@ -229,13 +229,17 @@ async fn dispatch(
             Action::LoadedSearch { query: query.clone(), cat: *cat, offset: *offset, page }
         }),
         CreatePlaylist { name } => result(api.create_playlist(name).await, Action::CreatedPlaylist),
-        AddToPlaylist { playlist, track } => fire(api.add_to_playlist(playlist, track).await),
         Edit(edit) => {
             use crate::app::action::Edit::*;
             let uri = edit.uri().to_string();
             let done = match edit {
                 Like(_) | Save(_) | Follow(_) => api.save_to_library(&uri).await,
                 Unlike(_) | Unsave(_) | Unfollow(_) | Remove(_) => api.remove_from_library(&uri).await,
+                Add { playlist, .. } => match api.playlist_has(&playlist.uri, &uri).await {
+                    Ok(true) => return Ok(Some(Action::AlreadyAdded(edit.clone()))),
+                    Ok(false) => api.add_to_playlist(&playlist.uri, &uri).await,
+                    Err(e) => Err(e),
+                },
             };
             result(done, |()| Action::Edited(edit.clone()))
         }

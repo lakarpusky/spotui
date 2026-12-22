@@ -70,6 +70,7 @@ Commands (`:`). The library edits need two permissions added in 0.10.0, so the f
 
 ```
 new <name>      create a playlist
+add <playlist>  add the song under the cursor to a playlist, by its name or the start of it (any case)
 like / ulike    like the picked song (else the one playing), or unlike it
 save / usave    save the album picked on an artist page, or the open one; or unsave it
 follow / ufollow  follow the artist page shown, or unfollow it

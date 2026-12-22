@@ -86,6 +86,8 @@ pub enum Action {
     CreatedPlaylist(Playlist),
     /// A library change went through.
     Edited(Edit),
+    /// `:add` found the song in the playlist, so nothing was sent.
+    AlreadyAdded(Edit),
     /// Whether an album is saved or an artist followed; `None` when the check
     /// failed (logged).
     CheckedSaved(Uri, Option<bool>),
@@ -114,12 +116,14 @@ pub enum Edit {
     Unfollow(Artist),
     /// A playlist out of the library; for one the user owns, that deletes it.
     Remove(Playlist),
+    /// A song at the end of a playlist.
+    Add { playlist: Playlist, track: Track },
 }
 
 impl Edit {
     pub fn uri(&self) -> &str {
         match self {
-            Self::Like(t) | Self::Unlike(t) => &t.uri,
+            Self::Like(t) | Self::Unlike(t) | Self::Add { track: t, .. } => &t.uri,
             Self::Remove(p) => &p.uri,
             Self::Save(a) | Self::Unsave(a) => &a.uri,
             Self::Follow(a) | Self::Unfollow(a) => &a.uri,
@@ -128,7 +132,6 @@ impl Edit {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)] // AddToPlaylist is reached via the `:` command palette (WIP)
 pub enum Effect {
     FetchPlaylists { offset: u32 },
     /// Followed artists page by cursor: the last loaded artist's uri.
@@ -143,7 +146,6 @@ pub enum Effect {
     FetchCover { url: Uri },
     Search { query: String, cat: SearchCategory, offset: u32 },
     CreatePlaylist { name: String },
-    AddToPlaylist { playlist: Uri, track: Uri },
     Edit(Edit),
     /// Ask Spotify whether this album is saved or artist followed, for its ✓.
     CheckSaved { uri: Uri },

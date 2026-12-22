@@ -384,6 +384,13 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             fx
         }
         Edited(edit) => edited(state, edit),
+        AlreadyAdded(edit) => {
+            state.editing.remove(edit.uri());
+            if let Edit::Add { playlist, track } = &edit {
+                set_notice(state, edit_icon(&edit), already_in(track, playlist));
+            }
+            vec![]
+        }
         CheckedSaved(uri, saved) => {
             state.checking.remove(&uri);
             // An edit since then knows better.
@@ -1317,6 +1324,7 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
             vec![]
         }
         "remove" => remove_command(state, &parts[1..].join(" ")),
+        "add" => add_command(state, &parts[1..].join(" ")),
         cmd @ ("like" | "ulike" | "save" | "usave" | "follow" | "ufollow") => {
             if parts.len() > 1 {
                 set_error(state, format!("Usage: :{cmd} (no arguments)"));
@@ -1372,13 +1380,65 @@ fn remove_command(state: &mut AppState, name: &str) -> Vec<Effect> {
     let target = if name.is_empty() {
         playlist_here(state).ok_or_else(|| "Pick one of your playlists, or open it.".to_string())
     } else {
-        playlist_named(state, name)
+        // It can't be undone here, so part of a name or a shared one isn't enough.
+        match &playlists_where(state, |n| n == plain(name))[..] {
+            _ if !settled(&state.playlists) => Err(NOT_LOADED.into()),
+            [] => Err(format!("No playlist named “{name}”.")),
+            [p] => Ok(p.clone()),
+            many => Err(format!("{} playlists are named “{name}”. Pick one in the library, then :remove.", many.len())),
+        }
     };
     match target {
         Ok(p) if p.uri == model::LIKED_URI => fail(state, "Liked Songs can't be removed."),
         Ok(p) => send_edit(state, Edit::Remove(p)),
         Err(msg) => fail(state, &msg),
     }
+}
+
+/// `:add <playlist>`: the song under the cursor in `[2]`, to the playlist with
+/// that name, or the only one whose name starts with it. Any case.
+fn add_command(state: &mut AppState, name: &str) -> Vec<Effect> {
+    if name.is_empty() {
+        return fail(state, "Usage: :add <playlist name>");
+    }
+    let Some(track) = picked_song(state) else {
+        return fail(state, "Put the cursor on a song first.");
+    };
+    if !settled(&state.playlists) {
+        return fail(state, NOT_LOADED);
+    }
+    let wanted = plain(name);
+    let mut found = playlists_where(state, |n| n == wanted);
+    let exact = !found.is_empty();
+    if !exact {
+        found = playlists_where(state, |n| n.starts_with(&wanted));
+    }
+    // Liked Songs has its own command, so it never stands in another's way.
+    if found.len() > 1 {
+        found.retain(|p| p.uri != model::LIKED_URI);
+    }
+    match &found[..] {
+        [] => fail(state, &format!("No playlist starts with “{name}”.")),
+        [p] if p.uri == model::LIKED_URI => fail(state, "Use :like to add to Liked Songs."),
+        [p] => send_edit(state, Edit::Add { playlist: p.clone(), track }),
+        many if exact => fail(state, &format!("{} playlists are named “{name}”.", many.len())),
+        many => {
+            let names: Vec<&str> = many.iter().take(3).map(|p| p.name.as_str()).collect();
+            let more = if many.len() > 3 { " …" } else { "" };
+            fail(state, &format!("Which one? {}{more}", names.join(", ")))
+        }
+    }
+}
+
+const NOT_LOADED: &str = "Your playlists haven't loaded yet.";
+
+/// A name as commands compare it: any case, any spacing.
+fn plain(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn playlists_where(state: &AppState, is: impl Fn(&str) -> bool) -> Vec<model::Playlist> {
+    state.playlists.items.iter().filter(|p| is(&plain(&p.name))).cloned().collect()
 }
 
 fn playlist_here(state: &AppState) -> Option<model::Playlist> {
@@ -1391,21 +1451,6 @@ fn playlist_here(state: &AppState) -> Option<model::Playlist> {
             state.playlists.items.iter().find(|p| p.uri == open).cloned()
         }
         _ => None,
-    }
-}
-
-/// Removing can't be undone here, so part of a name or a shared one isn't enough.
-fn playlist_named(state: &AppState, name: &str) -> Result<model::Playlist, String> {
-    let plain = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    if !settled(&state.playlists) {
-        return Err("Your playlists haven't loaded yet.".into());
-    }
-    let wanted = plain(name);
-    let found: Vec<_> = state.playlists.items.iter().filter(|p| plain(&p.name) == wanted).collect();
-    match found[..] {
-        [] => Err(format!("No playlist named “{name}”.")),
-        [p] => Ok(p.clone()),
-        _ => Err(format!("{} playlists are named “{name}”. Pick one in the library, then :remove.", found.len())),
     }
 }
 
@@ -1427,10 +1472,14 @@ fn fail(state: &mut AppState, msg: &str) -> Vec<Effect> {
 
 /// The song picked in the track list in `[2]`, else the one playing.
 fn song_target(state: &AppState) -> Option<Track> {
-    let picked = (state.focus == Pane::Tracks && matches!(state.view, View::Tracks))
+    picked_song(state).or_else(|| state.playback.track.clone())
+}
+
+/// The song under the cursor, with `[2]` focused on a track list.
+fn picked_song(state: &AppState) -> Option<Track> {
+    (state.focus == Pane::Tracks && matches!(state.view, View::Tracks))
         .then(|| state.tracks.picked(&state.tracks_filter).cloned())
-        .flatten();
-    picked.or_else(|| state.playback.track.clone())
+        .flatten()
 }
 
 /// The card picked on an artist page, or the album open in `[2]`.
@@ -1463,12 +1512,14 @@ fn album_target(state: &AppState) -> Option<model::Album> {
 /// The loaded lists already show the edit is done. A list not fully loaded
 /// can't tell "not there", so that case still sends the call.
 fn already_done(state: &AppState, edit: &Edit) -> Option<String> {
-    let liked = || -> Option<(&[Track], bool)> {
-        if state.active_context.as_deref() == Some(model::LIKED_URI) {
+    // A list's loaded tracks, and whether that's all of them.
+    let tracks_of = |uri: &str| -> Option<(&[Track], bool)> {
+        if state.active_context.as_deref() == Some(uri) {
             return Some((&state.tracks.items, !state.tracks.has_more()));
         }
-        state.track_cache.peek(model::LIKED_URI).map(|c| (c.items.as_slice(), c.items.len() as u32 >= c.total))
+        state.track_cache.peek(uri).map(|c| (c.items.as_slice(), c.items.len() as u32 >= c.total))
     };
+    let liked = || tracks_of(model::LIKED_URI);
     let all_in = |n: usize, more: bool| n > 0 && !more;
     match edit {
         Edit::Like(t) => liked()
@@ -1486,14 +1537,23 @@ fn already_done(state: &AppState, edit: &Edit) -> Option<String> {
             || all_in(state.artists.items.len(), state.artists.has_more()) && !state.in_library(&a.uri))
         .then(|| format!("Not following {}", a.name)),
         Edit::Remove(_) => None,
+        Edit::Add { playlist, track } => {
+            // Not among those loaded, the effect checks disk, then Spotify.
+            let (items, _) = tracks_of(&playlist.uri)?;
+            items.iter().any(|i| i.uri == track.uri).then(|| already_in(track, playlist))
+        }
     }
+}
+
+fn already_in(track: &Track, playlist: &model::Playlist) -> String {
+    format!("“{}” is already in {}", track.title, playlist.name)
 }
 
 fn edit_icon(edit: &Edit) -> &'static str {
     match edit {
         Edit::Like(_) => "♥",
         Edit::Unlike(_) => "♡",
-        Edit::Save(_) => "+",
+        Edit::Save(_) | Edit::Add { .. } => "+",
         Edit::Unsave(_) | Edit::Remove(_) => "−",
         Edit::Follow(_) => "✓",
         Edit::Unfollow(_) => "✕",
@@ -1537,6 +1597,16 @@ fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
             state.track_cache.remove(&p.uri);
             state.playlist_lengths.remove(&p.uri);
             format!("Removed “{}”", p.name)
+        }
+        Edit::Add { playlist, track } => {
+            let msg = format!("Added “{}” to {}", track.title, playlist.name);
+            // A known length just grows: no call to read it again.
+            let length = state.playlist_lengths.get(&playlist.uri).copied().flatten().map(|d| d + track.duration);
+            edit_list(state, &playlist.uri, |list| add_end(list, track), 1);
+            if length.is_some() {
+                state.playlist_lengths.put(&playlist.uri, length);
+            }
+            msg
         }
         Edit::Save(a) => {
             let name = a.name.clone();
@@ -1649,6 +1719,14 @@ fn add_top<T>(list: &mut Paged<T>, item: T) {
         list.selected += 1;
     }
     list.items.insert(0, item);
+    list.total += 1;
+}
+
+/// Partly loaded, the last page brings the item.
+fn add_end<T>(list: &mut Paged<T>, item: T) {
+    if !list.has_more() {
+        list.items.push(item);
+    }
     list.total += 1;
 }
 

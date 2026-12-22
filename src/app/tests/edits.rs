@@ -122,6 +122,74 @@ fn remove_by_name_needs_one_full_match() {
     assert_eq!(removes(&mut s, "remove playlist  PRUEBA").as_deref(), Some("a"), "any case, from any panel");
 }
 
+/// Playlist P open on track 1, with Chill (2 min), Chile and Rock beside it.
+fn with_playlists() -> AppState {
+    let mut s = in_playlist(&[]);
+    let row = |uri: &str, name: &str| Playlist { name: name.into(), ..playlist(uri) };
+    s.playlists.absorb(page(vec![row("chill", "Chill"), row("chile", "Chile"), row("rock", "Rock")], 5));
+    s.playlist_lengths.put("chill", Some(Duration::from_secs(120)));
+    s
+}
+
+#[test]
+fn add_puts_the_song_under_the_cursor_in_the_named_playlist() {
+    let mut s = with_playlists();
+    s.playback.track = Some(track(9));
+    let fx = command(&mut s, "add CHILL");
+    let [Edit::Add { playlist, track }] = &edits(&fx)[..] else { panic!("{fx:?}") };
+    assert_eq!((playlist.uri.as_str(), track.uri.as_str()), ("chill", "spotify:track:1"), "not the one playing");
+
+    let edit = Edit::Add { playlist: playlist.clone(), track: track.clone() };
+    assert!(reduce(&mut s, Action::Edited(edit)).is_empty());
+    assert_eq!(s.playlists.items.iter().find(|p| p.uri == "chill").map(|p| p.track_count), Some(1));
+    assert_eq!(s.playlist_lengths.get("chill"), Some(&Some(Duration::from_secs(300))), "no call to read it again");
+    assert_eq!(s.notice, Some(("+", "Added “t1” to Chill".into())));
+
+}
+
+#[test]
+fn add_that_finds_the_song_there_changes_nothing_and_says_so() {
+    let mut s = with_playlists();
+    let Some(Effect::Edit(edit)) = command(&mut s, "add chill").into_iter().next() else { panic!("not sent") };
+    assert!(reduce(&mut s, Action::AlreadyAdded(edit)).is_empty());
+    assert_eq!(s.notice, Some(("+", "“t1” is already in Chill".into())));
+    assert_eq!(s.playlists.items.iter().find(|p| p.uri == "chill").map(|p| p.track_count), Some(0));
+    rested(&mut s);
+    assert_eq!(edits(&command(&mut s, "add chill")).len(), 1, "asked again, checked again");
+}
+
+/// The edits sent so far are answered.
+fn rested(s: &mut AppState) {
+    s.editing.clear();
+}
+
+#[test]
+fn add_takes_the_start_of_a_name_when_only_one_fits() {
+    let mut s = with_playlists();
+    for (line, says) in [
+        ("add chi", "Which one? Chill, Chile"),
+        ("add nope", "No playlist starts with “nope”."),
+        ("add liked", "Use :like to add to Liked Songs."),
+        ("add", "Usage: :add <playlist name>"),
+    ] {
+        assert!(edits(&command(&mut s, line)).is_empty());
+        assert_eq!(s.last_error.as_deref(), Some(says));
+    }
+    assert!(matches!(edits(&command(&mut s, "add ro"))[..], [Edit::Add { playlist, .. }] if playlist.uri == "rock"));
+}
+
+#[test]
+fn add_needs_a_song_under_the_cursor_that_isnt_there_yet() {
+    let mut s = with_playlists();
+    assert!(edits(&command(&mut s, "add mix")).is_empty(), "picked out of Mix itself");
+    assert_eq!(s.notice.as_ref().map(|n| n.1.as_str()), Some("“t1” is already in Mix"));
+
+    s.playback.track = Some(track(9));
+    s.focus = Pane::Library;
+    assert!(edits(&command(&mut s, "add rock")).is_empty(), "the one playing isn't a pick");
+    assert_eq!(s.last_error.as_deref(), Some("Put the cursor on a song first."));
+}
+
 #[test]
 fn remove_never_touches_songs_or_liked_songs() {
     let mut s = in_playlist(&[0, 1]);
@@ -151,7 +219,7 @@ fn save_takes_the_open_album_and_saving_twice_costs_nothing() {
     reduce(&mut s, Action::Edited(Edit::Save(a)));
     assert_eq!(s.albums.items[0].uri, "spotify:album:a", "at the top, like Spotify's recent first");
     assert_eq!(s.albums.selected, 1, "the cursor stays on its album");
-    s.editing.clear();
+    rested(&mut s);
     assert!(edits(&command(&mut s, "save")).is_empty());
     assert!(s.notice.as_ref().is_some_and(|n| n.1.contains("already in your library")));
 }
@@ -164,12 +232,14 @@ fn a_save_is_remembered_with_the_albums_list_not_loaded() {
     let [Edit::Save(a)] = &edits(&fx)[..] else { panic!("{fx:?}") };
     reduce(&mut s, Action::Edited(Edit::Save(a.clone())));
     assert!(s.albums.items.is_empty() && s.in_library("spotify:album:a"));
+    rested(&mut s);
     assert!(edits(&command(&mut s, "save")).is_empty(), "known saved: 0 calls");
 
     let fx = command(&mut s, "usave");
     let [Edit::Unsave(a)] = &edits(&fx)[..] else { panic!("{fx:?}") };
     reduce(&mut s, Action::Edited(Edit::Unsave(a.clone())));
     assert!(!s.in_library("spotify:album:a"));
+    rested(&mut s);
     assert!(edits(&command(&mut s, "usave")).is_empty(), "known unsaved: 0 calls");
 }
 
@@ -204,6 +274,7 @@ fn follow_on_an_artist_page_and_the_artists_list_follows() {
     assert_eq!(s.artists.items[0].uri, "spotify:artist:x");
     assert_eq!(s.notice, Some(("✓", "Following X".into())));
 
+    rested(&mut s);
     let fx = command(&mut s, "ufollow");
     let [Edit::Unfollow(a)] = &edits(&fx)[..] else { panic!("{fx:?}") };
     reduce(&mut s, Action::Edited(Edit::Unfollow(a.clone())));
@@ -216,6 +287,7 @@ fn a_failed_edit_can_be_sent_again() {
     let mut s = in_playlist(&[7]);
     let sent = command(&mut s, "like").remove(0);
     reduce(&mut s, Action::PortFailed(sent, "network".into()));
+    rested(&mut s);
     assert_eq!(edits(&command(&mut s, "like")).len(), 1);
 }
 

@@ -60,6 +60,21 @@ fn id_of(uri: &str) -> &str {
     uri.rsplit(':').next().unwrap_or(uri)
 }
 
+/// A playlist's tracks with only the fields we use: smaller for large ones.
+fn tracks_query(offset: u32, limit: u32) -> Vec<(&'static str, String)> {
+    let mut q = page_query(offset, limit);
+    q.push(("fields", "total,items(item(uri,name,duration_ms,artists(name,id),album(name,images)))".to_string()));
+    q
+}
+
+/// Its lengths and uris, 100 at a time: one stored copy serves both the row's
+/// length and `:add`'s check.
+fn lengths_query(offset: u32) -> Vec<(&'static str, String)> {
+    let mut q = page_query(offset, 100);
+    q.push(("fields", "total,items(item(uri,duration_ms))".to_string()));
+    q
+}
+
 fn page_query(offset: u32, limit: u32) -> Vec<(&'static str, String)> {
     vec![("limit", limit.to_string()), ("offset", offset.to_string())]
 }
@@ -591,23 +606,17 @@ impl SpotifyApi for LiveApi {
             return Ok(Page { items, offset, total });
         }
         let path = format!("/playlists/{}/items", id_of(context));
-        // Ask only for the fields we use — smaller payloads for large playlists.
-        let query = |o: u32| {
-            let mut q = page_query(o, limit);
-            q.push(("fields", "total,items(item(uri,name,duration_ms,artists(name,id),album(name,images)))".to_string()));
-            q
-        };
         let read = |p: Paging<PlaylistItem>| (p.items.into_iter().filter_map(|i| i.item).map(to_track).collect::<Vec<_>>(), p.total);
         let tag = self.list_tag(context).await;
         if offset == 0 {
-            let stored = |o: usize| self.auth.cached_json(&path, &query(o as u32), list_fresh(&tag)).map(read);
+            let stored = |o: usize| self.auth.cached_json(&path, &tracks_query(o as u32, limit), list_fresh(&tag)).map(read);
             if let Some(page) = assemble_pages(stored(0), |have| stored(have.len())) {
                 return Ok(page);
             }
         }
         // Development-mode apps may only read playlists the user owns or
         // collaborates on (403), and never Spotify's editorial ones (404).
-        let page: Paging<PlaylistItem> = self.auth.get_json(&path, &query(offset), list_fresh(&tag)).await.map_err(|e| match e {
+        let page: Paging<PlaylistItem> = self.auth.get_json(&path, &tracks_query(offset, limit), list_fresh(&tag)).await.map_err(|e| match e {
             PortError::Http { status: 403, .. } => PortError::Other(
                 "Spotify only lets this app open playlists you own or collaborate on.".into(),
             ),
@@ -715,21 +724,54 @@ impl SpotifyApi for LiveApi {
             (ms, page.items.len() as u32, page.total)
         } else {
             let path = format!("/playlists/{}/items", id_of(playlist));
-            let mut q = page_query(offset, 100);
-            q.push(("fields", "total,items(item(duration_ms))".to_string()));
-            let page: Paging<PlaylistItem> = self.auth.get_json(&path, &q, list_fresh(&tag)).await?;
+            let page: Paging<PlaylistItem> = self.auth.get_json(&path, &lengths_query(offset), list_fresh(&tag)).await?;
             let ms = page.items.iter().filter_map(|i| i.item.as_ref()).map(|t| t.duration_ms).sum::<u64>();
             (ms, page.items.len() as u32, page.total)
         };
         Ok(LengthPage { total, fetched, length: Duration::from_millis(ms) })
     }
 
+    async fn playlist_has(&self, playlist: &Uri, track: &Uri) -> PortResult<bool> {
+        let path = format!("/playlists/{}/items", id_of(playlist));
+        let tag = self.list_tag(playlist).await;
+        let read = |p: Paging<PlaylistItem>| (p.items.into_iter().map(|i| i.item.and_then(|t| t.uri)).collect::<Vec<_>>(), p.total);
+        let holds = |uris: &[Option<String>]| uris.iter().any(|u| u.as_deref() == Some(track.as_str()));
+
+        // The pages stored when it was opened.
+        let stored = |o: usize| self.auth.cached_json(&path, &tracks_query(o as u32, PAGE), list_fresh(&tag)).map(read);
+        if let Some(page) = assemble_pages(stored(0), |have| stored(have.len())) {
+            if holds(&page.items) {
+                return Ok(true);
+            }
+            if page.items.len() as u32 >= page.total {
+                return Ok(false);
+            }
+        }
+        // Those stored for its length, else read now.
+        let mut offset = 0;
+        loop {
+            let page = read(self.auth.get_json(&path, &lengths_query(offset), list_fresh(&tag)).await?);
+            let page = Page { items: page.0, offset, total: page.1 };
+            let got = page.items.len() as u32;
+            if holds(&page.items) {
+                return Ok(true);
+            }
+            offset += got;
+            if got == 0 || offset >= page.total {
+                return Ok(false);
+            }
+        }
+    }
+
     async fn add_to_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()> {
         let path = format!("/playlists/{}/items", id_of(playlist));
         let body = serde_json::json!({ "uris": [track] });
-        self.auth.send(Method::POST, &path, &[], Some(body)).await?;
-        // Its snapshot changed: the next playlist list brings the new one.
-        self.library_changed.store(true, std::sync::atomic::Ordering::Relaxed);
+        let reply = self.auth.send_json(Method::POST, &path, &[], Some(body)).await?;
+        // The new snapshot makes its stored pages stale at once.
+        if let (Some(snap), Ok(mut snaps)) = (reply.get("snapshot_id").and_then(|s| s.as_str()), self.snapshots.lock()) {
+            snaps.insert(id_of(playlist).to_string(), snap.to_string());
+        }
+        self.forget_playlists();
         Ok(())
     }
 
