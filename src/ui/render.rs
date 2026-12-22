@@ -162,9 +162,10 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
     let hint = list_switcher(state.lib_mode, inner.width as usize);
 
     // Hint, separator, then the scrolling list — aligned with the tracks header.
-    let hint_area = Rect { x: inner.x, y: inner.y, width: inner.width, height: 1 };
-    let sep_area = Rect { x: inner.x, y: inner.y + 1, width: inner.width, height: 1 };
-    let list_area = Rect { x: inner.x, y: inner.y + 2, width: inner.width, height: inner.height.saturating_sub(2) };
+    // A very low terminal has no room for them all.
+    let hint_area = Rect { height: 1, ..inner }.intersection(inner);
+    let sep_area = Rect { y: inner.y + 1, height: 1, ..inner }.intersection(inner);
+    let list_area = Rect { y: inner.y + 2, height: inner.height.saturating_sub(2), ..inner }.intersection(inner);
     let list_h = list_area.height as usize;
     f.render_widget(Paragraph::new(hint), hint_area);
     f.render_widget(Paragraph::new(Line::from(Span::styled("─".repeat(inner.width as usize), theme::dim()))), sep_area);
