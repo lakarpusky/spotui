@@ -108,6 +108,12 @@ impl Effect {
     pub fn is_background(&self) -> bool {
         matches!(self, Self::FetchPlaylistLengths { .. })
     }
+
+    /// Commands to the player, which have to reach it in order. Not
+    /// `Reconnect`: that one can take minutes.
+    pub fn is_control(&self) -> bool {
+        matches!(self, Self::Play { .. } | Self::Pause | Self::Resume | Self::Seek { .. } | Self::SetVolume(_))
+    }
 }
 
 /// A change to the user's library, one call each. It carries the item so the

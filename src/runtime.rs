@@ -88,7 +88,7 @@ impl Runtime {
         let mut tick = time::interval(TICK);
 
         terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports))?;
-        self.sync_columns();
+        self.sync_columns().await;
 
         // Time spent waiting since the last key. Drawing doesn't count, so a
         // paste reads as one even when the screen is slow.
@@ -105,9 +105,9 @@ impl Runtime {
                                 // A held Backspace repeats faster than a hand types.
                                 let counts = !matches!(action, Action::CommandBackspace);
                                 if counts && matches!(self.state.overlay, Overlay::Command { .. }) {
-                                    self.apply(Action::KeyAfter(gap));
+                                    self.apply(Action::KeyAfter(gap)).await;
                                 }
-                                self.apply(action);
+                                self.apply(action).await;
                             }
                         }
                         Some(Ok(Event::Resize(_, _))) => {}
@@ -121,11 +121,11 @@ impl Runtime {
                     if matches!(action, Action::Connection(_)) {
                         terminal.clear()?;
                     }
-                    self.apply(action)
+                    self.apply(action).await
                 }
                 _ = tick.tick() => {
                     waited += idle.elapsed();
-                    self.apply(Action::Tick);
+                    self.apply(Action::Tick).await;
                     self.save_settings();
                 }
             }
@@ -134,7 +134,7 @@ impl Runtime {
                 break;
             }
             terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports))?;
-            self.sync_columns();
+            self.sync_columns().await;
         }
         self.save_settings();
         Ok(())
@@ -154,16 +154,30 @@ impl Runtime {
     }
 
     /// Up/down on the artist grid need its width, known only from the last draw.
-    fn sync_columns(&mut self) {
+    async fn sync_columns(&mut self) {
         let cols = self.viewports.artist_cols();
         if cols != self.state.artist_cols {
-            self.apply(Action::ArtistColumns(cols));
+            self.apply(Action::ArtistColumns(cols)).await;
         }
     }
 
-    fn apply(&mut self, action: Action) {
+    async fn apply(&mut self, action: Action) {
         for effect in reduce(&mut self.state, action) {
-            self.spawn(effect);
+            if effect.is_control() {
+                self.control(effect).await;
+            } else {
+                self.spawn(effect);
+            }
+        }
+    }
+
+    /// In place, one after the other: as tasks, two quick presses could reach
+    /// the player in the wrong order. They only hand it a command, so they
+    /// never hold the screen up.
+    async fn control(&self, effect: Effect) {
+        if let Err(e) = dispatch(&effect, &self.api, &self.player).await {
+            tracing::warn!(?effect, %e, "player command failed");
+            let _ = self.tx.send(Action::PortFailed(effect, e.to_string()));
         }
     }
 
