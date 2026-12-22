@@ -22,6 +22,10 @@ pub enum PortError {
     NoDevice,
     #[error("network: {0}")]
     Network(String),
+    /// A short rate limit, worth retrying; `retry_after` in seconds when Spotify
+    /// says. A used-up quota isn't one: that comes as `Http`.
+    #[error("rate limited")]
+    RateLimited { retry_after: Option<u64> },
     /// A non-success Web API response; displays Spotify's own message only.
     #[error("{message}")]
     Http { status: u16, message: String },

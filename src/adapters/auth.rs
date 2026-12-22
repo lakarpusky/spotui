@@ -254,7 +254,7 @@ fn blocked(endpoint: &str, left: Duration) -> PortError {
         0..=5399 => format!("{} minutes", secs.div_ceil(60).max(1)),
         _ => format!("about {} hours", (secs + 1800) / 3600),
     };
-    // No "429" in the message: nothing should retry this.
+    // Not `RateLimited`: nothing should retry this.
     PortError::Http {
         status: 429,
         message: format!(
@@ -374,6 +374,9 @@ impl WebAuth {
     /// Fetch raw bytes from an absolute URL (album art on i.scdn.co — no auth).
     pub async fn get_bytes(&self, url: &str) -> PortResult<Vec<u8>> {
         let resp = self.http.get(url).send().await.map_err(|e| PortError::Network(e.to_string()))?;
+        if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+            return Err(PortError::RateLimited { retry_after: None });
+        }
         if !resp.status().is_success() {
             return Err(PortError::Network(format!("status {}", resp.status().as_u16())));
         }
@@ -433,10 +436,7 @@ impl WebAuth {
                     self.block(&endpoint, secs);
                     return Err(blocked(&endpoint, Duration::from_secs(secs)));
                 }
-                return Err(PortError::Network(match wait {
-                    Some(s) => format!("http error: status code 429, retry after {s}s"),
-                    None => "http error: status code 429".into(),
-                }));
+                return Err(PortError::RateLimited { retry_after: wait });
             }
             if status == StatusCode::NO_CONTENT || status == StatusCode::ACCEPTED {
                 return Ok(serde_json::Value::Null);

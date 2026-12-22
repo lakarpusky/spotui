@@ -19,7 +19,7 @@ use tokio::time;
 
 use crate::adapters::find::read_added;
 use crate::adapters::settings;
-use crate::app::ports::{Player, SpotifyApi, PAGE};
+use crate::app::ports::{Player, PortError, PortResult, SpotifyApi, PAGE};
 use crate::app::settings::Settings;
 use crate::app::state::Overlay;
 use crate::app::{bootstrap_effects, reduce, Action, AppState, Effect};
@@ -41,17 +41,7 @@ fn jitter() -> Duration {
 }
 
 /// What an effect came to: the Action to send, if any, or why it failed.
-type Outcome = Result<Option<Action>, String>;
-
-fn is_rate_limited(outcome: &Outcome) -> bool {
-    matches!(outcome, Err(m) if m.contains("429"))
-}
-
-/// The seconds in a 429 message's "retry after Ns".
-fn retry_after(outcome: &Outcome) -> Option<u64> {
-    let Err(m) = outcome else { return None };
-    m.split("retry after ").nth(1)?.trim_end_matches('s').parse().ok()
-}
+type Outcome = PortResult<Option<Action>>;
 
 fn wait_label(secs: u64) -> String {
     match secs {
@@ -192,9 +182,9 @@ impl Runtime {
             let mut retries = 0;
             loop {
                 let mut outcome = dispatch(&effect, &api, &player).await;
-                if is_rate_limited(&outcome) {
+                if let Err(PortError::RateLimited { retry_after }) = outcome {
                     // Spotify's Retry-After when it sends one, else our backoff.
-                    let wait = retry_after(&outcome).unwrap_or(backoff);
+                    let wait = retry_after.unwrap_or(backoff);
                     gate.penalize(wait).await;
                     // Spotify's guidance: a few retries, then treat it as failed.
                     if retries < MAX_RETRIES && wait <= MAX_RETRY_WAIT {
@@ -209,16 +199,16 @@ impl Runtime {
                         tracing::warn!(?effect, "background call dropped after rate limits");
                         return;
                     }
-                    outcome = Err(format!(
+                    outcome = Err(PortError::Other(format!(
                         "Spotify is limiting how often spotui can call it. Try again in {}.",
                         wait_label(wait)
-                    ));
+                    )));
                 }
                 let action = match outcome {
                     Ok(action) => action,
-                    Err(msg) => {
-                        tracing::warn!(?effect, %msg, "port call failed");
-                        Some(Action::PortFailed(effect, msg))
+                    Err(e) => {
+                        tracing::warn!(?effect, %e, "port call failed");
+                        Some(Action::PortFailed(effect, e.to_string()))
                     }
                 };
                 if let Some(action) = action {
@@ -296,30 +286,23 @@ async fn dispatch(
     }
 }
 
-fn result<T, E: std::fmt::Display>(r: Result<T, E>, ok: impl FnOnce(T) -> Action) -> Outcome {
-    r.map(|v| Some(ok(v))).map_err(|e| e.to_string())
+fn result<T>(r: PortResult<T>, ok: impl FnOnce(T) -> Action) -> Outcome {
+    r.map(|v| Some(ok(v)))
 }
 
 /// Background failures are logged, never shown: they come back as `None`.
-/// A 429 still returns as an error, so `spawn` retries it.
-fn background<T, E: std::fmt::Display>(
-    r: Result<T, E>,
-    effect: &Effect,
-    done: impl FnOnce(Option<T>) -> Action,
-) -> Outcome {
+/// A rate limit still returns as an error, so `spawn` retries it.
+fn background<T>(r: PortResult<T>, effect: &Effect, done: impl FnOnce(Option<T>) -> Action) -> Outcome {
     match r {
         Ok(v) => Ok(Some(done(Some(v)))),
+        Err(e @ PortError::RateLimited { .. }) => Err(e),
         Err(e) => {
-            let msg = e.to_string();
-            if msg.contains("429") {
-                return Err(msg);
-            }
-            tracing::warn!(?effect, %msg, "background call failed");
+            tracing::warn!(?effect, %e, "background call failed");
             Ok(Some(done(None)))
         }
     }
 }
 
-fn fire<E: std::fmt::Display>(r: Result<(), E>) -> Outcome {
-    r.map(|()| None).map_err(|e| e.to_string())
+fn fire(r: PortResult<()>) -> Outcome {
+    r.map(|()| None)
 }
