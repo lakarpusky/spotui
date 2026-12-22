@@ -525,8 +525,7 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
     let total = state.playback.track.as_ref().map(|t| t.duration).unwrap_or_default();
     let total_s = fmt_duration(total);
     let modes = play_modes(&state.playback);
-    // Drawn like the progress bar.
-    let vmeter = gauge(8, f64::from(state.playback.volume) / 100.0, '▬', '▬');
+    let vmeter = volume_line(state.playback.volume);
     // Shuffle/repeat and the volume after the label, the volume ending where
     // the progress bar below does (before the total time).
     let right_w: usize = modes.iter().chain(&vmeter).map(|s| s.content.width()).sum::<usize>() + total_s.len() + 1;
@@ -720,6 +719,18 @@ fn progress_ratio(state: &AppState) -> f64 {
         }
         _ => 0.0,
     }
+}
+
+/// One unbroken line, filled like a slider. Each 5% step (`+`/`-`) is half a
+/// column, so every press shows.
+fn volume_line(volume: u8) -> Vec<Span<'static>> {
+    const COLS: usize = 10;
+    let halves = (usize::from(volume.min(100)) * COLS * 2 + 50) / 100;
+    let (full, half) = (halves / 2, halves % 2);
+    vec![
+        Span::styled("━".repeat(full) + &"╾".repeat(half), theme::green()),
+        Span::styled("─".repeat(COLS - full - half), theme::dim()),
+    ]
 }
 
 fn gauge(width: usize, ratio: f64, fill: char, empty: char) -> Vec<Span<'static>> {
