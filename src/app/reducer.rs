@@ -187,6 +187,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.overlay = Overlay::Command { input: String::new() };
             vec![]
         }
+        ToggleKeys => {
+            state.keys_open = !state.keys_open;
+            vec![]
+        }
         CommandInput(c) => {
             if let Overlay::Command { input } = &mut state.overlay {
                 input.push(c);

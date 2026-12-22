@@ -62,6 +62,7 @@ R           fresh connection to Spotify (logs in again in the browser if the sav
 g           go to the list that's playing (shown as "From …" in the player bar)
 /           search      (Tab switches category, Esc closes)
 :           command     (see below)
+?           show / hide the keys (Esc also closes them)
 Ctrl-C      quit
 ```
 

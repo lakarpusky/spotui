@@ -30,6 +30,7 @@ fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
         Down | Char('j') => Action::MoveSelection(1),
         Enter if key.modifiers.contains(KeyModifiers::CONTROL) => Action::PlaySelection,
         Enter => Action::ActivateSelection,
+        Esc | Backspace if state.keys_open => Action::ToggleKeys,
         Esc | Backspace => Action::Back,
         Char('<') | Char(',') => Action::ResizePane(-2),
         Char('>') | Char('.') => Action::ResizePane(2),
@@ -51,6 +52,7 @@ fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
         Char('g') => Action::GoToPlaying,
         Char('/') => Action::OpenSearch,
         Char(':') => Action::OpenCommand,
+        Char('?') => Action::ToggleKeys,
         _ if ctrl(key, 'c') => Action::Quit,
         _ => return None,
     })

@@ -517,6 +517,8 @@ pub struct AppState {
     pub focus: Pane,
     pub lib_mode: LibraryMode,
     pub overlay: Overlay,
+    /// The floating key panel (`?`). Not modal: every key still works.
+    pub keys_open: bool,
 
     /// Resizable side-pane widths (columns).
     pub lib_width: u16,
@@ -603,6 +605,7 @@ impl AppState {
             focus: Pane::Tracks,
             lib_mode: LibraryMode::Playlists,
             overlay: Overlay::None,
+            keys_open: false,
             lib_width: 26,
             np_width: 36,
             artist_cols: 1,

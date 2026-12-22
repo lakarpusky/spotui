@@ -42,6 +42,8 @@ pub enum Action {
     CommandBackspace,
     SubmitCommand,
     CloseOverlay,
+    /// Show or hide the floating key panel.
+    ToggleKeys,
 
     LoadedPlaylists(Page<Playlist>),
     LoadedArtists(Page<Artist>),

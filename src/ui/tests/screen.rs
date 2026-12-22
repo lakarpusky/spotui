@@ -47,11 +47,30 @@ fn the_bar_says_where_the_song_plays_from_and_g_returns_to_it() {
     s.playing_context = Some(crate::app::model::LIKED_URI.into());
     s.playing_name = Some("Liked Songs".into());
     s.active_context = Some("spotify:album:x".into());
+    s.keys_open = true;
     let out = screen(&s);
     assert!(out.contains("Liked Songs ▸ "), "{out}");
     assert!(out.contains("g Now playing"), "{out}");
 
     // Back on the playing list: no hint needed.
     s.active_context = s.playing_context.clone();
-    assert!(!screen(&s).contains("g Now playing"));
+    assert!(!screen(&s).contains("Now playing"));
+}
+
+#[test]
+fn the_keys_float_only_when_asked_for() {
+    use crate::app::{reduce, Action};
+    let mut s = AppState::new();
+    let closed = screen(&s);
+    assert_eq!(closed.matches("? Keys").count(), 1, "on the main panel only: {closed}");
+    assert!(!closed.contains("Shuffle"));
+
+    reduce(&mut s, Action::ToggleKeys);
+    let open = screen(&s);
+    assert!(open.contains("Shuffle") && !open.contains("MOVE"), "{open}");
+    // Over the list's bottom: the screen keeps every row for the panels.
+    assert!(open.lines().last().is_some_and(|l| l.contains('└')), "{open}");
+
+    reduce(&mut s, Action::ToggleKeys);
+    assert!(!screen(&s).contains("Shuffle"));
 }

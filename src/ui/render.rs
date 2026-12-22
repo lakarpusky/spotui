@@ -19,22 +19,17 @@ use super::text::{cell, column, fmt_duration, or_placeholder, rcell, scroll, tru
 use super::theme;
 
 pub fn draw(f: &mut Frame, state: &AppState, view: &mut Viewports) {
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(6),    // panes
-            Constraint::Length(1), // legend
-        ])
-        .split(f.area());
+    let area = f.area();
+    let list_area = panes(f, area, state, view);
 
-    let list_area = panes(f, rows[0], state, view);
-    legend(f, rows[1], state);
-
-    if let Overlay::Search { .. } = &state.overlay {
-        search_overlay(f, rows[0], state, &mut view.search);
-    }
-    if let Overlay::Command { input } = &state.overlay {
-        command_line(f, rows[1], input);
+    match &state.overlay {
+        Overlay::Search { .. } => search_overlay(f, area, state, &mut view.search),
+        // Over the bottom border, so it takes no row of its own.
+        Overlay::Command { input } => {
+            command_line(f, Rect { y: area.bottom().saturating_sub(1), height: 1.min(area.height), ..area }, input)
+        }
+        Overlay::None if state.keys_open => key_panel(f, list_area, state),
+        Overlay::None => {}
     }
     // Drawn last so it floats over the list and any overlay.
     if let Some(msg) = connection_notice(state).or(state.last_error.as_deref()) {
@@ -240,7 +235,8 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
             format!("[2] {} · {} tracks · {}{}{}", list_name(state), total, dur, suffix, loading)
         }
     };
-    let block = pane_block(&title, focused).padding(Padding::horizontal(1));
+    let hint = Line::from(vec![Span::raw(" "), Span::styled("?", theme::amber()), Span::styled(" Keys ", theme::dim())]);
+    let block = pane_block(&title, focused).padding(Padding::horizontal(1)).title_bottom(hint.right_aligned());
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -542,44 +538,41 @@ fn key_hint(key: &'static str, desc: &'static str) -> [Span<'static>; 4] {
     [Span::styled(key, theme::amber()), Span::raw(" "), Span::styled(desc, theme::dim()), Span::raw("  ")]
 }
 
-fn legend(f: &mut Frame, area: Rect, state: &AppState) {
-    let mut l = Vec::new();
-    // Going back leads, so it's never cut off on a narrow terminal.
-    if !state.back.is_empty() {
-        l.extend(key_hint("Esc", "Back"));
-    }
-    // While the playing list isn't the one on screen.
-    let playing_shown = matches!(state.view, crate::app::state::View::Tracks)
+/// The legend's keys: (key, action).
+fn legend_keys(state: &AppState) -> Vec<(&'static str, &'static str)> {
+    let on_artist = state.focus == Pane::Tracks && matches!(state.view, View::Artist(_));
+    let playing_shown = matches!(state.view, View::Tracks)
         && state.active_context.is_some()
         && state.active_context == state.playing_context;
+
+    let mut keys = Vec::new();
+    if !state.back.is_empty() {
+        keys.push(("Esc", "Back"));
+    }
     if state.playing_context.is_some() && !playing_shown {
-        l.extend(key_hint("g", "Now playing"));
+        keys.push(("g", "Now playing"));
     }
-    // Resize's place goes to Reconnect while offline.
-    let (k7, v7) =
-        if matches!(state.connection, Connection::Offline(_)) { ("R", "Reconnect") } else { ("</>", "Resize") };
-    let on_artist = state.focus == Pane::Tracks && matches!(state.view, View::Artist(_));
-    // One entry per action (arrow keys need none); a key pair shares one only
-    // when it's the same action both ways (n/p, +/-, </>).
     if on_artist {
-        l.extend(key_hint("⏎", "Open"));
-        l.extend(key_hint("^⏎", "Play"));
+        keys.extend([("⏎", "Open"), ("^⏎", "Play")]);
     } else {
-        l.extend(key_hint("⏎", "Play"));
+        keys.push(("⏎", "Play"));
     }
-    for (k, v) in [
-        ("␣", "Pause"),
-        ("n/p", "Skip"),
-        ("s", "Shuffle"),
-        ("r", "Repeat"),
-        ("+/-", "Volume"),
-        (k7, v7),
-        ("/", "Search"),
-        (":", "Commands"),
-    ] {
-        l.extend(key_hint(k, v));
+    keys.extend([("␣", "Pause"), ("n/p", "Skip"), ("s", "Shuffle"), ("r", "Repeat"), ("+/-", "Volume")]);
+    // Resize's place goes to Reconnect while offline.
+    keys.push(if matches!(state.connection, Connection::Offline(_)) { ("R", "Reconnect") } else { ("</>", "Resize") });
+    keys.extend([("/", "Search"), (":", "Commands")]);
+    keys
+}
+
+/// The legend (`?`): one line over the bottom of `area`.
+fn key_panel(f: &mut Frame, area: Rect, state: &AppState) {
+    if area.height == 0 {
+        return;
     }
-    f.render_widget(Paragraph::new(Line::from(l)).alignment(Alignment::Center), area);
+    let line: Vec<Span> = legend_keys(state).into_iter().flat_map(|(k, d)| key_hint(k, d)).collect();
+    let rect = Rect { y: area.bottom() - 1, height: 1, ..area };
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(Line::from(line)).alignment(Alignment::Center), rect);
 }
 
 fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usize) {
