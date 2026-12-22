@@ -37,20 +37,26 @@ pub fn draw(f: &mut Frame, state: &AppState, view: &mut Viewports) {
     if let Some((_, prompt)) = &state.confirm {
         // Over anything else: Enter mustn't confirm what isn't on screen.
         toast(f, list_area, "⚠", prompt, theme::amber());
-    } else if let Some(msg) = connection_notice(state).or(state.last_error.as_deref()) {
-        toast(f, list_area, "⚠", msg, theme::amber());
+    } else if let Some(msg) = connection_notice(state).or_else(|| state.last_error.clone()) {
+        toast(f, list_area, "⚠", &msg, theme::amber());
     } else if let Some((icon, msg)) = &state.notice {
         toast(f, list_area, icon, msg, theme::green());
     }
 }
 
 /// Stays up until the stream is back, over any other error.
-fn connection_notice(state: &AppState) -> Option<&str> {
-    match &state.connection {
-        Connection::Online => None,
-        Connection::Reconnecting => Some("Lost the connection to Spotify. Reconnecting…"),
-        Connection::Offline(why) => Some(why),
-    }
+fn connection_notice(state: &AppState) -> Option<String> {
+    let wait = state.reconnect_wait().map(|left| left.as_secs() + 1);
+    Some(match (&state.connection, wait) {
+        (Connection::Online, _) => return None,
+        (Connection::Reconnecting, _) => "Lost the connection to Spotify. Reconnecting…".into(),
+        (Connection::LoggingIn, Some(_)) => "Log in to Spotify in your browser.".into(),
+        (Connection::LoggingIn, None) => {
+            "Log in to Spotify in your browser. If you closed the page, press R to open it again.".into()
+        }
+        (Connection::Offline(why), Some(secs)) => format!("{why} You can press R again in {secs}s."),
+        (Connection::Offline(why), None) => why.clone(),
+    })
 }
 
 /// Draws both panes and returns the track list's area.
@@ -650,8 +656,8 @@ fn legend_keys(state: &AppState) -> Vec<(&'static str, &'static str)> {
         keys.push(("⏎", "Play"));
     }
     keys.extend([("␣", "Pause"), ("n/p", "Skip"), ("s", "Shuffle"), ("r", "Repeat"), ("+/-", "Volume")]);
-    // Resize's place goes to Reconnect while offline.
-    keys.push(if matches!(state.connection, Connection::Offline(_)) { ("R", "Reconnect") } else { ("</>", "Resize") });
+    // Resize's place goes to Reconnect while that can help.
+    keys.push(if state.can_reconnect() { ("R", "Reconnect") } else { ("</>", "Resize") });
     keys.extend([("/", "Search"), (":", "Commands")]);
     keys
 }

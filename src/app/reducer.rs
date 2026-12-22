@@ -390,6 +390,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             let current = state.playback.track.as_ref().is_some_and(|t| t.uri == uri);
             if current && state.deck != Deck::Empty {
                 state.deck = Deck::Loaded;
+                state.stream_failing = false;
                 state.playback.progress = position;
                 state.last_sync = Instant::now();
             }
@@ -397,7 +398,16 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         PreloadNext => preload_next(state),
         Connection(c) => connection_changed(state, c),
-        Reconnect => vec![Effect::Reconnect],
+        Reconnect if !state.needs_reconnect() => vec![],
+        Reconnect => {
+            if let Some(left) = state.reconnect_wait() {
+                return fail(state, &format!("You can reconnect again in {}s.", left.as_secs() + 1));
+            }
+            state.reconnected_at = Some(Instant::now());
+            // At once, so pressing it again can't start another.
+            connection_changed(state, model::Connection::Reconnecting);
+            vec![Effect::Reconnect]
+        }
         // The stream is down: failures are expected, and nothing should skip.
         PlaybackFailed(..) if state.connection != model::Connection::Online => vec![],
         // The next song couldn't be made ready, or one skipped since: this one plays on.
@@ -418,6 +428,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                     return advance(state);
                 }
                 state.failed_in_row = 0;
+                state.stream_failing = true;
                 set_error(
                     state,
                     "Several tracks in a row couldn't play. Check your connection, press R for a fresh connection to Spotify, then play a track again.".into(),
@@ -649,6 +660,7 @@ fn connection_changed(state: &mut AppState, c: Connection) -> Vec<Effect> {
         state.playback.is_playing = false;
     }
     let back_online = !was_online && c == Connection::Online;
+    state.stream_failing = false;
     state.connection = c;
     if !back_online {
         return vec![];

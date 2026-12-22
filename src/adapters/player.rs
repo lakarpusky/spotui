@@ -59,6 +59,8 @@ pub struct Controller {
     needs_login: AtomicBool,
     /// R again: drop the browser login that's waiting for one started over.
     login_again: tokio::sync::Notify,
+    /// It was dropped, and the one started over reports from here on.
+    starting_over: AtomicBool,
     tx: UnboundedSender<Action>,
 }
 
@@ -122,11 +124,12 @@ impl Controller {
     /// Up to `LOGIN_WAIT`, or until R asks again: the page may have been closed,
     /// and librespot would wait for it forever.
     async fn browser_login(&self) -> Result<String> {
+        self.report(Connection::LoggingIn);
         let login = keymaster_login();
         tokio::pin!(login);
         tokio::select! {
             token = &mut login => return token,
-            _ = self.login_again.notified() => {}
+            _ = self.login_again.notified() => self.starting_over.store(true, Relaxed),
             _ = tokio::time::sleep(LOGIN_WAIT) => {}
         }
         // Only a connection ends its wait, and until then its port is taken.
@@ -234,6 +237,7 @@ pub async fn start(
         gave_up: AtomicBool::new(false),
         needs_login: AtomicBool::new(false),
         login_again: tokio::sync::Notify::new(),
+        starting_over: AtomicBool::new(false),
         tx,
     });
     watch_connection(&controller);
@@ -340,7 +344,9 @@ impl Player for Controller {
             Ok(()) => self.report(Connection::Online),
             Err(why) => {
                 self.gave_up.store(true, Relaxed);
-                self.report(Connection::Offline(why));
+                if !self.starting_over.swap(false, Relaxed) {
+                    self.report(Connection::Offline(why));
+                }
             }
         }
         Ok(())

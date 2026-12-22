@@ -433,3 +433,38 @@ fn the_bar_moves_with_the_sound_not_with_the_key() {
     s.last_sync -= Duration::from_secs(4);
     assert_eq!(s.display_progress().as_secs(), 5);
 }
+
+#[test]
+fn r_reconnects_only_when_it_can_help_and_every_30_seconds() {
+    let presses = |s: &mut AppState| (0..20).map(|_| reduce(s, Action::Reconnect).len()).sum::<usize>();
+    let wait = |s: &mut AppState| s.reconnected_at = s.reconnected_at.map(|at| at - AppState::RECONNECT_EVERY);
+    let failing = |s: &mut AppState| (0..3).for_each(|_| drop(fail_current(s)));
+    let offline = || Action::Connection(Connection::Offline("no network".into()));
+    let mut s = state_with(9, 9, 0);
+    assert_eq!(presses(&mut s), 0, "all is well");
+    reduce(&mut s, Action::Connection(Connection::Reconnecting));
+    assert_eq!(presses(&mut s), 0, "already reconnecting");
+
+    reduce(&mut s, offline());
+    assert_eq!(presses(&mut s), 1, "the first goes at once");
+    for state in [offline(), Action::Connection(Connection::LoggingIn)] {
+        reduce(&mut s, state);
+        assert_eq!(presses(&mut s), 0, "too soon after the last one");
+        wait(&mut s);
+        assert_eq!(presses(&mut s), 1, "30 s later");
+    }
+
+    reduce(&mut s, Action::Connection(Connection::Online));
+    wait(&mut s);
+    assert_eq!(presses(&mut s), 0, "back online");
+    failing(&mut s);
+    assert_eq!(presses(&mut s), 1, "online, but nothing plays");
+    reduce(&mut s, Action::Connection(Connection::Online));
+    failing(&mut s);
+    assert_eq!(presses(&mut s), 0, "too soon here too");
+    wait(&mut s);
+    reduce(&mut s, Action::Next);
+    let playing = s.playback.track.as_ref().unwrap().uri.clone();
+    reduce(&mut s, Action::PlayerAt(playing, Duration::ZERO));
+    assert_eq!(presses(&mut s), 0, "songs play again");
+}

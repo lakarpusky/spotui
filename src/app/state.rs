@@ -665,6 +665,10 @@ pub struct AppState {
     pub failed_in_row: u8,
     pub deck: Deck,
     pub connection: Connection,
+    /// When R last went out.
+    pub reconnected_at: Option<Instant>,
+    /// Songs keep failing though the connection looks fine.
+    pub stream_failing: bool,
     /// Play once the stream is back: it was playing when it dropped, or a
     /// track was started meanwhile.
     pub resume_on_reconnect: bool,
@@ -756,6 +760,8 @@ impl AppState {
             playing_name: None,
             deck: Deck::Empty,
             connection: Connection::Online,
+            reconnected_at: None,
+            stream_failing: false,
             resume_on_reconnect: false,
             cover_cache: HashMap::new(),
             cover_order: VecDeque::new(),
@@ -882,6 +888,28 @@ impl AppState {
             return self.tracks.items.first().map(|t| t.album.clone()).filter(|a| !a.is_empty());
         }
         None
+    }
+
+    /// A fresh connection can help, and none is on its way.
+    pub fn needs_reconnect(&self) -> bool {
+        match self.connection {
+            Connection::Online => self.stream_failing,
+            Connection::Reconnecting => false,
+            Connection::LoggingIn | Connection::Offline(_) => true,
+        }
+    }
+
+    /// Between two R, however the first one went.
+    pub const RECONNECT_EVERY: Duration = Duration::from_secs(30);
+
+    /// How long until R may be used again; `None` when it may.
+    pub fn reconnect_wait(&self) -> Option<Duration> {
+        let left = Self::RECONNECT_EVERY.checked_sub(self.reconnected_at?.elapsed())?;
+        Some(left).filter(|left| !left.is_zero())
+    }
+
+    pub fn can_reconnect(&self) -> bool {
+        self.needs_reconnect() && self.reconnect_wait().is_none()
     }
 
     /// Progress to show = last known progress + time since the last push while

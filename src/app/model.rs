@@ -187,6 +187,8 @@ pub enum Connection {
     Online,
     /// It dropped; automatic attempts are running.
     Reconnecting,
+    /// The browser is open for a new login.
+    LoggingIn,
     /// The attempts failed. Why, and what to do, for the user.
     Offline(String),
 }
