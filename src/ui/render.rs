@@ -1,7 +1,6 @@
 //! Pure draw: `AppState` -> ratatui frame. No logic, no mutation. Each region
 //! is its own small function so the layout stays readable.
 
-
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -14,7 +13,9 @@ use crate::app::settings::{Quality, Row, SettingsPage};
 use crate::app::state::{ArtistPage, LibraryMode, Overlay, Paged, Pane, View};
 use crate::app::AppState;
 
-use super::labels::{album_info, catalog_label, empty_filter_label, filter_label, list_name, play_modes, playlist_info, release_type};
+use super::labels::{
+    album_info, catalog_label, empty_filter_label, filter_label, list_name, play_modes, playlist_info, release_type,
+};
 use super::text::{cell, column, fmt_duration, or_placeholder, rcell, scroll, truncate, wrap};
 
 use super::theme;
@@ -56,10 +57,7 @@ fn connection_notice(state: &AppState) -> Option<&str> {
 fn panes(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> Rect {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(state.lib_width),
-            Constraint::Min(20),
-        ])
+        .constraints([Constraint::Length(state.lib_width), Constraint::Min(20)])
         .split(area);
 
     library_pane(f, cols[0], state, &mut view.library);
@@ -166,18 +164,10 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
     // Hint, separator, then the scrolling list — aligned with the tracks header.
     let hint_area = Rect { x: inner.x, y: inner.y, width: inner.width, height: 1 };
     let sep_area = Rect { x: inner.x, y: inner.y + 1, width: inner.width, height: 1 };
-    let list_area = Rect {
-        x: inner.x,
-        y: inner.y + 2,
-        width: inner.width,
-        height: inner.height.saturating_sub(2),
-    };
+    let list_area = Rect { x: inner.x, y: inner.y + 2, width: inner.width, height: inner.height.saturating_sub(2) };
     let list_h = list_area.height as usize;
     f.render_widget(Paragraph::new(hint), hint_area);
-    f.render_widget(
-        Paragraph::new(Line::from(Span::styled("─".repeat(inner.width as usize), theme::dim()))),
-        sep_area,
-    );
+    f.render_widget(Paragraph::new(Line::from(Span::styled("─".repeat(inner.width as usize), theme::dim()))), sep_area);
 
     let open = open_item(state);
     let row_h = 3usize;
@@ -215,7 +205,10 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
                 let p = &state.playlists.items[i];
                 let style = library_row_style(focused, sel, open == Some(p.uri.as_str()));
                 lines.push(Line::from(Span::styled(p.name.clone(), style)));
-                lines.push(Line::from(Span::styled(playlist_info(p, state.playlist_lengths.get(&p.uri).copied().flatten()), theme::dim())));
+                lines.push(Line::from(Span::styled(
+                    playlist_info(p, state.playlist_lengths.get(&p.uri).copied().flatten()),
+                    theme::dim(),
+                )));
                 lines.push(divider());
             }
             (state.playlists.loading, state.playlists.has_more(), nothing_in(&state.playlists, "No playlists"))
@@ -263,11 +256,16 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
             let dur = fmt_duration(state.tracks_duration);
             let suffix = if state.tracks.has_more() { "+" } else { "" };
             let loading = if state.tracks.loading { " · loading…" } else { "" };
-            let filter = if state.tracks_filter.is_empty() { String::new() } else { format!(" · “{}”", state.tracks_filter) };
+            let filter = if state.tracks_filter.is_empty() {
+                String::new()
+            } else {
+                format!(" · “{}”", state.tracks_filter)
+            };
             format!("[2] {} · {} tracks · {}{}{}{}", list_name(state), total, dur, suffix, filter, loading)
         }
     };
-    let hint = Line::from(vec![Span::raw(" "), Span::styled("?", theme::amber()), Span::styled(" Keys ", theme::dim())]);
+    let hint =
+        Line::from(vec![Span::raw(" "), Span::styled("?", theme::amber()), Span::styled(" Keys ", theme::dim())]);
     let block = pane_block(&title, focused).padding(Padding::horizontal(1)).title_bottom(hint.right_aligned());
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -296,44 +294,41 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
     const NAME_W: usize = 17;
     let choice = |text: &'static str, on: bool| Span::styled(text, if on { theme::green() } else { theme::dim() });
     let dot = || Span::styled(" · ", theme::dim());
-    let rows = Row::ALL
-        .iter()
-        .enumerate()
-        .map(|(i, row)| {
-            let (name, value) = match row {
-                Row::Shuffle => {
-                    let on = state.playback.shuffle;
-                    ("Shuffle", vec![choice(if on { "on" } else { "off" }, on)])
-                }
-                Row::Repeat => {
-                    let is = |mode| state.playback.repeat == mode;
-                    let modes = vec![
-                        choice("off", is(RepeatMode::Off)),
-                        dot(),
-                        choice("list", is(RepeatMode::Context)),
-                        dot(),
-                        choice("song", is(RepeatMode::Track)),
-                    ];
-                    ("Repeat", modes)
-                }
-                Row::LibraryWidth => ("Library width", vec![Span::styled(state.lib_width.to_string(), theme::green())]),
-                Row::Quality => {
-                    let is = |quality| state.quality == quality;
-                    let rates = vec![
-                        choice("160", is(Quality::Kbps160)),
-                        dot(),
-                        choice("320", is(Quality::Kbps320)),
-                        Span::styled(" kbps", theme::dim()),
-                    ];
-                    ("Audio quality", rates)
-                }
-            };
-            let cursor = state.focus == Pane::Tracks && i == page.selected;
-            let style = if cursor { theme::selected() } else { theme::white() };
-            let mut spans = vec![Span::styled(cell(name, NAME_W), style)];
-            spans.extend(value);
-            Line::from(spans)
-        });
+    let rows = Row::ALL.iter().enumerate().map(|(i, row)| {
+        let (name, value) = match row {
+            Row::Shuffle => {
+                let on = state.playback.shuffle;
+                ("Shuffle", vec![choice(if on { "on" } else { "off" }, on)])
+            }
+            Row::Repeat => {
+                let is = |mode| state.playback.repeat == mode;
+                let modes = vec![
+                    choice("off", is(RepeatMode::Off)),
+                    dot(),
+                    choice("list", is(RepeatMode::Context)),
+                    dot(),
+                    choice("song", is(RepeatMode::Track)),
+                ];
+                ("Repeat", modes)
+            }
+            Row::LibraryWidth => ("Library width", vec![Span::styled(state.lib_width.to_string(), theme::green())]),
+            Row::Quality => {
+                let is = |quality| state.quality == quality;
+                let rates = vec![
+                    choice("160", is(Quality::Kbps160)),
+                    dot(),
+                    choice("320", is(Quality::Kbps320)),
+                    Span::styled(" kbps", theme::dim()),
+                ];
+                ("Audio quality", rates)
+            }
+        };
+        let cursor = state.focus == Pane::Tracks && i == page.selected;
+        let style = if cursor { theme::selected() } else { theme::white() };
+        let mut spans = vec![Span::styled(cell(name, NAME_W), style)];
+        spans.extend(value);
+        Line::from(spans)
+    });
     let lines: Vec<Line> = std::iter::once(Line::from("")).chain(rows).collect();
     f.render_widget(Paragraph::new(lines), area);
 }
@@ -555,9 +550,7 @@ fn cover_lines(cover: &Cover, cols: usize, rows: usize) -> Vec<Vec<Span<'static>
 }
 
 fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
-    let block = Block::default()
-        .borders(Borders::TOP)
-        .border_style(theme::border(false));
+    let block = Block::default().borders(Borders::TOP).border_style(theme::border(false));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -617,7 +610,10 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
 fn up_next(from: Option<&str>, next: &str, budget: usize) -> Vec<Span<'static>> {
     const SEP: &str = " ▸ ";
     let Some(from) = from else {
-        return vec![Span::styled("▸ ", theme::dim()), Span::styled(truncate(next, budget.saturating_sub(2)), theme::dim())];
+        return vec![
+            Span::styled("▸ ", theme::dim()),
+            Span::styled(truncate(next, budget.saturating_sub(2)), theme::dim()),
+        ];
     };
     let sep_w = SEP.width();
     let next_w = next.width().min(budget.saturating_sub(sep_w) / 2).max(1);
@@ -673,7 +669,9 @@ fn key_panel(f: &mut Frame, area: Rect, state: &AppState) {
 }
 
 fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usize) {
-    let Overlay::Search { query, category, results, selected, total, fetched, loading_more } = &state.overlay else { return };
+    let Overlay::Search { query, category, results, selected, total, fetched, loading_more } = &state.overlay else {
+        return;
+    };
     f.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -683,15 +681,17 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usiz
     f.render_widget(block, area);
 
     let mut lines = vec![
-        Line::from(vec![
-            Span::styled("/ ", theme::green_bold()),
-            Span::styled(query.clone(), theme::white()),
-            Span::styled("▊", theme::green()),
-            Span::raw("    "),
-        ]
-        .into_iter()
-        .chain(key_hint("Tab", category_label(*category)))
-        .collect::<Vec<_>>()),
+        Line::from(
+            vec![
+                Span::styled("/ ", theme::green_bold()),
+                Span::styled(query.clone(), theme::white()),
+                Span::styled("▊", theme::green()),
+                Span::raw("    "),
+            ]
+            .into_iter()
+            .chain(key_hint("Tab", category_label(*category)))
+            .collect::<Vec<_>>(),
+        ),
         Line::from(""),
     ];
 
@@ -716,15 +716,17 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usiz
             let max = inner.height.saturating_sub(4) as usize;
             let start = scroll(offset, *selected, res.len(), max);
             let rows: Vec<(usize, String)> = match res {
-                SearchResults::Tracks(v) => v.iter().enumerate().map(|(i, t)| {
-                    (i, format!("{} — {}", truncate(&t.title, 50), truncate(&t.artist_line(), 40)))
-                }).collect(),
-                SearchResults::Artists(v) => v.iter().enumerate().map(|(i, a)| {
-                    (i, a.name.clone())
-                }).collect(),
-                SearchResults::Albums(v) => v.iter().enumerate().map(|(i, a)| {
-                    (i, format!("{} — {}", truncate(&a.name, 40), truncate(&a.artist, 30)))
-                }).collect(),
+                SearchResults::Tracks(v) => v
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (i, format!("{} — {}", truncate(&t.title, 50), truncate(&t.artist_line(), 40))))
+                    .collect(),
+                SearchResults::Artists(v) => v.iter().enumerate().map(|(i, a)| (i, a.name.clone())).collect(),
+                SearchResults::Albums(v) => v
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| (i, format!("{} — {}", truncate(&a.name, 40), truncate(&a.artist, 30))))
+                    .collect(),
             };
             for (i, text) in rows.into_iter().skip(start).take(max) {
                 let style = if i == *selected { theme::selected() } else { theme::white() };
@@ -741,9 +743,7 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usiz
         Loadable::Failed => lines.push(Line::from(Span::styled("search failed", theme::amber()))),
         // Typing: the query hasn't gone out yet, so there's nothing to show.
         Loadable::NotLoaded if state.search_due.is_some() => {}
-        _ if query.trim().len() >= 2 => {
-            lines.push(Line::from(Span::styled("Enter to search", theme::dim())))
-        }
+        _ if query.trim().len() >= 2 => lines.push(Line::from(Span::styled("Enter to search", theme::dim()))),
         _ => lines.push(Line::from(Span::styled("type to search", theme::dim()))),
     }
 
@@ -783,9 +783,7 @@ impl Viewports {
 
 fn progress_ratio(state: &AppState) -> f64 {
     match &state.playback.track {
-        Some(t) if !t.duration.is_zero() => {
-            state.display_progress().as_secs_f64() / t.duration.as_secs_f64()
-        }
+        Some(t) if !t.duration.is_zero() => state.display_progress().as_secs_f64() / t.duration.as_secs_f64(),
         _ => 0.0,
     }
 }

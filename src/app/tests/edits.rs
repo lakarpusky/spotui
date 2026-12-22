@@ -15,10 +15,19 @@ fn edits(fx: &[Effect]) -> Vec<&Edit> {
 /// Playlist P open with tracks 0..3, track 1 picked; Liked Songs (`liked`) cached.
 fn in_playlist(liked: &[usize]) -> AppState {
     let mut s = AppState::new();
-    let liked_list = Paged { items: liked.iter().map(|&i| track(i)).collect(), total: liked.len() as u32, ..Default::default() };
+    let liked_list =
+        Paged { items: liked.iter().map(|&i| track(i)).collect(), total: liked.len() as u32, ..Default::default() };
     s.track_cache.put(model::LIKED_URI, &liked_list, Duration::ZERO, true);
     s.playlists.absorb(page(vec![Playlist { name: "Mix".into(), track_count: 3, ..playlist(P) }], 1));
-    s.playlists.items.insert(0, Playlist { uri: model::LIKED_URI.into(), name: "Liked Songs".into(), track_count: liked.len() as u32, owned: true });
+    s.playlists.items.insert(
+        0,
+        Playlist {
+            uri: model::LIKED_URI.into(),
+            name: "Liked Songs".into(),
+            track_count: liked.len() as u32,
+            owned: true,
+        },
+    );
     s.active_context = Some(P.into());
     s.tracks.absorb(page((0..3).map(track).collect(), 3));
     s.tracks.selected = 1;
@@ -220,7 +229,10 @@ fn an_album_nothing_here_knows_is_checked_first_and_goes_only_if_saved() {
         (edits(&fx).len(), s)
     };
     assert_eq!(checked(Some(true)).0, 1);
-    for (answer, why) in [(Some(false), "“a” isn't in your albums, so there's nothing to remove."), (None, "Couldn't check your library, so nothing was removed. Try again.")] {
+    for (answer, why) in [
+        (Some(false), "“a” isn't in your albums, so there's nothing to remove."),
+        (None, "Couldn't check your library, so nothing was removed. Try again."),
+    ] {
         let (sent, s) = checked(answer);
         assert_eq!((sent, s.last_error.as_deref(), s.changing), (0, Some(why), false));
     }
@@ -241,7 +253,8 @@ fn an_album_nothing_here_knows_is_checked_first_and_goes_only_if_saved() {
 /// cursor on a song of Mix, which is none of them.
 fn all_loaded() -> AppState {
     let mut s = in_playlist(&[1, 5]);
-    let by = |uri: &str, name: &str, artist: &str| model::Album { name: name.into(), artist: artist.into(), ..album(uri) };
+    let by =
+        |uri: &str, name: &str, artist: &str| model::Album { name: name.into(), artist: artist.into(), ..album(uri) };
     s.albums.absorb(page(vec![by("a", "Lemonade", "Beyoncé"), by("b", "Hits", "Queen"), by("c", "hits", "Abba")], 3));
     s.artists.absorb(page(vec![artist("spotify:artist:x")], 1));
     s
@@ -275,7 +288,10 @@ fn a_name_not_found_or_shared_removes_nothing_and_says_so() {
         ("remove song:t2", "“t2” isn't in Liked Songs, so there's nothing to remove."),
         ("remove song:t5 in:Mix", "“t5” isn't in Mix, so there's nothing to remove."),
         ("remove song:t5 in:Nope", "No playlist named “Nope”."),
-        ("remove album:hits", "2 in your albums are named “hits” (by Queen; Abba). Put the cursor on one in the library, then :remove."),
+        (
+            "remove album:hits",
+            "2 in your albums are named “hits” (by Queen; Abba). Put the cursor on one in the library, then :remove.",
+        ),
         ("remove album:", "Usage: :remove album:<name>"),
         ("remove song: in:Mix", "Usage: :remove song:<name>, or song:<name> in:<playlist>"),
         ("remove song:t1 in:", "Usage: :remove song:<name>, or song:<name> in:<playlist>"),
@@ -425,7 +441,6 @@ fn add_puts_the_song_under_the_cursor_in_the_named_playlist() {
     assert_eq!(s.playlists.items.iter().find(|p| p.uri == "chill").map(|p| p.track_count), Some(1));
     assert_eq!(s.playlist_lengths.get("chill"), Some(&Some(Duration::from_secs(300))), "no call to read it again");
     assert_eq!(s.notice, Some(("+", "Added “t1” to Chill".into())));
-
 }
 
 #[test]
@@ -467,7 +482,10 @@ fn a_batch_of_any_length_sends_one_change_with_no_wait_to_outlast() {
             }
         }
         assert_eq!(sent, 1, "{gaps:?}");
-        assert_eq!(s.last_error.as_deref(), Some("Only the first command of a batch is sent. Type the next one by hand."));
+        assert_eq!(
+            s.last_error.as_deref(),
+            Some("Only the first command of a batch is sent. Type the next one by hand.")
+        );
     }
 }
 
@@ -535,7 +553,16 @@ fn save_takes_the_open_album_and_saving_twice_costs_nothing() {
     let a = a.clone();
     assert_eq!(a.uri, "spotify:album:a");
 
-    s.albums.absorb(page(vec![model::Album { uri: "spotify:album:b".into(), name: "B".into(), artist: String::new(), cover_url: None, track_count: None }], 1));
+    s.albums.absorb(page(
+        vec![model::Album {
+            uri: "spotify:album:b".into(),
+            name: "B".into(),
+            artist: String::new(),
+            cover_url: None,
+            track_count: None,
+        }],
+        1,
+    ));
     reduce(&mut s, Action::Edited(Edit::Save(a)));
     assert_eq!(s.albums.items[0].uri, "spotify:album:a", "at the top, like Spotify's recent first");
     assert_eq!(s.albums.selected, 1, "the cursor stays on its album");
@@ -600,9 +627,8 @@ fn a_failed_edit_can_be_sent_again() {
 #[test]
 fn a_run_of_different_changes_sends_only_the_first() {
     let mut s = with_playlists();
-    let calls = |fx: Vec<Effect>| {
-        fx.iter().filter(|e| matches!(e, Effect::Edit(_) | Effect::CreatePlaylist { .. })).count()
-    };
+    let calls =
+        |fx: Vec<Effect>| fx.iter().filter(|e| matches!(e, Effect::Edit(_) | Effect::CreatePlaylist { .. })).count();
     assert_eq!(calls(command(&mut s, "new Trip")), 1);
     for line in ["new Trip 2", "like", "save", "follow", "add rock", "remove", "remove chill"] {
         assert_eq!(calls(command(&mut s, line)), 0, ":{line} while :new is on its way");

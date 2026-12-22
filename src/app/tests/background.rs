@@ -21,9 +21,11 @@ fn playlist_length_pages_through_then_caches() {
     let mut s = AppState::new();
     reduce(&mut s, Action::LoadedPlaylists(page(vec![playlist("a"), playlist("b")], 2)));
     reduce(&mut s, Action::Tick);
-    let fx = reduce(&mut s, Action::LoadedPlaylistLengths { uri: "a".into(), offset: 0, page: lengths(150, 100, 1000) });
+    let fx =
+        reduce(&mut s, Action::LoadedPlaylistLengths { uri: "a".into(), offset: 0, page: lengths(150, 100, 1000) });
     assert!(matches!(fx.as_slice(), [Effect::FetchPlaylistLengths { uri, offset: 100 }] if uri == "a"));
-    let fx = reduce(&mut s, Action::LoadedPlaylistLengths { uri: "a".into(), offset: 100, page: lengths(150, 50, 500) });
+    let fx =
+        reduce(&mut s, Action::LoadedPlaylistLengths { uri: "a".into(), offset: 100, page: lengths(150, 50, 500) });
     assert_eq!(s.playlists.items[0].track_count, 150);
     assert_eq!(s.playlist_lengths.get("a"), Some(&Some(Duration::from_secs(1500))));
     assert!(matches!(fx.as_slice(), [Effect::FetchPlaylistLengths { uri, offset: 0 }] if uri == "b"));
@@ -32,7 +34,9 @@ fn playlist_length_pages_through_then_caches() {
     reduce(&mut s, Action::LoadedPlaylistLengths { uri: "b".into(), offset: 0, page: None });
     assert!(reduce(&mut s, Action::Tick).is_empty());
     s.playlist_lengths.age("b", Duration::from_secs(25 * 3600));
-    assert!(matches!(reduce(&mut s, Action::Tick).as_slice(), [Effect::FetchPlaylistLengths { uri, .. }] if uri == "b"));
+    assert!(
+        matches!(reduce(&mut s, Action::Tick).as_slice(), [Effect::FetchPlaylistLengths { uri, .. }] if uri == "b")
+    );
 }
 
 #[test]
@@ -40,7 +44,8 @@ fn very_long_playlists_skip_the_length() {
     let mut s = AppState::new();
     reduce(&mut s, Action::LoadedPlaylists(page(vec![playlist("a")], 1)));
     reduce(&mut s, Action::Tick);
-    let fx = reduce(&mut s, Action::LoadedPlaylistLengths { uri: "a".into(), offset: 0, page: lengths(5000, 100, 1000) });
+    let fx =
+        reduce(&mut s, Action::LoadedPlaylistLengths { uri: "a".into(), offset: 0, page: lengths(5000, 100, 1000) });
     assert!(fx.is_empty());
     assert_eq!(s.playlists.items[0].track_count, 5000);
     assert_eq!(s.playlist_lengths.get("a"), Some(&None));
@@ -52,7 +57,9 @@ fn background_works_near_the_cursor_only() {
     let items = (0..100).map(|i| playlist(&format!("p{i}"))).collect();
     s.playlists.absorb(page(items, 100));
     s.playlists.selected = 60;
-    assert!(matches!(reduce(&mut s, Action::Tick).as_slice(), [Effect::FetchPlaylistLengths { uri, .. }] if uri == "p60"));
+    assert!(
+        matches!(reduce(&mut s, Action::Tick).as_slice(), [Effect::FetchPlaylistLengths { uri, .. }] if uri == "p60")
+    );
     // With the rows around the cursor cached, the rest of the list is left alone.
     for i in 35..=85 {
         s.playlist_lengths.put(&format!("p{i}"), None);

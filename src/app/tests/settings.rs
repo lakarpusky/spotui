@@ -59,12 +59,7 @@ fn what_changes_is_what_gets_saved() {
         reduce(&mut s, Action::MoveAcross(change));
         reduce(&mut s, Action::MoveSelection(1));
     }
-    let saved = Settings {
-        volume: 35,
-        shuffle: true,
-        repeat: RepeatMode::Track,
-        lib_width: 28,
-        quality: Quality::Kbps320,
-    };
+    let saved =
+        Settings { volume: 35, shuffle: true, repeat: RepeatMode::Track, lib_width: 28, quality: Quality::Kbps320 };
     assert_eq!(s.settings(), saved);
 }

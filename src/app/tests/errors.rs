@@ -59,7 +59,11 @@ fn refresh_asks_again_only_for_what_failed_and_once_every_30_seconds() {
         assert!(command(&mut s, "refresh").is_empty(), "still loading: {what}");
         reduce(&mut s, Action::PortFailed(sent, "offline".into()));
         let mut again = command(&mut s, "refresh");
-        assert_eq!(again.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>(), std::slice::from_ref(&what), "the same call");
+        assert_eq!(
+            again.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>(),
+            std::slice::from_ref(&what),
+            "the same call"
+        );
 
         reduce(&mut s, Action::PortFailed(again.remove(0), "offline".into()));
         for _ in 0..50 {

@@ -15,13 +15,8 @@ fn file(name: &str) -> PathBuf {
 #[test]
 fn settings_come_back_on_the_next_start() {
     let path = file("round-trip");
-    let settings = Settings {
-        volume: 35,
-        shuffle: true,
-        repeat: RepeatMode::Track,
-        lib_width: 40,
-        quality: Quality::Kbps320,
-    };
+    let settings =
+        Settings { volume: 35, shuffle: true, repeat: RepeatMode::Track, lib_width: 40, quality: Quality::Kbps320 };
     save(&path, &settings).unwrap();
     assert_eq!(load(&path), settings);
 }

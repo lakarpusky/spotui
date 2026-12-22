@@ -158,9 +158,7 @@ fn opening_a_playlist_fills_its_stats() {
 #[test]
 fn playlists_page_in_near_end() {
     let mut s = AppState::new();
-    let items = (0..50)
-        .map(|i| playlist(&format!("p{i}")))
-        .collect();
+    let items = (0..50).map(|i| playlist(&format!("p{i}"))).collect();
     s.playlists.absorb(page(items, 120));
     s.focus = Pane::Library;
     s.lib_mode = LibraryMode::Playlists;
@@ -189,7 +187,11 @@ fn named_artist(id: &str, name: &str) -> model::Artist {
 }
 
 fn list_calls(fx: &[Effect]) -> Vec<&Effect> {
-    fx.iter().filter(|e| matches!(e, Effect::FetchPlaylists { .. } | Effect::FetchArtists { .. } | Effect::FetchAlbums { .. })).collect()
+    fx.iter()
+        .filter(|e| {
+            matches!(e, Effect::FetchPlaylists { .. } | Effect::FetchArtists { .. } | Effect::FetchAlbums { .. })
+        })
+        .collect()
 }
 
 /// The Artists list with `names` loaded of `total`, focused.
@@ -226,7 +228,10 @@ fn a_filtered_list_reads_more_only_from_its_last_match() {
 
     reduce(&mut s, Action::MoveSelection(1));
     let fx = settle(&mut s);
-    assert!(matches!(list_calls(&fx)[..], [Effect::FetchArtists { after: Some(a) }] if a == "spotify:artist:a49"), "{fx:?}");
+    assert!(
+        matches!(list_calls(&fx)[..], [Effect::FetchArtists { after: Some(a) }] if a == "spotify:artist:a49"),
+        "{fx:?}"
+    );
     reduce(&mut s, Action::MoveSelection(1));
     assert!(list_calls(&settle(&mut s)).is_empty(), "one page at a time");
 

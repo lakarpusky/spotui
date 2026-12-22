@@ -6,12 +6,14 @@ use std::time::{Duration, Instant};
 
 use super::action::{Action, Edit, Effect};
 use super::filter;
-use super::model::{self, Connection, Loadable, RepeatMode, SearchResults, Track, Uri};
-use super::ports::{LengthPage, Page};
 use super::filter::{plain, shows};
 use super::lookup::{self, Added, Listed, Lookup, Request};
+use super::model::{self, Connection, Loadable, RepeatMode, SearchResults, Track, Uri};
+use super::ports::{LengthPage, Page};
 use super::settings::{fit_width, Row, SettingsPage};
-use super::state::{step, AppState, ArtistPage, Background, CachedTracks, LibraryMode, Overlay, Paged, Pane, Typing, View};
+use super::state::{
+    step, AppState, ArtistPage, Background, CachedTracks, LibraryMode, Overlay, Paged, Pane, Typing, View,
+};
 
 const LOAD_MARGIN: usize = 10;
 /// Releases come 10 per call, so page in closer to the end.
@@ -245,9 +247,18 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         LoadedArtists(p) => {
             state.artists.absorb(p);
             // Rows show what's already on disk from earlier visits: no HTTP.
-            let uris: Vec<Uri> =
-                state.artists.items.iter().map(|a| a.uri.clone()).filter(|u| state.release_totals.get(u).is_none()).collect();
-            if uris.is_empty() { vec![] } else { vec![Effect::PeekReleases { uris }] }
+            let uris: Vec<Uri> = state
+                .artists
+                .items
+                .iter()
+                .map(|a| a.uri.clone())
+                .filter(|u| state.release_totals.get(u).is_none())
+                .collect();
+            if uris.is_empty() {
+                vec![]
+            } else {
+                vec![Effect::PeekReleases { uris }]
+            }
         }
         PeekedReleases(found) => {
             for (uri, total) in found {
@@ -259,7 +270,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         LoadedAlbums(p) => {
             state.albums.absorb(p);
-            let covers: Vec<Effect> = state.albums.items.iter()
+            let covers: Vec<Effect> = state
+                .albums
+                .items
+                .iter()
                 .filter_map(|a| a.cover_url.as_deref())
                 .filter(|u| !state.cover_cache.contains_key(*u))
                 .map(|u| Effect::FetchCover { url: u.to_string() })
@@ -499,7 +513,9 @@ fn next_background(state: &mut AppState) -> Vec<Effect> {
     let (job, effect) = match state.lib_mode {
         LibraryMode::Playlists => {
             let f = state.lib_filter();
-            let Some(p) = near_cursor(&state.playlists).find(|p| shows(*p, f) && !state.playlist_lengths.is_fresh(&p.uri)) else {
+            let Some(p) =
+                near_cursor(&state.playlists).find(|p| shows(*p, f) && !state.playlist_lengths.is_fresh(&p.uri))
+            else {
                 return vec![];
             };
             let uri = p.uri.clone();
@@ -1317,7 +1333,8 @@ fn check_saved(state: &mut AppState, uri: &str) -> Option<Effect> {
     if !uri.starts_with("spotify:album:") && !uri.starts_with("spotify:artist:") {
         return None;
     }
-    (state.library_says(uri).is_none() && state.checking.insert(uri.to_string())).then(|| Effect::CheckSaved { uri: uri.to_string() })
+    (state.library_says(uri).is_none() && state.checking.insert(uri.to_string()))
+        .then(|| Effect::CheckSaved { uri: uri.to_string() })
 }
 
 /// Save the current track list (and its cursor) to the cache. Search results
@@ -1442,7 +1459,11 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
             // Offline, the choice waits in `resume_on_reconnect`.
             let online = state.connection == Connection::Online;
             let playing = if online { state.playback.is_playing } else { state.resume_on_reconnect };
-            if playing == (parts[0] == "play") { vec![] } else { reduce(state, Action::TogglePlay) }
+            if playing == (parts[0] == "play") {
+                vec![]
+            } else {
+                reduce(state, Action::TogglePlay)
+            }
         }
         "shuffle" => reduce(state, Action::ToggleShuffle),
         "repeat" => reduce(state, Action::CycleRepeat),
@@ -1591,7 +1612,8 @@ fn remove_command(state: &mut AppState, words: &str, confirmed: Option<Uri>) -> 
 /// The list `:remove song:<name>` looks in: Liked Songs, or the user's own
 /// playlist named after `in:`.
 fn song_list(state: &AppState, name: Option<&str>) -> Result<model::Playlist, String> {
-    let liked = || model::Playlist { uri: model::LIKED_URI.into(), name: "Liked Songs".into(), track_count: 0, owned: true };
+    let liked =
+        || model::Playlist { uri: model::LIKED_URI.into(), name: "Liked Songs".into(), track_count: 0, owned: true };
     let Some(name) = name else { return Ok(liked()) };
     let list = playlist_named(state, name)?;
     if list.owned {
@@ -1728,7 +1750,9 @@ fn playlist_named(state: &AppState, name: &str) -> Result<model::Playlist, Strin
         _ if !settled(&state.playlists) => Err(NOT_LOADED.into()),
         [] => Err(format!("No playlist named “{name}”.")),
         [p] => Ok(p.clone()),
-        many => Err(format!("{} playlists are named “{name}”. Put the cursor on the one you mean instead.", many.len())),
+        many => {
+            Err(format!("{} playlists are named “{name}”. Put the cursor on the one you mean instead.", many.len()))
+        }
     }
 }
 
@@ -1928,16 +1952,22 @@ fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
             msg
         }
         Edit::Unlike(t) => {
-            edit_list(state, model::LIKED_URI, t.duration, -1, |list, filter| -drop_items(list, filter, |i| i.uri == t.uri));
+            edit_list(state, model::LIKED_URI, t.duration, -1, |list, filter| {
+                -drop_items(list, filter, |i| i.uri == t.uri)
+            });
             format!("Removed “{}” from Liked Songs", t.title)
         }
         Edit::TakeOut { playlist, track: t } => {
-            edit_list(state, &playlist.uri, t.duration, -1, |list, filter| -drop_items(list, filter, |i| i.uri == t.uri));
+            edit_list(state, &playlist.uri, t.duration, -1, |list, filter| {
+                -drop_items(list, filter, |i| i.uri == t.uri)
+            });
             format!("Removed “{}” from {}", t.title, playlist.name)
         }
         Edit::Remove(p) => {
             if settled(&state.playlists) {
-                drop_items(&mut state.playlists, &state.lib_filters[LibraryMode::Playlists.index()], |i| i.uri == p.uri);
+                drop_items(&mut state.playlists, &state.lib_filters[LibraryMode::Playlists.index()], |i| {
+                    i.uri == p.uri
+                });
             }
             // It was on screen: back to the list the app starts on.
             if state.active_context.as_deref() == Some(p.uri.as_str()) {

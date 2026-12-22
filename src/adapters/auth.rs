@@ -319,7 +319,12 @@ impl WebAuth {
 
     /// A GET answered from the disk cache when `fresh` allows, else fetched
     /// and stored. A cached answer costs no call and no wait.
-    pub async fn get_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)], fresh: Fresh<'_>) -> PortResult<T> {
+    pub async fn get_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        fresh: Fresh<'_>,
+    ) -> PortResult<T> {
         let key = cache_key(path, query);
         let v = match self.disk.get(&key, fresh) {
             Some(v) => {
@@ -336,16 +341,33 @@ impl WebAuth {
     }
 
     /// The stored answer if it's fresh; never goes to the network.
-    pub fn cached_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)], fresh: Fresh<'_>) -> Option<T> {
+    pub fn cached_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        fresh: Fresh<'_>,
+    ) -> Option<T> {
         serde_json::from_value(self.disk.get(&cache_key(path, query), fresh)?).ok()
     }
 
-    pub async fn send(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<serde_json::Value>) -> PortResult<()> {
+    pub async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<serde_json::Value>,
+    ) -> PortResult<()> {
         self.request(method, path, query, body).await.map(|_| ())
     }
 
     /// `send`, keeping the reply.
-    pub async fn send_json(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<serde_json::Value>) -> PortResult<serde_json::Value> {
+    pub async fn send_json(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<serde_json::Value>,
+    ) -> PortResult<serde_json::Value> {
         self.request(method, path, query, body).await
     }
 

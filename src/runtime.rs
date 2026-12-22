@@ -88,7 +88,7 @@ impl Runtime {
         let mut tick = time::interval(TICK);
 
         terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports))?;
-            self.sync_columns();
+        self.sync_columns();
 
         // Time spent waiting since the last key. Drawing doesn't count, so a
         // paste reads as one even when the screen is slow.
@@ -218,15 +218,10 @@ impl Runtime {
             }
         }));
     }
-
 }
 
 /// Execute one effect against the adapters, mapping the outcome to an Action.
-async fn dispatch(
-    effect: &Effect,
-    api: &Arc<dyn SpotifyApi>,
-    player: &Arc<dyn Player>,
-) -> Outcome {
+async fn dispatch(effect: &Effect, api: &Arc<dyn SpotifyApi>, player: &Arc<dyn Player>) -> Outcome {
     use Effect::*;
     match effect {
         FetchPlaylists { offset } => result(api.playlists(*offset, PAGE).await, Action::LoadedPlaylists),
@@ -252,8 +247,11 @@ async fn dispatch(
         }
         FetchCover { url } => result(api.cover(url).await, |cover| Action::LoadedCover(url.clone(), cover)),
         // Typing is debounced by the reducer (`search_due`), so this is one query.
-        Search { query, cat, offset } => result(api.search(query, *cat, *offset).await, |page| {
-            Action::LoadedSearch { query: query.clone(), cat: *cat, offset: *offset, page }
+        Search { query, cat, offset } => result(api.search(query, *cat, *offset).await, |page| Action::LoadedSearch {
+            query: query.clone(),
+            cat: *cat,
+            offset: *offset,
+            page,
         }),
         CreatePlaylist { name } => result(api.create_playlist(name).await, Action::CreatedPlaylist),
         Edit(edit) => {
@@ -275,7 +273,9 @@ async fn dispatch(
             result(read_added(api.as_ref(), &lookup.among).await, |all| Action::ReadAdded(lookup.clone(), all))
         }
         // Only for a ✓: a failure is logged, not shown.
-        CheckSaved { uri } => background(api.in_library(uri).await, effect, |saved| Action::CheckedSaved(uri.clone(), saved)),
+        CheckSaved { uri } => {
+            background(api.in_library(uri).await, effect, |saved| Action::CheckedSaved(uri.clone(), saved))
+        }
 
         Play { context, track, position_ms, paused } => fire(player.play(context, track, *position_ms, *paused).await),
         Reconnect => fire(player.reconnect().await),

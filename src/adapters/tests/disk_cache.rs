@@ -5,7 +5,11 @@ use std::time::Duration;
 use crate::adapters::disk_cache::{DiskCache, Fresh};
 
 fn cache() -> DiskCache {
-    let dir = std::env::temp_dir().join(format!("spotui-cache-test-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let dir = std::env::temp_dir().join(format!(
+        "spotui-cache-test-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     DiskCache::open(&dir)
 }

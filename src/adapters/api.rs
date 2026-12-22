@@ -11,8 +11,7 @@ use reqwest::Method;
 use serde::Deserialize;
 
 use crate::app::model::{
-    Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, SearchResults, Track, Uri,
-    LIKED_URI,
+    Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, SearchResults, Track, Uri, LIKED_URI,
 };
 
 /// Album art is downscaled to this square size on decode; the UI renders it as
@@ -148,10 +147,7 @@ fn smallest_cover(images: &[WireImage]) -> Option<String> {
 }
 
 fn to_track(t: WireTrack) -> Track {
-    let uri = t
-        .uri
-        .or_else(|| t.id.as_ref().map(|i| format!("spotify:track:{i}")))
-        .unwrap_or_default();
+    let uri = t.uri.or_else(|| t.id.as_ref().map(|i| format!("spotify:track:{i}"))).unwrap_or_default();
     let (album, album_uri, cover_url) = match t.album {
         Some(a) => (a.name, a.id.map(|i| format!("spotify:album:{i}")), smallest_cover(&a.images)),
         None => (String::new(), None, None),
@@ -357,12 +353,7 @@ struct Followed {
 /// Decode JPEG bytes and downscale to a square RGB grid for half-block render.
 fn decode_cover(bytes: &[u8]) -> Option<Cover> {
     let img = image::load_from_memory(bytes).ok()?;
-    let small = image::imageops::resize(
-        &img.to_rgb8(),
-        COVER_SIDE,
-        COVER_SIDE,
-        image::imageops::FilterType::Triangle,
-    );
+    let small = image::imageops::resize(&img.to_rgb8(), COVER_SIDE, COVER_SIDE, image::imageops::FilterType::Triangle);
     let pixels = small.pixels().map(|p| (p[0], p[1], p[2])).collect();
     Some(Cover { side: COVER_SIDE as u16, pixels })
 }
@@ -438,7 +429,8 @@ impl LiveApi {
 
     /// The snapshot in the reply makes the playlist's stored pages stale at once.
     fn playlist_edited(&self, playlist: &str, reply: &serde_json::Value) {
-        if let (Some(snap), Ok(mut snaps)) = (reply.get("snapshot_id").and_then(|s| s.as_str()), self.snapshots.lock()) {
+        if let (Some(snap), Ok(mut snaps)) = (reply.get("snapshot_id").and_then(|s| s.as_str()), self.snapshots.lock())
+        {
             snaps.insert(id_of(playlist).to_string(), snap.to_string());
         }
         self.forget_playlists();
@@ -504,7 +496,8 @@ impl SpotifyApi for LiveApi {
         if let Ok(mut t) = self.liked_total.lock() {
             *t = Some(liked.total);
         }
-        let mut items = vec![Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), track_count: liked.total, owned: true }];
+        let mut items =
+            vec![Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), track_count: liked.total, owned: true }];
         let mut api_offset = 0;
         loop {
             let page: Paging<WirePlaylist> =
@@ -518,15 +511,14 @@ impl SpotifyApi for LiveApi {
                 }
             }
             items.extend(
-                page.items
-                    .into_iter()
-                    .filter(|p| p.collaborative || p.owner.id.as_deref() == Some(me.as_str()))
-                    .map(|p| Playlist {
+                page.items.into_iter().filter(|p| p.collaborative || p.owner.id.as_deref() == Some(me.as_str())).map(
+                    |p| Playlist {
                         owned: p.owner.id.as_deref() == Some(me.as_str()),
                         uri: format!("spotify:playlist:{}", p.id),
                         name: p.name,
                         track_count: p.items.total.max(p.tracks.total),
-                    }),
+                    },
+                ),
             );
             api_offset += got;
             if got == 0 || api_offset >= page.total || api_offset >= PLAYLISTS_MAX {
@@ -579,14 +571,18 @@ impl SpotifyApi for LiveApi {
         // queues, and shuffles, the whole list.
         if context == LIKED_URI {
             let tag = self.list_tag(context).await;
-            let read = |p: Paging<SavedTrack>| (p.items.into_iter().map(|s| to_track(s.track)).collect::<Vec<_>>(), p.total);
+            let read =
+                |p: Paging<SavedTrack>| (p.items.into_iter().map(|s| to_track(s.track)).collect::<Vec<_>>(), p.total);
             if offset == 0 {
-                let stored = |o: usize| self.auth.cached_json("/me/tracks", &page_query(o as u32, limit), list_fresh(&tag)).map(read);
+                let stored = |o: usize| {
+                    self.auth.cached_json("/me/tracks", &page_query(o as u32, limit), list_fresh(&tag)).map(read)
+                };
                 if let Some(page) = assemble_pages(stored(0), |have| stored(have.len())) {
                     return Ok(page);
                 }
             }
-            let (items, total) = read(self.auth.get_json("/me/tracks", &page_query(offset, limit), list_fresh(&tag)).await?);
+            let (items, total) =
+                read(self.auth.get_json("/me/tracks", &page_query(offset, limit), list_fresh(&tag)).await?);
             return Ok(Page { items, offset, total });
         }
         if let Some(id) = context.strip_prefix("spotify:album:") {
@@ -608,7 +604,11 @@ impl SpotifyApi for LiveApi {
             if offset == 0 {
                 if let Some(mut album) = self.auth.cached_json::<WireFullAlbum>(&album_path, &[], CATALOG) {
                     let first = std::mem::take(&mut album.tracks);
-                    let stored = |o: usize| self.auth.cached_json(&tracks_path, &page_query(o as u32, limit), CATALOG).map(|p| read(&album, p));
+                    let stored = |o: usize| {
+                        self.auth
+                            .cached_json(&tracks_path, &page_query(o as u32, limit), CATALOG)
+                            .map(|p| read(&album, p))
+                    };
                     if let Some(page) = assemble_pages(Some(read(&album, first)), |have| stored(have.len())) {
                         return Ok(page);
                     }
@@ -624,25 +624,29 @@ impl SpotifyApi for LiveApi {
             return Ok(Page { items, offset, total });
         }
         let path = format!("/playlists/{}/items", id_of(context));
-        let read = |p: Paging<PlaylistItem>| (p.items.into_iter().filter_map(|i| i.item).map(to_track).collect::<Vec<_>>(), p.total);
+        let read = |p: Paging<PlaylistItem>| {
+            (p.items.into_iter().filter_map(|i| i.item).map(to_track).collect::<Vec<_>>(), p.total)
+        };
         let tag = self.list_tag(context).await;
         if offset == 0 {
-            let stored = |o: usize| self.auth.cached_json(&path, &tracks_query(o as u32, limit), list_fresh(&tag)).map(read);
+            let stored =
+                |o: usize| self.auth.cached_json(&path, &tracks_query(o as u32, limit), list_fresh(&tag)).map(read);
             if let Some(page) = assemble_pages(stored(0), |have| stored(have.len())) {
                 return Ok(page);
             }
         }
         // Development-mode apps may only read playlists the user owns or
         // collaborates on (403), and never Spotify's editorial ones (404).
-        let page: Paging<PlaylistItem> = self.auth.get_json(&path, &tracks_query(offset, limit), list_fresh(&tag)).await.map_err(|e| match e {
-            PortError::Http { status: 403, .. } => PortError::Other(
-                "Spotify only lets this app open playlists you own or collaborate on.".into(),
-            ),
-            PortError::Http { status: 404, .. } => {
-                PortError::Other("Spotify doesn't let this app open its own editorial playlists.".into())
-            }
-            e => e,
-        })?;
+        let page: Paging<PlaylistItem> =
+            self.auth.get_json(&path, &tracks_query(offset, limit), list_fresh(&tag)).await.map_err(|e| match e {
+                PortError::Http { status: 403, .. } => {
+                    PortError::Other("Spotify only lets this app open playlists you own or collaborate on.".into())
+                }
+                PortError::Http { status: 404, .. } => {
+                    PortError::Other("Spotify doesn't let this app open its own editorial playlists.".into())
+                }
+                e => e,
+            })?;
         let (items, total) = read(page);
         Ok(Page { items, offset, total })
     }
@@ -667,35 +671,48 @@ impl SpotifyApi for LiveApi {
         });
         let total = section.and_then(|v| v.get("total")).and_then(|n| n.as_u64()).unwrap_or(0);
         let total = (total as u32).min(SEARCH_MAX);
-        let items = section
-            .and_then(|v| v.get("items"))
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
+        let items = section.and_then(|v| v.get("items")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
 
         let results = match cat {
             SearchCategory::Songs => {
-                let tracks = items.into_iter().filter_map(|v| serde_json::from_value::<WireTrack>(v).ok()).map(to_track).collect();
+                let tracks = items
+                    .into_iter()
+                    .filter_map(|v| serde_json::from_value::<WireTrack>(v).ok())
+                    .map(to_track)
+                    .collect();
                 SearchResults::Tracks(tracks)
             }
             SearchCategory::Artists => {
-                let artists = items.into_iter().filter_map(|v| {
-                    let name = v.get("name")?.as_str()?.to_string();
-                    let id = v.get("id")?.as_str()?;
-                    Some(Artist { uri: format!("spotify:artist:{id}"), name })
-                }).collect();
+                let artists = items
+                    .into_iter()
+                    .filter_map(|v| {
+                        let name = v.get("name")?.as_str()?.to_string();
+                        let id = v.get("id")?.as_str()?;
+                        Some(Artist { uri: format!("spotify:artist:{id}"), name })
+                    })
+                    .collect();
                 SearchResults::Artists(artists)
             }
             SearchCategory::Albums => {
-                let albums = items.into_iter().filter_map(|v| {
-                    let name = v.get("name")?.as_str()?.to_string();
-                    let id = v.get("id")?.as_str()?;
-                    let artist = v.get("artists").and_then(|a| a.as_array()).map(|arr| {
-                        arr.iter().filter_map(|x| x.get("name").and_then(|n| n.as_str())).collect::<Vec<_>>().join(", ")
-                    }).unwrap_or_default();
-                    let track_count = v.get("total_tracks").and_then(|n| n.as_u64()).map(|n| n as u32);
-                    Some(Album { uri: format!("spotify:album:{id}"), name, artist, cover_url: None, track_count })
-                }).collect();
+                let albums = items
+                    .into_iter()
+                    .filter_map(|v| {
+                        let name = v.get("name")?.as_str()?.to_string();
+                        let id = v.get("id")?.as_str()?;
+                        let artist = v
+                            .get("artists")
+                            .and_then(|a| a.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.get("name").and_then(|n| n.as_str()))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or_default();
+                        let track_count = v.get("total_tracks").and_then(|n| n.as_u64()).map(|n| n as u32);
+                        Some(Album { uri: format!("spotify:album:{id}"), name, artist, cover_url: None, track_count })
+                    })
+                    .collect();
                 SearchResults::Albums(albums)
             }
         };
@@ -714,7 +731,12 @@ impl SpotifyApi for LiveApi {
         Ok(Playlist { uri: format!("spotify:playlist:{}", made.id), name: name.into(), track_count: 0, owned: true })
     }
 
-    async fn artist_releases(&self, artist: &Uri, group: Option<ReleaseKind>, offset: u32) -> PortResult<Page<Release>> {
+    async fn artist_releases(
+        &self,
+        artist: &Uri,
+        group: Option<ReleaseKind>,
+        offset: u32,
+    ) -> PortResult<Page<Release>> {
         let path = format!("/artists/{}/albums", id_of(artist));
         // A reopen gets every stored page at once, not one per scroll.
         if offset == 0 {
@@ -736,12 +758,14 @@ impl SpotifyApi for LiveApi {
     async fn playlist_lengths(&self, playlist: &Uri, offset: u32) -> PortResult<LengthPage> {
         let tag = self.list_tag(playlist).await;
         let (ms, fetched, total) = if playlist == LIKED_URI {
-            let page: Paging<SavedTrack> = self.auth.get_json("/me/tracks", &page_query(offset, 50), list_fresh(&tag)).await?;
+            let page: Paging<SavedTrack> =
+                self.auth.get_json("/me/tracks", &page_query(offset, 50), list_fresh(&tag)).await?;
             let ms = page.items.iter().map(|s| s.track.duration_ms).sum::<u64>();
             (ms, page.items.len() as u32, page.total)
         } else {
             let path = format!("/playlists/{}/items", id_of(playlist));
-            let page: Paging<PlaylistItem> = self.auth.get_json(&path, &lengths_query(offset), list_fresh(&tag)).await?;
+            let page: Paging<PlaylistItem> =
+                self.auth.get_json(&path, &lengths_query(offset), list_fresh(&tag)).await?;
             let ms = page.items.iter().filter_map(|i| i.item.as_ref()).map(|t| t.duration_ms).sum::<u64>();
             (ms, page.items.len() as u32, page.total)
         };
@@ -751,7 +775,9 @@ impl SpotifyApi for LiveApi {
     async fn playlist_has(&self, playlist: &Uri, track: &Uri) -> PortResult<bool> {
         let path = format!("/playlists/{}/items", id_of(playlist));
         let tag = self.list_tag(playlist).await;
-        let read = |p: Paging<PlaylistItem>| (p.items.into_iter().map(|i| i.item.and_then(|t| t.uri)).collect::<Vec<_>>(), p.total);
+        let read = |p: Paging<PlaylistItem>| {
+            (p.items.into_iter().map(|i| i.item.and_then(|t| t.uri)).collect::<Vec<_>>(), p.total)
+        };
         let holds = |uris: &[Option<String>]| uris.iter().any(|u| u.as_deref() == Some(track.as_str()));
 
         // The pages stored when it was opened.

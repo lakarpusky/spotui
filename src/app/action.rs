@@ -4,9 +4,7 @@
 use std::time::Duration;
 
 use super::lookup::{Listed, Lookup};
-use super::model::{
-    Album, Artist, Connection, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
-};
+use super::model::{Album, Artist, Connection, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri};
 use super::ports::{LengthPage, Page, SearchPage};
 use super::state::{LibraryMode, Pane};
 
@@ -65,9 +63,18 @@ pub enum Action {
     /// g: show the list that's playing, cursor on the current song.
     GoToPlaying,
     /// Background results: `None` when the call failed (logged, not shown).
-    LoadedPlaylistLengths { uri: Uri, offset: u32, page: Option<LengthPage> },
+    LoadedPlaylistLengths {
+        uri: Uri,
+        offset: u32,
+        page: Option<LengthPage>,
+    },
     LoadedCover(Uri, Cover),
-    LoadedSearch { query: String, cat: SearchCategory, offset: u32, page: SearchPage },
+    LoadedSearch {
+        query: String,
+        cat: SearchCategory,
+        offset: u32,
+        page: SearchPage,
+    },
     /// The librespot player finished the current track → advance.
     TrackEnded,
     /// librespot reported the track is unavailable / failed to load.
@@ -116,9 +123,15 @@ pub enum Edit {
     /// A playlist out of the library; for one the user owns, that deletes it.
     Remove(Playlist),
     /// A song at the end of a playlist.
-    Add { playlist: Playlist, track: Track },
+    Add {
+        playlist: Playlist,
+        track: Track,
+    },
     /// A song out of a playlist the user owns, every copy of it.
-    TakeOut { playlist: Playlist, track: Track },
+    TakeOut {
+        playlist: Playlist,
+        track: Track,
+    },
 }
 
 impl Edit {
@@ -134,31 +147,66 @@ impl Edit {
 
 #[derive(Debug)]
 pub enum Effect {
-    FetchPlaylists { offset: u32 },
+    FetchPlaylists {
+        offset: u32,
+    },
     /// Followed artists page by cursor: the last loaded artist's uri.
-    FetchArtists { after: Option<Uri> },
-    FetchAlbums { offset: u32 },
-    FetchTracks { context: Uri, offset: u32 },
-    FetchReleases { uri: Uri, group: Option<ReleaseKind>, offset: u32 },
+    FetchArtists {
+        after: Option<Uri>,
+    },
+    FetchAlbums {
+        offset: u32,
+    },
+    FetchTracks {
+        context: Uri,
+        offset: u32,
+    },
+    FetchReleases {
+        uri: Uri,
+        group: Option<ReleaseKind>,
+        offset: u32,
+    },
     /// Read these artists' release counts from the disk cache only; never HTTP.
-    PeekReleases { uris: Vec<Uri> },
+    PeekReleases {
+        uris: Vec<Uri>,
+    },
     /// Background work (see `is_background`).
-    FetchPlaylistLengths { uri: Uri, offset: u32 },
-    FetchCover { url: Uri },
-    Search { query: String, cat: SearchCategory, offset: u32 },
-    CreatePlaylist { name: String },
+    FetchPlaylistLengths {
+        uri: Uri,
+        offset: u32,
+    },
+    FetchCover {
+        url: Uri,
+    },
+    Search {
+        query: String,
+        cat: SearchCategory,
+        offset: u32,
+    },
+    CreatePlaylist {
+        name: String,
+    },
     Edit(Edit),
     /// Read a whole list of added things to look through: disk first, then
     /// Spotify.
     ReadAdded(Lookup),
     /// Ask Spotify whether this album is saved or artist followed, for its ✓.
-    CheckSaved { uri: Uri },
+    CheckSaved {
+        uri: Uri,
+    },
 
     /// Load `track` at `position_ms`; `paused` loads it without playing.
-    Play { context: Uri, track: Uri, position_ms: u32, paused: bool },
+    Play {
+        context: Uri,
+        track: Uri,
+        position_ms: u32,
+        paused: bool,
+    },
     Reconnect,
     Pause,
     Resume,
-    Seek { position_ms: u32 },
+    Seek {
+        position_ms: u32,
+    },
     SetVolume(u8),
 }

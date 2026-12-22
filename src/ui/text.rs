@@ -42,7 +42,11 @@ pub fn rcell(s: &str, w: usize) -> String {
 }
 
 pub fn or_placeholder(s: &str) -> &str {
-    if s.trim().is_empty() { "—" } else { s }
+    if s.trim().is_empty() {
+        "—"
+    } else {
+        s
+    }
 }
 
 /// Word-wrap to lines of at most `w` columns; a word longer than a line is split.

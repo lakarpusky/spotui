@@ -37,13 +37,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self {
-            volume: 100,
-            shuffle: false,
-            repeat: RepeatMode::Off,
-            lib_width: 26,
-            quality: Quality::default(),
-        }
+        Self { volume: 100, shuffle: false, repeat: RepeatMode::Off, lib_width: 26, quality: Quality::default() }
     }
 }
 

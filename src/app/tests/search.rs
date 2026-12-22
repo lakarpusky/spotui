@@ -2,7 +2,13 @@
 
 use super::*;
 
-fn loaded_search(q: &str, cat: model::SearchCategory, offset: u32, results: model::SearchResults, total: u32) -> Action {
+fn loaded_search(
+    q: &str,
+    cat: model::SearchCategory,
+    offset: u32,
+    results: model::SearchResults,
+    total: u32,
+) -> Action {
     Action::LoadedSearch { query: q.into(), cat, offset, page: crate::app::ports::SearchPage { results, total } }
 }
 
@@ -152,7 +158,16 @@ fn search_drops_repeats_but_pages_by_raw_count() {
     let mut s = AppState::new();
     search_for(&mut s, "ab");
     // "One" twice in the first page (two releases of the same song).
-    let fx = reduce(&mut s, loaded_search("ab", model::SearchCategory::Songs, 0, named_songs(&["One", "Two", "one", "Three", "Four", "5", "6", "7"]), 20));
+    let fx = reduce(
+        &mut s,
+        loaded_search(
+            "ab",
+            model::SearchCategory::Songs,
+            0,
+            named_songs(&["One", "Two", "one", "Three", "Four", "5", "6", "7"]),
+            20,
+        ),
+    );
     assert!(fx.is_empty());
     assert_eq!(search_len(&s), 7);
 

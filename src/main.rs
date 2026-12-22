@@ -14,10 +14,10 @@ use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
+use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use crossterm::execute;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use tokio::sync::mpsc;
@@ -83,8 +83,7 @@ async fn build_backend(
     // spotui's own Spotify app (PKCE, so the id isn't a secret). Override with
     // SPOTUI_CLIENT_ID to use a different app's rate quota.
     const DEFAULT_CLIENT_ID: &str = "ddae3dc1e70542adbdc6f54354c07132";
-    let client_id =
-        std::env::var("SPOTUI_CLIENT_ID").unwrap_or_else(|_| DEFAULT_CLIENT_ID.to_string());
+    let client_id = std::env::var("SPOTUI_CLIENT_ID").unwrap_or_else(|_| DEFAULT_CLIENT_ID.to_string());
 
     let web = auth::login(&client_id, gate).await?;
     // Own the playback: drive librespot's player directly and advance on its

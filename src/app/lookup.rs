@@ -11,7 +11,10 @@ pub enum Request<'a> {
     Album(&'a str),
     Artist(&'a str),
     /// `list`: the playlist after `in:`; Liked Songs without one.
-    Song { name: &'a str, list: Option<&'a str> },
+    Song {
+        name: &'a str,
+        list: Option<&'a str>,
+    },
 }
 
 /// `None`: not the `kind:name` form. `Err`: it is, misused (its usage).

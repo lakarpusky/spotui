@@ -17,9 +17,7 @@ pub async fn read_added(api: &dyn SpotifyApi, among: &Added) -> PortResult<Liste
             };
             Listed::Artists(read_all(page).await?)
         }
-        Added::Songs(list) => {
-            Listed::Songs(read_all(|have| api.tracks(&list.uri, have.len() as u32, PAGE)).await?)
-        }
+        Added::Songs(list) => Listed::Songs(read_all(|have| api.tracks(&list.uri, have.len() as u32, PAGE)).await?),
     })
 }
 

@@ -151,10 +151,7 @@ fn watch_connection(controller: &Arc<Controller>) {
 /// Start playback: connect the session (first run logs in via the browser;
 /// later runs reuse cached credentials), build the player, and hand back a
 /// controller plus the player's event stream.
-pub async fn start(
-    tx: UnboundedSender<Action>,
-    settings: &Settings,
-) -> Result<(Arc<Controller>, PlayerEventChannel)> {
+pub async fn start(tx: UnboundedSender<Action>, settings: &Settings) -> Result<(Arc<Controller>, PlayerEventChannel)> {
     let cache_dir = config_dir()?.join("librespot");
     let cache = Cache::new(Some(cache_dir), None, None, None).context("init librespot cache")?;
 
@@ -166,10 +163,7 @@ pub async fn start(
         None => Credentials::with_access_token(keymaster_login().await?),
     };
     // store=true caches reusable credentials for silent re-login next run.
-    session
-        .connect(credentials, true)
-        .await
-        .map_err(|e| anyhow!("session connect failed: {e}"))?;
+    session.connect(credentials, true).await.map_err(|e| anyhow!("session connect failed: {e}"))?;
 
     let backend = audio_backend::find(None).ok_or_else(|| anyhow!("no audio backend"))?;
     let mixer_fn = mixer::find(None).ok_or_else(|| anyhow!("no mixer"))?;

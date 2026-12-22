@@ -4,11 +4,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use super::filter::{shows, ReleaseFilter};
 use super::model::{
     Album, Artist, Connection, Cover, Loadable, Playback, Playlist, Release, ReleaseKind, SearchCategory,
     SearchResults, Track, Uri, LIKED_URI,
 };
-use super::filter::{shows, ReleaseFilter};
 use super::ports::Page;
 use super::settings::{Quality, Settings, SettingsPage};
 
@@ -798,7 +798,11 @@ impl AppState {
             let l = &self.albums;
             (l.items.iter().any(|a| a.uri == uri), !l.items.is_empty() && !l.has_more())
         };
-        if listed { Some(true) } else { complete.then_some(false) }
+        if listed {
+            Some(true)
+        } else {
+            complete.then_some(false)
+        }
     }
 
     /// A list's name for display, from whatever is loaded: Liked Songs, the

@@ -108,10 +108,8 @@ impl DiskCache {
     /// Keep the newest `MAX_ENTRIES`.
     fn prune(&self) {
         let Ok(dir) = std::fs::read_dir(&self.dir) else { return };
-        let mut files: Vec<(SystemTime, PathBuf)> = dir
-            .flatten()
-            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-            .collect();
+        let mut files: Vec<(SystemTime, PathBuf)> =
+            dir.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
         if files.len() <= MAX_ENTRIES {
             return;
         }

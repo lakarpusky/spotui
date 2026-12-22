@@ -4,7 +4,14 @@
 use super::*;
 
 pub(super) fn release(id: &str, kind: model::ReleaseKind) -> model::Release {
-    model::Release { uri: format!("spotify:album:{id}"), name: id.into(), kind, year: Some(2020), track_count: 10, cover_url: None }
+    model::Release {
+        uri: format!("spotify:album:{id}"),
+        name: id.into(),
+        kind,
+        year: Some(2020),
+        track_count: 10,
+        cover_url: None,
+    }
 }
 
 fn api_calls(fx: &[Effect]) -> Vec<&Effect> {
@@ -69,7 +76,10 @@ fn an_artist_from_search_takes_its_name_from_the_result() {
     };
     let fx = reduce(&mut s, Action::ActivateSelection);
     assert!(matches!(s.overlay, Overlay::None));
-    assert!(matches!(api_calls(&fx)[..], [Effect::FetchReleases { .. }, Effect::CheckSaved { uri }] if uri == ARTIST), "{fx:?}");
+    assert!(
+        matches!(api_calls(&fx)[..], [Effect::FetchReleases { .. }, Effect::CheckSaved { uri }] if uri == ARTIST),
+        "{fx:?}"
+    );
     assert_eq!(artist_page(&s).name, "X");
 }
 
@@ -159,7 +169,8 @@ fn releases_page_in_ten_at_a_time_three_from_the_end() {
 #[test]
 fn enter_on_an_album_opens_it_and_esc_returns_to_the_artist() {
     let a1 = "spotify:album:a1";
-    let mut s = on_artist_page(vec![release("a0", model::ReleaseKind::Album), release("a1", model::ReleaseKind::Album)], 2);
+    let mut s =
+        on_artist_page(vec![release("a0", model::ReleaseKind::Album), release("a1", model::ReleaseKind::Album)], 2);
     reduce(&mut s, Action::MoveSelection(1));
     let fx = reduce(&mut s, Action::ActivateSelection);
     assert!(matches!(s.view, View::Tracks));
@@ -205,7 +216,8 @@ fn g_to_an_album_played_from_an_artist_page_keeps_esc_back_to_it() {
     assert!(matches!(&s.view, View::Artist(p) if p.uri == artist));
 
     // Back, another album opened, then g.
-    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album), release("a2", model::ReleaseKind::Album)], 2);
+    let mut s =
+        on_artist_page(vec![release("a1", model::ReleaseKind::Album), release("a2", model::ReleaseKind::Album)], 2);
     reduce(&mut s, Action::ActivateSelection);
     reduce(&mut s, Action::LoadedTracks(a1.into(), page((1..4).map(track).collect(), 3)));
     reduce(&mut s, Action::ActivateSelection);
@@ -220,7 +232,16 @@ fn g_to_an_album_played_from_an_artist_page_keeps_esc_back_to_it() {
     assert_eq!(artist_page(&s).selected, 0, "on the playing album's card");
 
     // The playing album opened again from elsewhere, then g: back in context.
-    s.albums.absorb(page(vec![model::Album { uri: a1.into(), name: "a1".into(), artist: "X".into(), cover_url: None, track_count: Some(3) }], 1));
+    s.albums.absorb(page(
+        vec![model::Album {
+            uri: a1.into(),
+            name: "a1".into(),
+            artist: "X".into(),
+            cover_url: None,
+            track_count: Some(3),
+        }],
+        1,
+    ));
     s.lib_mode = LibraryMode::Albums;
     s.focus = Pane::Library;
     reduce(&mut s, Action::ActivateSelection);
@@ -264,7 +285,14 @@ fn the_artist_page_g_returns_to_is_kept_in_memory() {
         s.artists.selected = s.artists.items.len() - 1;
         s.focus = Pane::Library;
         reduce(&mut s, Action::ActivateSelection);
-        reduce(&mut s, Action::LoadedReleases(uri.clone(), None, page(vec![release(&format!("o{n}"), model::ReleaseKind::Album)], 1)));
+        reduce(
+            &mut s,
+            Action::LoadedReleases(
+                uri.clone(),
+                None,
+                page(vec![release(&format!("o{n}"), model::ReleaseKind::Album)], 1),
+            ),
+        );
     }
     open_a_playlist(&mut s);
     reduce(&mut s, Action::GoToPlaying);
@@ -323,7 +351,13 @@ fn an_album_opened_is_checked_once_for_its_mark() {
 #[test]
 fn an_album_in_the_loaded_albums_list_needs_no_check() {
     let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
-    let other = model::Album { uri: "spotify:album:b".into(), name: "B".into(), artist: String::new(), cover_url: None, track_count: None };
+    let other = model::Album {
+        uri: "spotify:album:b".into(),
+        name: "B".into(),
+        artist: String::new(),
+        cover_url: None,
+        track_count: None,
+    };
     s.albums.absorb(page(vec![other], 1));
     let fx = reduce(&mut s, Action::ActivateSelection);
     assert!(!fx.iter().any(|e| matches!(e, Effect::CheckSaved { .. })), "every saved album is here: {fx:?}");
@@ -332,7 +366,8 @@ fn an_album_in_the_loaded_albums_list_needs_no_check() {
 
 #[test]
 fn a_newer_pick_replaces_the_album_still_loading() {
-    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album), release("a2", model::ReleaseKind::Album)], 2);
+    let mut s =
+        on_artist_page(vec![release("a1", model::ReleaseKind::Album), release("a2", model::ReleaseKind::Album)], 2);
     reduce(&mut s, Action::PlaySelection);
     reduce(&mut s, Action::MoveSelection(1));
     reduce(&mut s, Action::PlaySelection);
@@ -367,7 +402,10 @@ fn artist_rows_fill_from_disk_without_calls_and_keep_fresher_info() {
         Action::LoadedArtists(page(vec![artist("spotify:artist:known"), artist("spotify:artist:new")], 2)),
     );
     // Only a disk peek, and only for rows without info.
-    assert!(matches!(&fx[..], [Effect::PeekReleases { uris }] if uris == &["spotify:artist:new".to_string()]), "{fx:?}");
+    assert!(
+        matches!(&fx[..], [Effect::PeekReleases { uris }] if uris == &["spotify:artist:new".to_string()]),
+        "{fx:?}"
+    );
     reduce(&mut s, Action::PeekedReleases(vec![("spotify:artist:new".into(), 1), ("spotify:artist:known".into(), 9)]));
     assert_eq!(s.release_totals.get("spotify:artist:new"), Some(&1));
     assert_eq!(s.release_totals.get("spotify:artist:known"), Some(&3), "not overwritten");
@@ -384,7 +422,14 @@ fn with_every_release_loaded_filters_cost_nothing() {
     let one = model::Release { track_count: 1, ..release("one", Single) };
     let ep = model::Release { track_count: 5, ..release("ep", Single) };
     let mut s = on_artist_page(vec![release("a1", Album), one, ep, release("c1", Compilation)], 4);
-    for (word, shown) in [("Albums", vec![0]), ("single", vec![1]), ("eps", vec![2]), ("compilation", vec![3]), ("all", vec![0, 1, 2, 3]), ("comp", vec![3])] {
+    for (word, shown) in [
+        ("Albums", vec![0]),
+        ("single", vec![1]),
+        ("eps", vec![2]),
+        ("compilation", vec![3]),
+        ("all", vec![0, 1, 2, 3]),
+        ("comp", vec![3]),
+    ] {
         let fx = command(&mut s, word);
         assert!(api_calls(&fx).is_empty(), ":{word} filters what's loaded: {fx:?}");
         assert_eq!(artist_page(&s).choices(), shown, ":{word}");
@@ -444,7 +489,10 @@ fn a_failed_read_on_leaves_more_to_ask_for() {
     assert!(!artist_page(&s).fully_loaded(), "a failure isn't the end of the albums");
     reduce(&mut s, Action::MoveSelection(1));
     let fx = settle(&mut s);
-    assert!(matches!(api_calls(&fx)[..], [Effect::FetchReleases { group: Some(Album), offset: 2, .. }]), "↓ tries again {fx:?}");
+    assert!(
+        matches!(api_calls(&fx)[..], [Effect::FetchReleases { group: Some(Album), offset: 2, .. }]),
+        "↓ tries again {fx:?}"
+    );
 }
 
 #[test]
@@ -531,7 +579,8 @@ fn a_filter_with_no_match_yet_reads_on_only_when_asked() {
     use model::ReleaseKind::*;
     let mut s = on_artist_page(vec![release("a1", Album)], 25);
     command(&mut s, "eps");
-    let singles: Vec<_> = (0..10).map(|i| model::Release { track_count: 1, ..release(&format!("s{i}"), Single) }).collect();
+    let singles: Vec<_> =
+        (0..10).map(|i| model::Release { track_count: 1, ..release(&format!("s{i}"), Single) }).collect();
     reduce(&mut s, Action::LoadedReleases(ARTIST.into(), Some(Single), page(singles, 30)));
     assert!(artist_page(&s).choices().is_empty(), "no EPs among the first 10 singles");
     assert!(api_calls(&settle(&mut s)).is_empty(), "nothing loads on its own");
