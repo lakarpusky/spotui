@@ -660,9 +660,11 @@ pub struct AppState {
     pub pending_album: Option<(Uri, Vec<Uri>)>,
 
     /// Shuffled play order of the play queue (indices).
-    /// Empty when shuffle is off. Regenerated on toggle and when more tracks arrive.
+    /// Empty when shuffle is off. Rebuilt on toggle; new pages join what's to come.
     pub shuffle_order: Vec<usize>,
     pub shuffle_cursor: usize,
+    /// Random state for shuffling (SplitMix64), seeded from the clock.
+    pub rng: u64,
 
     pub playback: Playback,
     pub last_sync: Instant,
@@ -717,6 +719,7 @@ impl AppState {
             playing_back: Vec::new(),
             shuffle_order: Vec::new(),
             shuffle_cursor: 0,
+            rng: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64),
             playback: Playback { volume: 100, ..Default::default() },
             last_sync: Instant::now(),
             last_error: None,

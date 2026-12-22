@@ -414,10 +414,12 @@ fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Track>) -> Vec<Effect> 
     }
     let first_page = p.offset == 0;
     if for_queue {
+        let before = state.play_queue.items.len();
         state.play_queue.absorb(Page { items: p.items.clone(), offset: p.offset, total: p.total });
         if state.playback.shuffle {
-            rebuild_shuffle_order(state);
+            extend_shuffle_order(state, before);
         }
+        state.queue = upcoming(state, 10);
     }
     if for_view {
         state.tracks.absorb(p);
@@ -652,19 +654,21 @@ fn upcoming(state: &AppState, n: usize) -> Vec<Track> {
     next
 }
 
-/// Rebuilds the shuffled index order of the play queue.
-/// Places the current track (if any) at the front so we don't immediately re-pick it.
+/// A random number in `0..n` (SplitMix64).
+fn random_below(state: &mut AppState, n: usize) -> usize {
+    state.rng = state.rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = state.rng;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) % n as u64) as usize
+}
+
+/// Shuffle the play queue (Fisher–Yates), the current track first.
 fn rebuild_shuffle_order(state: &mut AppState) {
     let len = state.play_queue.items.len();
-    if len == 0 {
-        state.shuffle_order.clear();
-        state.shuffle_cursor = 0;
-        return;
-    }
     let mut order: Vec<usize> = (0..len).collect();
-    let seed = state.last_sync.elapsed().as_nanos() as usize;
     for i in (1..len).rev() {
-        let j = seed.wrapping_add(i) % (i + 1);
+        let j = random_below(state, i + 1);
         order.swap(i, j);
     }
     if let Some(cur) = &state.playback.track {
@@ -676,6 +680,19 @@ fn rebuild_shuffle_order(state: &mut AppState) {
     }
     state.shuffle_order = order;
     state.shuffle_cursor = 0;
+}
+
+/// Tracks from `from` on joined the queue: each goes to a random place among
+/// the songs still to come, so what played (Previous) stays as it was.
+fn extend_shuffle_order(state: &mut AppState, from: usize) {
+    if state.shuffle_order.is_empty() {
+        return rebuild_shuffle_order(state);
+    }
+    for i in from..state.play_queue.items.len() {
+        let ahead = state.shuffle_order.len() - state.shuffle_cursor;
+        let at = state.shuffle_cursor + 1 + random_below(state, ahead);
+        state.shuffle_order.insert(at, i);
+    }
 }
 
 /// The track `delta` places from the current one in the play queue.

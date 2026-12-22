@@ -491,39 +491,70 @@ impl SpotifyApi for LiveApi {
     }
 
     async fn tracks(&self, context: &Uri, offset: u32, limit: u32) -> PortResult<Page<Track>> {
-        if context == LIKED_URI || context == "spotui:search" {
-            if context == LIKED_URI {
-                let tag = self.list_tag(context).await;
-                let page: Paging<SavedTrack> =
-                    self.auth.get_json("/me/tracks", &page_query(offset, limit), list_fresh(&tag)).await?;
-                let items = page.items.into_iter().map(|s| to_track(s.track)).collect();
-                return Ok(Page { items, offset, total: page.total });
-            }
+        if context == "spotui:search" {
             return Ok(Page { items: vec![], offset, total: 0 });
         }
+        // A reopen gets every stored page at once (0 calls), so playing it
+        // queues, and shuffles, the whole list.
+        if context == LIKED_URI {
+            let tag = self.list_tag(context).await;
+            let read = |p: Paging<SavedTrack>| (p.items.into_iter().map(|s| to_track(s.track)).collect::<Vec<_>>(), p.total);
+            if offset == 0 {
+                let stored = |o: usize| self.auth.cached_json("/me/tracks", &page_query(o as u32, limit), list_fresh(&tag)).map(read);
+                if let Some(page) = assemble_pages(stored(0), |have| stored(have.len())) {
+                    return Ok(page);
+                }
+            }
+            let (items, total) = read(self.auth.get_json("/me/tracks", &page_query(offset, limit), list_fresh(&tag)).await?);
+            return Ok(Page { items, offset, total });
+        }
         if let Some(id) = context.strip_prefix("spotify:album:") {
-            let album: WireFullAlbum = self.auth.get_json(&format!("/albums/{id}"), &[], CATALOG).await?;
-            let page = if offset == 0 {
-                album.tracks
-            } else {
-                self.auth.get_json(&format!("/albums/{id}/tracks"), &page_query(offset, limit), CATALOG).await?
+            let (album_path, tracks_path) = (format!("/albums/{id}"), format!("/albums/{id}/tracks"));
+            let read = |album: &WireFullAlbum, p: Paging<WireTrack>| {
+                let cover_url = smallest_cover(&album.images);
+                let items = p
+                    .items
+                    .into_iter()
+                    .map(|t| Track { album: album.name.clone(), cover_url: cover_url.clone(), ..to_track(t) })
+                    .collect::<Vec<_>>();
+                (items, p.total)
             };
-            let cover_url = smallest_cover(&album.images);
-            let items = page
-                .items
-                .into_iter()
-                .map(|t| Track { album: album.name.clone(), cover_url: cover_url.clone(), ..to_track(t) })
-                .collect();
-            return Ok(Page { items, offset, total: page.total });
+            if offset == 0 {
+                if let Some(mut album) = self.auth.cached_json::<WireFullAlbum>(&album_path, &[], CATALOG) {
+                    let first = std::mem::take(&mut album.tracks);
+                    let stored = |o: usize| self.auth.cached_json(&tracks_path, &page_query(o as u32, limit), CATALOG).map(|p| read(&album, p));
+                    if let Some(page) = assemble_pages(Some(read(&album, first)), |have| stored(have.len())) {
+                        return Ok(page);
+                    }
+                }
+            }
+            let mut album: WireFullAlbum = self.auth.get_json(&album_path, &[], CATALOG).await?;
+            let page = if offset == 0 {
+                std::mem::take(&mut album.tracks)
+            } else {
+                self.auth.get_json(&tracks_path, &page_query(offset, limit), CATALOG).await?
+            };
+            let (items, total) = read(&album, page);
+            return Ok(Page { items, offset, total });
         }
         let path = format!("/playlists/{}/items", id_of(context));
-        let mut q = page_query(offset, limit);
         // Ask only for the fields we use — smaller payloads for large playlists.
-        q.push(("fields", "total,items(item(uri,name,duration_ms,artists(name,id),album(name,images)))".to_string()));
+        let query = |o: u32| {
+            let mut q = page_query(o, limit);
+            q.push(("fields", "total,items(item(uri,name,duration_ms,artists(name,id),album(name,images)))".to_string()));
+            q
+        };
+        let read = |p: Paging<PlaylistItem>| (p.items.into_iter().filter_map(|i| i.item).map(to_track).collect::<Vec<_>>(), p.total);
+        let tag = self.list_tag(context).await;
+        if offset == 0 {
+            let stored = |o: usize| self.auth.cached_json(&path, &query(o as u32), list_fresh(&tag)).map(read);
+            if let Some(page) = assemble_pages(stored(0), |have| stored(have.len())) {
+                return Ok(page);
+            }
+        }
         // Development-mode apps may only read playlists the user owns or
         // collaborates on (403), and never Spotify's editorial ones (404).
-        let tag = self.list_tag(context).await;
-        let page: Paging<PlaylistItem> = self.auth.get_json(&path, &q, list_fresh(&tag)).await.map_err(|e| match e {
+        let page: Paging<PlaylistItem> = self.auth.get_json(&path, &query(offset), list_fresh(&tag)).await.map_err(|e| match e {
             PortError::Http { status: 403, .. } => PortError::Other(
                 "Spotify only lets this app open playlists you own or collaborate on.".into(),
             ),
@@ -532,8 +563,8 @@ impl SpotifyApi for LiveApi {
             }
             e => e,
         })?;
-        let items = page.items.into_iter().filter_map(|i| i.item).map(to_track).collect();
-        Ok(Page { items, offset, total: page.total })
+        let (items, total) = read(page);
+        Ok(Page { items, offset, total })
     }
 
     async fn search(&self, query: &str, cat: SearchCategory, offset: u32) -> PortResult<SearchPage> {

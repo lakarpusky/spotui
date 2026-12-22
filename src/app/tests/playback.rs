@@ -89,6 +89,38 @@ fn shuffle_order_is_a_permutation_with_current_first() {
 }
 
 #[test]
+fn shuffle_order_is_really_random() {
+    let order = |seed: u64| {
+        let mut s = state_with(20, 20, 0);
+        s.rng = seed;
+        reduce(&mut s, Action::ToggleShuffle);
+        s.shuffle_order
+    };
+    assert_ne!(order(1), order(2), "a new seed, a new order");
+    let seconds: std::collections::HashSet<usize> = (0..200).map(|seed| order(seed)[1]).collect();
+    assert!(seconds.len() >= 15, "the song after the first can be any: {seconds:?}");
+}
+
+#[test]
+fn a_page_loaded_while_shuffling_joins_what_is_to_come() {
+    let mut s = state_with(5, 10, 0);
+    reduce(&mut s, Action::ToggleShuffle);
+    reduce(&mut s, Action::Next);
+    reduce(&mut s, Action::Next);
+    let heard = s.shuffle_order[..=s.shuffle_cursor].to_vec();
+
+    reduce(&mut s, Action::LoadedTracks(CTX.into(), page_at((5..10).map(track).collect(), 10, 5)));
+    assert_eq!(s.shuffle_order[..heard.len()], heard[..], "what played stays");
+    let mut all = s.shuffle_order.clone();
+    all.sort_unstable();
+    assert_eq!(all, (0..10).collect::<Vec<_>>());
+    assert_eq!(s.queue.len(), 7, "Next: counts the new songs");
+
+    let fx = reduce(&mut s, Action::Previous);
+    assert_eq!(played(&fx), Some(format!("spotify:track:{}", heard[1]).as_str()));
+}
+
+#[test]
 fn shuffle_advance_follows_order() {
     let mut s = state_with(10, 10, 0);
     reduce(&mut s, Action::ToggleShuffle);
