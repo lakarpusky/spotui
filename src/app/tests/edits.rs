@@ -235,7 +235,7 @@ fn all_loaded() -> AppState {
 
 #[test]
 fn remove_by_kind_and_name_ignores_the_cursor() {
-    for focus in [Pane::Library, Pane::Tracks, Pane::NowPlaying] {
+    for focus in [Pane::Library, Pane::Tracks] {
         for (line, uri) in [
             ("remove album:lemonade", "a"),
             ("remove Album: LEMONADE", "a"),
@@ -337,7 +337,7 @@ fn remove_alone_is_the_cursor_and_a_word_is_a_playlists_name() {
     }
     s.focus = Pane::Library;
     refuses(&mut s, "remove", "Liked Songs can't be removed.");
-    s.focus = Pane::NowPlaying;
+    s.lib_mode = LibraryMode::Albums;
     refuses(&mut s, "remove", "Put the cursor on what to remove first.");
     for gone in ["ulike", "usave", "ufollow"] {
         refuses(&mut s, gone, &format!("Unknown command: :{gone}"));
@@ -381,7 +381,6 @@ fn remove_by_name_needs_one_full_match() {
     let mut s = in_playlist(&[]);
     let row = |uri: &str, name: &str| Playlist { name: name.into(), ..playlist(uri) };
     s.playlists.absorb(page(vec![row("a", "Playlist Prueba"), row("b", "Twin"), row("c", "twin")], 5));
-    s.focus = Pane::NowPlaying;
     refuses(&mut s, "remove Prueba", "No playlist named “Prueba”.");
     refuses(&mut s, "remove liked songs", "Liked Songs can't be removed.");
     assert!(removes(&mut s, "remove twin").is_none());

@@ -46,7 +46,7 @@ doesn't control other devices.
 1           focus the library (left panel), whatever list it shows
 2           focus the main panel
 [ ]         switch the library list: playlists / artists / albums
-Tab         cycle panes (library → tracks → now-playing)
+Tab         switch between the library and the main panel
 ↑ ↓ (k j)   move selection
 Enter       play track / open playlist, artist or album
 Ctrl+Enter  artist page: play the album without opening it (needs a terminal

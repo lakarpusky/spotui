@@ -219,7 +219,6 @@ fn set_name(state: &mut AppState, name: &str) -> Vec<Effect> {
                 state.tracks.move_matching(name, 0);
             }
         },
-        Pane::NowPlaying => set_error(state, "Name filters work in panels 1 and 2.".into()),
     }
     vec![]
 }

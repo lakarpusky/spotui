@@ -14,7 +14,6 @@ use super::ports::Page;
 pub enum Pane {
     Library,
     Tracks,
-    NowPlaying,
 }
 
 /// What the library pane is showing. One pane, three modes.
@@ -52,8 +51,7 @@ impl Pane {
     pub fn next(self) -> Self {
         match self {
             Self::Library => Self::Tracks,
-            Self::Tracks => Self::NowPlaying,
-            Self::NowPlaying => Self::Library,
+            Self::Tracks => Self::Library,
         }
     }
 }
@@ -564,9 +562,8 @@ pub struct AppState {
     /// The floating key panel (`?`). Not modal: every key still works.
     pub keys_open: bool,
 
-    /// Resizable side-pane widths (columns).
+    /// The library pane's width (columns), resizable.
     pub lib_width: u16,
-    pub np_width: u16,
     /// Cards per row as last drawn (`Action::ArtistColumns`).
     pub artist_cols: u16,
 
@@ -676,7 +673,6 @@ impl AppState {
             keys_open: false,
             lib_filters: Default::default(),
             lib_width: 26,
-            np_width: 36,
             artist_cols: 1,
             playlists: Paged::default(),
             artists: Paged::default(),

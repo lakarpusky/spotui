@@ -76,12 +76,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         ResizePane(delta) => {
-            let w = match state.focus {
-                Pane::Library => &mut state.lib_width,
-                Pane::NowPlaying => &mut state.np_width,
-                Pane::Tracks => return vec![],
-            };
-            *w = (*w as i32 + delta).clamp(14, 60) as u16;
+            if state.focus == Pane::Library {
+                state.lib_width = (state.lib_width as i32 + delta).clamp(14, 60) as u16;
+            }
             vec![]
         }
         MoveSelection(delta) => move_selection(state, delta),
@@ -826,7 +823,6 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
                 View::Artist(page) => page.move_rows(delta, state.artist_cols as usize, page.fully_loaded()),
                 View::Tracks => state.tracks.move_matching(&state.tracks_filter, delta),
             },
-            Pane::NowPlaying => {}
         }
     }
     rest_then_page(state, before)
@@ -846,7 +842,6 @@ fn cursor(state: &AppState) -> (u8, usize) {
             View::Artist(page) => (4, page.selected),
             View::Tracks => (5, state.tracks.selected),
         },
-        Pane::NowPlaying => (6, 0),
     }
 }
 
@@ -906,7 +901,6 @@ fn page_in(state: &mut AppState) -> Vec<Effect> {
                 return request_more_tracks(state);
             }
         }
-        Pane::NowPlaying => {}
     }
     vec![]
 }
@@ -980,7 +974,6 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                 return open_root(state, uri);
             }
         }
-        Pane::NowPlaying => {}
     }
     vec![]
 }
@@ -1537,7 +1530,6 @@ fn under_cursor(state: &AppState) -> Result<Edit, String> {
             Some(open) => Some(song_out_of(state, open)?),
             None => None,
         },
-        (Pane::NowPlaying, _) => None,
     };
     picked.ok_or_else(|| "Put the cursor on what to remove first.".into())
 }

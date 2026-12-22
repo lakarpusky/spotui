@@ -277,12 +277,13 @@ fn each_list_keeps_its_filter_and_slash_alone_clears_it() {
 }
 
 #[test]
-fn name_filters_work_in_panels_1_and_2_only() {
-    let mut s = artists_named(&["Nas"], 1);
-    s.focus = Pane::NowPlaying;
-    assert!(command(&mut s, "/nas").is_empty());
-    assert_eq!(s.lib_filter(), "");
-    assert_eq!(s.last_error.as_deref(), Some("Name filters work in panels 1 and 2."));
+fn tab_switches_between_the_two_panels() {
+    let mut s = AppState::new();
+    s.focus = Pane::Library;
+    for panel in [Pane::Tracks, Pane::Library, Pane::Tracks] {
+        reduce(&mut s, Action::CyclePane);
+        assert_eq!(s.focus, panel);
+    }
 }
 
 #[test]
