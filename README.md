@@ -49,11 +49,13 @@ doesn't control other devices.
 Tab         cycle panes (library → tracks → now-playing)
 ↑ ↓ (k j)   move selection
 Enter       play track / open playlist, artist or album
-Esc / ⌫     back to the artist page a list was opened from
+Ctrl+Enter  artist page: play the album without opening it (needs a terminal
+            with the kitty keyboard protocol; elsewhere it opens it)
+Esc / ⌫     back to the artist page an album was opened from
 < > (, .)   shrink / grow the focused side pane
 Space       play / pause
 n / p       next / previous (p does nothing on the first track)
-← → (h l)   seek ∓5s
+← → (h l)   seek ∓5s (on an artist page: move between albums)
 + / -       volume ±5 (the system volume, on macOS)
 s / r       shuffle / repeat (off → context → track)
 R           fresh connection to Spotify (logs in again in the browser if the saved login was rejected)
@@ -140,11 +142,9 @@ full breakdown is in `tasks/00-product.md`.
   algorithmic playlists (Discover Weekly, Daily Mix…), radio and
   recommendations, related artists, new releases, follower counts.
 - Opening an artist shows their page, titled like a playlist (name, ✓ if
-  followed, release counts, genres): ten of
-  their songs ("All songs" for the rest), and their albums, singles & EPs,
-  compilations and appearances. Enter opens a release; Esc comes back.
-- An artist's songs are the best search matches credited to them; Spotify
-  removed "top tracks" for development-mode apps.
+  followed, release count): their albums, then singles & EPs. Enter opens
+  one, Esc comes back; Ctrl+Enter plays it from its first track. A one-track
+  release plays on Enter.
 - Search fetches 10 results at a time; scrolling near the end loads the next
   10, up to 1000.
 - One Spotify app serves up to 5 accounts (added under User Management).

@@ -5,7 +5,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::model::SearchCategory;
-use crate::app::state::{Overlay, Pane};
+use crate::app::state::{Overlay, Pane, View};
 use crate::app::{Action, AppState};
 
 pub fn resolve(state: &AppState, key: KeyEvent) -> Option<Action> {
@@ -28,6 +28,7 @@ fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
 
         Up | Char('k') => Action::MoveSelection(-1),
         Down | Char('j') => Action::MoveSelection(1),
+        Enter if key.modifiers.contains(KeyModifiers::CONTROL) => Action::PlaySelection,
         Enter => Action::ActivateSelection,
         Esc | Backspace => Action::Back,
         Char('<') | Char(',') => Action::ResizePane(-2),
@@ -36,6 +37,9 @@ fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
         Char(' ') => Action::TogglePlay,
         Char('n') => Action::Next,
         Char('p') => Action::Previous,
+        // The artist page is a grid of cards, so left/right move between them.
+        Left | Char('h') if on_grid(state) => Action::MoveAcross(-1),
+        Right | Char('l') if on_grid(state) => Action::MoveAcross(1),
         Left | Char('h') => Action::SeekBy(-5),
         Right | Char('l') => Action::SeekBy(5),
         Char('+') | Char('=') => Action::VolumeBy(5),
@@ -52,6 +56,10 @@ fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
     })
 }
 
+fn on_grid(state: &AppState) -> bool {
+    state.focus == Pane::Tracks && matches!(state.view, View::Artist(_))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,6 +67,15 @@ mod tests {
 
     fn press(state: &AppState, c: char) -> Option<Action> {
         resolve(state, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn enter_opens_ctrl_enter_plays_esc_goes_back() {
+        let s = AppState::new();
+        let key = |m| resolve(&s, KeyEvent::new(KeyCode::Enter, m));
+        assert!(matches!(key(KeyModifiers::NONE), Some(Action::ActivateSelection)));
+        assert!(matches!(key(KeyModifiers::CONTROL), Some(Action::PlaySelection)));
+        assert!(matches!(resolve(&s, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)), Some(Action::Back)));
     }
 
     #[test]

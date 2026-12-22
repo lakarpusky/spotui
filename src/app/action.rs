@@ -2,9 +2,9 @@
 //! performs). The reducer maps Action -> Effects; it never does I/O itself.
 
 use super::model::{
-    Album, Artist, ArtistProfile, Connection, Cover, Playlist, Release, SearchCategory, Track, Uri,
+    Album, Artist, Connection, Cover, Playlist, Release, SearchCategory, Track, Uri,
 };
-use super::ports::{ArtistSongs, LengthPage, Page, SearchPage};
+use super::ports::{LengthPage, Page, SearchPage};
 use super::state::Pane;
 
 #[derive(Debug)]
@@ -13,7 +13,14 @@ pub enum Action {
     SetLibraryMode(crate::app::state::LibraryMode),
     CyclePane,
     MoveSelection(i32),
+    /// Left/right between cards on the artist page.
+    MoveAcross(i32),
+    /// Cards per row on the artist page, reported after each draw.
+    ArtistColumns(u16),
     ActivateSelection,
+    /// Ctrl+Enter: play the selected album on an artist page without opening
+    /// it. Elsewhere the same as Enter.
+    PlaySelection,
     ResizePane(i32),
 
     TogglePlay,
@@ -40,13 +47,10 @@ pub enum Action {
     LoadedArtists(Page<Artist>),
     LoadedAlbums(Page<Album>),
     LoadedTracks(Uri, Page<Track>),
-    LoadedArtist(ArtistProfile),
-    /// A page of an artist's songs, fetched from search offset `offset`.
-    LoadedArtistSongs { uri: Uri, offset: u32, page: ArtistSongs },
     /// A page of the artist's (first field) releases.
     LoadedReleases(Uri, Page<Release>),
-    /// First pages of releases already on disk, per artist: fills library rows.
-    PeekedReleases(Vec<(Uri, Page<Release>)>),
+    /// Release counts already on disk, per artist: fills library rows.
+    PeekedReleases(Vec<(Uri, u32)>),
     /// Esc: back to the artist page the current list was opened from.
     Back,
     /// g: show the list that's playing, cursor on the current song.
@@ -95,10 +99,8 @@ pub enum Effect {
     FetchArtists { after: Option<Uri> },
     FetchAlbums { offset: u32 },
     FetchTracks { context: Uri, offset: u32 },
-    FetchArtist { uri: Uri },
-    FetchArtistSongs { uri: Uri, name: String, offset: u32 },
     FetchReleases { uri: Uri, offset: u32 },
-    /// Read these artists' first release pages from the disk cache only; never HTTP.
+    /// Read these artists' release counts from the disk cache only; never HTTP.
     PeekReleases { uris: Vec<Uri> },
     /// Background work (see `is_background`).
     FetchPlaylistLengths { uri: Uri, offset: u32 },

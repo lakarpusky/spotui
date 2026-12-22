@@ -216,7 +216,6 @@ fn save_blocks(file: &Path, blocks: &HashMap<String, SystemTime>) {
 fn blocked_feature(endpoint: &str) -> &'static str {
     match endpoint {
         "/artists/{id}/albums" => "loading artists' releases",
-        "/artists/{id}" => "loading artist profiles",
         "/search" => "searching",
         "/me/tracks" => "loading Liked Songs",
         e if e.starts_with("/playlists") || e.starts_with("/me/playlists") => "loading playlists",

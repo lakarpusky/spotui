@@ -11,25 +11,24 @@ use reqwest::Method;
 use serde::Deserialize;
 
 use crate::app::model::{
-    Album, Artist, ArtistProfile, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
+    Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
     LIKED_URI,
 };
 
 /// Album art is downscaled to this square size on decode; the UI renders it as
 /// half-blocks, so a small grid is plenty and keeps memory/CPU trivial.
 const COVER_SIDE: u32 = 64;
-use crate::app::ports::{ArtistSongs, LengthPage, Page, PortError, PortResult, SearchPage, SpotifyApi};
+use crate::app::ports::{LengthPage, Page, PortError, PortResult, SearchPage, SpotifyApi};
 
 /// Spotify rejects search offsets past 1000, so treat that as the end.
 const SEARCH_MAX: u32 = 1000;
 /// Development-mode apps get at most 10 search results per request.
 const SEARCH_PAGE: u32 = 10;
-/// How many search results to scan for an artist's tracks.
-const ARTIST_TRACKS: u32 = 30;
 /// Stop listing the user's playlists after this many (a safety cap).
 const PLAYLISTS_MAX: u32 = 1000;
-/// Releases per page on an artist page.
-const RELEASES_PAGE: u32 = 50;
+/// Releases per page on an artist page: `/artists/{id}/albums` caps `limit`
+/// at 10 (400 "Invalid limit" above it).
+const RELEASES_PAGE: u32 = 10;
 
 use super::auth::WebAuth;
 use super::disk_cache::Fresh;
@@ -44,7 +43,6 @@ const LIBRARY: Fresh = Fresh::For(Duration::from_secs(10 * 60));
 const FOLLOWED: Fresh = Fresh::For(Duration::from_secs(60 * 60));
 /// Albums never change; neither does the user's id.
 const CATALOG: Fresh = Fresh::For(Duration::from_secs(30 * 86_400));
-const ARTIST: Fresh = Fresh::For(Duration::from_secs(7 * 86_400));
 const RELEASES: Fresh = Fresh::For(Duration::from_secs(3 * 86_400));
 const SEARCH: Fresh = Fresh::For(DAY);
 /// A list's items stay valid while its tag matches, up to this long.
@@ -89,8 +87,6 @@ struct Named {
     name: String,
     #[serde(default)]
     id: Option<String>,
-    #[serde(default)]
-    genres: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -207,16 +203,8 @@ struct Me {
     id: String,
 }
 
-#[derive(Deserialize)]
-struct WireArtist {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    genres: Vec<String>,
-}
-
-/// An item of `GET /artists/{id}/albums`. Spotify dropped `album_group`
-/// (Feb 2026), so the section is worked out from `album_type` and `artists`.
+/// An item of `GET /artists/{id}/albums`. `album_group` is deprecated, so the
+/// section comes from `album_type`.
 #[derive(Deserialize)]
 struct WireRelease {
     id: String,
@@ -229,20 +217,19 @@ struct WireRelease {
     #[serde(default)]
     total_tracks: u32,
     #[serde(default)]
-    artists: Vec<Named>,
+    images: Vec<WireImage>,
 }
 
-/// Shared by the fetch and the disk peek, so both hit the same cache key.
+/// Albums and singles, albums first, in one paged list. Shared by the fetch
+/// and the disk peek, so both hit the same cache key.
 fn releases_query(offset: u32) -> Vec<(&'static str, String)> {
     let mut q = page_query(offset, RELEASES_PAGE);
-    q.push(("include_groups", "album,single,compilation,appears_on".to_string()));
+    q.push(("include_groups", "album,single,compilation".to_string()));
     q
 }
 
-fn to_release(r: WireRelease, artist_id: &str) -> Release {
-    let own = r.artists.iter().any(|a| a.id.as_deref() == Some(artist_id));
+fn to_release(r: WireRelease) -> Release {
     let kind = match r.album_type.as_str() {
-        _ if !own => ReleaseKind::AppearsOn,
         "single" => ReleaseKind::Single,
         "compilation" => ReleaseKind::Compilation,
         _ => ReleaseKind::Album,
@@ -253,13 +240,8 @@ fn to_release(r: WireRelease, artist_id: &str) -> Release {
         kind,
         year: r.release_date.get(..4).and_then(|y| y.parse().ok()),
         track_count: r.total_tracks,
+        cover_url: smallest_cover(&r.images),
     }
-}
-
-#[derive(Deserialize)]
-struct SearchTracks {
-    #[serde(default)]
-    tracks: Paging<WireTrack>,
 }
 
 #[derive(Deserialize)]
@@ -405,7 +387,6 @@ impl SpotifyApi for LiveApi {
             .filter_map(|a| a.id.map(|id| Artist {
                 uri: format!("spotify:artist:{id}"),
                 name: a.name,
-                genres: a.genres,
             }))
             .collect();
         Ok(Page { items, offset: 0, total })
@@ -509,12 +490,7 @@ impl SpotifyApi for LiveApi {
                 let artists = items.into_iter().filter_map(|v| {
                     let name = v.get("name")?.as_str()?.to_string();
                     let id = v.get("id")?.as_str()?;
-                    let genres = v
-                        .get("genres")
-                        .and_then(|g| g.as_array())
-                        .map(|g| g.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-                        .unwrap_or_default();
-                    Some(Artist { uri: format!("spotify:artist:{id}"), name, genres })
+                    Some(Artist { uri: format!("spotify:artist:{id}"), name })
                 }).collect();
                 SearchResults::Artists(artists)
             }
@@ -541,47 +517,17 @@ impl SpotifyApi for LiveApi {
         Ok(Playlist { uri: String::new(), name: name.into(), track_count: 0 })
     }
 
-    async fn artist(&self, artist: &Uri) -> PortResult<ArtistProfile> {
-        let a: WireArtist = self.auth.get_json(&format!("/artists/{}", id_of(artist)), &[], ARTIST).await?;
-        Ok(ArtistProfile { uri: artist.clone(), name: a.name, genres: a.genres })
-    }
-
-    /// Spotify removed "artist top tracks" for development-mode apps (Feb 2026).
-    /// Stand in with the artist's most relevant tracks from search, keeping
-    /// only tracks that credit this artist. The reducer asks page by page.
-    async fn artist_songs(&self, artist: &Uri, name: &str, offset: u32) -> PortResult<ArtistSongs> {
-        let id = id_of(artist);
-        let q = vec![
-            ("q", format!("artist:\"{name}\"")),
-            ("type", "track".to_string()),
-            ("limit", SEARCH_PAGE.to_string()),
-            ("offset", offset.to_string()),
-        ];
-        let res: SearchTracks = self.auth.get_json("/search", &q, ARTIST).await?;
-        let got = res.tracks.items.len() as u32;
-        let items = res
-            .tracks
-            .items
-            .into_iter()
-            .filter(|t| t.artists.iter().any(|a| a.id.as_deref() == Some(id)))
-            .map(to_track)
-            .collect();
-        let next = offset + SEARCH_PAGE;
-        Ok(ArtistSongs { items, next: (got == SEARCH_PAGE && next < ARTIST_TRACKS).then_some(next) })
-    }
-
     async fn artist_releases(&self, artist: &Uri, offset: u32) -> PortResult<Page<Release>> {
-        let id = id_of(artist);
-        let page: Paging<WireRelease> = self.auth.get_json(&format!("/artists/{id}/albums"), &releases_query(offset), RELEASES).await?;
-        let items = page.items.into_iter().map(|r| to_release(r, id)).collect();
+        let path = format!("/artists/{}/albums", id_of(artist));
+        let page: Paging<WireRelease> = self.auth.get_json(&path, &releases_query(offset), RELEASES).await?;
+        let items = page.items.into_iter().map(to_release).collect();
         Ok(Page { items, offset, total: page.total })
     }
 
-    async fn cached_releases(&self, artist: &Uri) -> Option<Page<Release>> {
-        let id = id_of(artist);
-        let page: Paging<WireRelease> = self.auth.cached_json(&format!("/artists/{id}/albums"), &releases_query(0), RELEASES)?;
-        let items = page.items.into_iter().map(|r| to_release(r, id)).collect();
-        Some(Page { items, offset: 0, total: page.total })
+    async fn cached_release_total(&self, artist: &Uri) -> Option<u32> {
+        let path = format!("/artists/{}/albums", id_of(artist));
+        let page: Paging<serde::de::IgnoredAny> = self.auth.cached_json(&path, &releases_query(0), RELEASES)?;
+        Some(page.total)
     }
 
     async fn playlist_lengths(&self, playlist: &Uri, offset: u32) -> PortResult<LengthPage> {

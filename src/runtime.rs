@@ -89,6 +89,7 @@ impl Runtime {
         let mut tick = time::interval(TICK);
 
         terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports))?;
+            self.sync_columns();
 
         loop {
             tokio::select! {
@@ -118,8 +119,17 @@ impl Runtime {
                 break;
             }
             terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports))?;
+            self.sync_columns();
         }
         Ok(())
+    }
+
+    /// The artist grid's width comes from the last draw; up/down need it.
+    fn sync_columns(&mut self) {
+        let cols = self.viewports.artist_cols();
+        if cols != self.state.artist_cols {
+            self.apply(Action::ArtistColumns(cols));
+        }
     }
 
     fn apply(&mut self, action: Action) {
@@ -198,11 +208,6 @@ async fn dispatch(
         FetchPlaylistLengths { uri, offset } => background(api.playlist_lengths(uri, *offset).await, effect, |page| {
             Action::LoadedPlaylistLengths { uri: uri.clone(), offset: *offset, page }
         }),
-        FetchArtist { uri } => Some(result(api.artist(uri).await, Action::LoadedArtist)),
-        FetchArtistSongs { uri, name, offset } => Some(match api.artist_songs(uri, name, *offset).await {
-            Ok(page) => Action::LoadedArtistSongs { uri: uri.clone(), offset: *offset, page },
-            Err(e) => Action::PortFailed(e.to_string()),
-        }),
         FetchReleases { uri, offset } => Some(match api.artist_releases(uri, *offset).await {
             Ok(page) => Action::LoadedReleases(uri.clone(), page),
             Err(e) => Action::PortFailed(e.to_string()),
@@ -210,8 +215,8 @@ async fn dispatch(
         PeekReleases { uris } => {
             let mut found = Vec::new();
             for uri in uris {
-                if let Some(page) = api.cached_releases(uri).await {
-                    found.push((uri.clone(), page));
+                if let Some(total) = api.cached_release_total(uri).await {
+                    found.push((uri.clone(), total));
                 }
             }
             Some(Action::PeekedReleases(found))

@@ -8,10 +8,14 @@ mod runtime;
 mod ui;
 
 use std::io::{stdout, Stdout};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use anyhow::Result;
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::event::{KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement, EnterAlternateScreen, LeaveAlternateScreen,
+};
 use crossterm::execute;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
@@ -79,15 +83,29 @@ async fn build_backend(tx: mpsc::UnboundedSender<app::Action>, gate: Arc<gate::R
     Ok((api, player, Some(LIKED_URI.to_string())))
 }
 
+/// Set once the terminal took the kitty keyboard protocol, so exit undoes it.
+static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
+
 fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
     enable_raw_mode()?;
     let mut out = stdout();
     execute!(out, EnterAlternateScreen)?;
+    // The kitty keyboard protocol tells Ctrl+Enter (play an album in place)
+    // from Enter. Terminals without it send Ctrl+Enter as a plain Enter.
+    let enhanced = supports_keyboard_enhancement().unwrap_or(false);
+    if enhanced {
+        execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+        KEYBOARD_ENHANCED.store(true, Ordering::Relaxed);
+    }
+    tracing::info!(enhanced, "kitty keyboard protocol");
     Ok(Terminal::new(CrosstermBackend::new(out))?)
 }
 
 fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result<()> {
     disable_raw_mode()?;
+    if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
+        execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags)?;
+    }
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
     Ok(())
@@ -98,6 +116,9 @@ fn install_panic_hook() {
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
+        if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
+            let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
+        }
         let _ = execute!(stdout(), LeaveAlternateScreen);
         hook(info);
     }));

@@ -4,14 +4,14 @@
 use std::time::Duration;
 
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::model::{Connection, Cover, Loadable, SearchCategory};
-use crate::app::state::{ArtistPage, ArtistRow, Overlay, Pane, View};
+use crate::app::model::{Connection, Cover, Loadable, ReleaseKind, SearchCategory};
+use crate::app::state::{ArtistPage, Overlay, Pane, View};
 use crate::app::AppState;
 
 use super::theme;
@@ -215,7 +215,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
             let mut lines = Vec::new();
             for (i, a) in state.artists.items.iter().enumerate().skip(start).take(visible_rows) {
                 let style = library_row_style(focused, i == selected, open == Some(a.uri.as_str()));
-                let about = catalog_label(state.discographies.get(&a.uri)).unwrap_or_else(|| "Artist".into());
+                let about = catalog_label(state.release_totals.get(&a.uri)).unwrap_or_else(|| "Artist".into());
                 lines.push(Line::from(Span::styled(a.name.clone(), style)));
                 lines.push(Line::from(Span::styled(about, theme::dim())));
                 lines.push(Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider())));
@@ -252,7 +252,7 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
     let np_area = parts[1];
 
     match &state.view {
-        View::Artist(page) => artist_page(f, list_area, state, page, &mut view.artist),
+        View::Artist(page) => artist_page(f, list_area, state, page, &mut view.artist, &mut view.artist_cols),
         View::Tracks => track_list(f, list_area, state, &mut view.tracks),
     }
     now_playing_bar(f, np_area, state);
@@ -260,7 +260,7 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
 }
 
 /// Where the list sits in the trail: "Artist › Album" when opened from an
-/// artist page, otherwise "TRACKS".
+/// artist page, otherwise the list's name, or "TRACKS".
 fn list_name(state: &AppState) -> String {
     if state.active_context.as_deref() == Some("spotui:search") {
         return match &state.search_query {
@@ -271,13 +271,9 @@ fn list_name(state: &AppState) -> String {
     let Some(page) = state.back.last().and_then(|a| state.artist_pages.get(a)) else {
         return state.active_context.as_deref().and_then(|c| state.context_name(c)).unwrap_or_else(|| "TRACKS".into());
     };
-    let artist = page.profile.as_ref().map(|p| p.name.as_str()).unwrap_or("Artist");
+    let artist = if page.name.is_empty() { "Artist" } else { page.name.as_str() };
     let ctx = state.active_context.as_deref();
-    let leaf = if ctx == Some(page.uri.as_str()) {
-        "Songs"
-    } else {
-        page.releases.items.iter().find(|r| Some(r.uri.as_str()) == ctx).map(|r| r.name.as_str()).unwrap_or("TRACKS")
-    };
+    let leaf = page.releases.items.iter().find(|r| Some(r.uri.as_str()) == ctx).map(|r| r.name.as_str()).unwrap_or("TRACKS");
     format!("{artist} › {leaf}")
 }
 
@@ -343,111 +339,132 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
     f.render_widget(Paragraph::new(lines), list_area);
 }
 
-/// Titled like a playlist: "Nas ✓ · 7 albums · 14 singles · hip hop", with
-/// ✓ on an artist the user follows.
+/// Titled like a playlist: "Nas ✓ · 21 releases", with ✓ on an artist the
+/// user follows.
 fn artist_title(state: &AppState, page: &ArtistPage) -> String {
     let name = state.context_name(&page.uri).unwrap_or_else(|| "Artist".into());
     let following = state.artists.items.iter().any(|a| a.uri == page.uri);
     let mut parts = vec![if following { format!("{name} ✓") } else { name }];
-    parts.extend(catalog_label(state.discographies.get(&page.uri)));
-    if let Some(p) = page.profile.as_ref().filter(|p| !p.genres.is_empty()) {
-        parts.push(p.genres.iter().take(2).cloned().collect::<Vec<_>>().join(", "));
-    }
+    parts.extend(catalog_label(state.release_totals.get(&page.uri)));
     parts.join(" · ")
 }
 
-/// An artist's page, laid out like a playlist: their top songs as a track
-/// list, then their releases under section headings.
-fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, offset: &mut usize) {
-    let body = area;
+/// Release cards on the artist page, laid out like the now-playing song: the
+/// cover on the left, the title beside it, the year and type below.
+const CARD_TEXT_W: usize = 24;
+const CARD_W: usize = COVER_COLS as usize + 1 + CARD_TEXT_W;
+const CARD_GAP: usize = 3;
+
+/// Cards per row in a panel `width` columns wide.
+fn grid_cols(width: usize) -> usize {
+    ((width + CARD_GAP) / (CARD_W + CARD_GAP)).max(1)
+}
+
+fn section_title(kind: ReleaseKind) -> &'static str {
+    match kind {
+        ReleaseKind::Album => "Albums",
+        ReleaseKind::Single => "Singles & EPs",
+        ReleaseKind::Compilation => "Compilations",
+    }
+}
+
+/// "Album", "Single", "EP" or "Compilation". Spotify files EPs as singles;
+/// by its own rule a release of 4 or more tracks is an EP.
+fn release_type(r: &crate::app::model::Release) -> &'static str {
+    match r.kind {
+        ReleaseKind::Album => "Album",
+        ReleaseKind::Single if r.track_count >= 4 => "EP",
+        ReleaseKind::Single => "Single",
+        ReleaseKind::Compilation => "Compilation",
+    }
+}
+
+/// An artist's page: a grid of release cards per section (albums, singles &
+/// EPs, compilations). Reports its column count for the reducer's up/down.
+fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, offset: &mut usize, cols_out: &mut u16) {
     let focused = state.focus == Pane::Tracks;
     let playing = state.playback.track.as_ref();
-    let w = body.width as usize;
-    // Same # column as the track list, so songs and releases line up with it.
-    // No ARTIST column: every song here is theirs.
-    let (mark_w, time_w, year_w, count_w) = (4, 6, 6, 10);
-    let rest = w.saturating_sub(mark_w + time_w);
-    let shown = &state.tracks.items[..state.tracks.items.len().min(ArtistPage::SONGS)];
-    let longest = shown.iter().map(|t| t.title.width()).max().unwrap_or(0) + 1;
-    let title_w = longest.clamp(rest / 2, rest);
-    let album_w = rest - title_w;
-    let name_w = w.saturating_sub(mark_w + year_w + count_w);
+    let w = area.width as usize;
+    let cols = grid_cols(w);
+    *cols_out = cols as u16;
+    let text_w = CARD_W.min(w).saturating_sub(COVER_COLS as usize + 1);
+    let (cover_w, cover_h) = (COVER_COLS as usize, COVER_ROWS as usize);
+    let gap = " ".repeat(CARD_GAP);
+    let heading = theme::white().add_modifier(Modifier::BOLD);
+    let blank_cover = Style::default().bg(Color::Rgb(32, 32, 32));
 
     let mut lines: Vec<Line> = Vec::new();
-    let mut sel_line = 0;
+    let (mut sel_top, mut sel_bottom) = (0, 0);
     let mut choice = 0;
-    let mut song_columns = false;
-    for row in page.rows(&state.tracks.items, state.tracks.total) {
-        // The songs play in place, so they read as a track list: column header first.
-        if matches!(row, ArtistRow::Song(_)) && !std::mem::replace(&mut song_columns, true) {
-            let header = format!(
-                "{}{}{}{}",
-                cell("#", mark_w),
-                column("TITLE", title_w),
-                column("ALBUM", album_w),
-                rcell("TIME", time_w),
-            );
-            lines.push(Line::from(Span::styled(header, theme::dim())));
-            lines.push(Line::from(Span::styled("─".repeat(w), theme::dim())));
+    for (kind, items) in page.sections() {
+        if !lines.is_empty() {
+            lines.push(Line::from(""));
         }
-        let (text, is_playing) = match row {
-            ArtistRow::Heading(h) => {
-                if !lines.is_empty() {
-                    lines.push(Line::from(""));
-                }
-                lines.push(Line::from(Span::styled(h, theme::cyan())));
-                continue;
+        let heading_line = lines.len();
+        lines.push(Line::from(Span::styled(section_title(kind), heading)));
+        for (row_i, row) in items.chunks(cols).enumerate() {
+            if row_i > 0 {
+                lines.push(Line::from(""));
             }
-            ArtistRow::Song(i) => {
-                let t = &state.tracks.items[i];
-                let on = playing.is_some_and(|p| p.uri == t.uri);
-                let num = if on { "▶".to_string() } else { (i + 1).to_string() };
-                let text = format!(
-                    "{}{}{}{}",
-                    cell(&num, mark_w),
-                    column(&t.title, title_w),
-                    column(or_placeholder(&t.album), album_w),
-                    rcell(&fmt_duration(t.duration), time_w),
-                );
-                (text, on)
-            }
-            ArtistRow::AllSongs(n) => (format!("{}All {n} songs →", cell("", mark_w)), false),
-            ArtistRow::Release(i) => {
+            let top = lines.len();
+            let mut block: Vec<Vec<Span>> = vec![Vec::new(); cover_h];
+            for (c, &i) in row.iter().enumerate() {
                 let r = &page.releases.items[i];
+                let selected = choice == page.selected;
+                if selected {
+                    // A first-row card brings its section heading into view.
+                    sel_top = if row_i == 0 { heading_line } else { top };
+                    sel_bottom = top + cover_h - 1;
+                }
+                choice += 1;
+
                 let on = playing.is_some_and(|p| !r.name.is_empty() && p.album == r.name);
-                let year = r.year.map(|y| y.to_string()).unwrap_or_default();
-                let count = plural(r.track_count, "track", "tracks");
-                let text = format!(
-                    "{}{}{}{}",
-                    cell(if on { "▶" } else { "" }, mark_w),
-                    column(&r.name, name_w),
-                    cell(&year, year_w),
-                    rcell(&count, count_w),
-                );
-                (text, on)
+                let (title_st, meta_st) = if on {
+                    (theme::playing(), theme::playing())
+                } else if focused && selected {
+                    (theme::selected(), theme::selected())
+                } else {
+                    (theme::white(), theme::dim())
+                };
+                let title = if on { format!("▶ {}", r.name) } else { r.name.clone() };
+                let meta = match r.year {
+                    Some(y) => format!("{y} · {}", release_type(r)),
+                    None => release_type(r).to_string(),
+                };
+
+                let art = match r.cover_url.as_deref().and_then(|u| state.cover_cache.get(u)) {
+                    Some(cover) => cover_lines(cover, cover_w, cover_h),
+                    None => vec![vec![Span::styled(" ".repeat(cover_w), blank_cover)]; cover_h],
+                };
+                let text = [(title, title_st), (meta, meta_st)];
+                for ((line, spans), (t, st)) in block.iter_mut().zip(art).zip(text) {
+                    if c > 0 {
+                        line.push(Span::raw(gap.clone()));
+                    }
+                    line.extend(spans);
+                    line.push(Span::raw(" "));
+                    line.push(Span::styled(cell(&t, text_w), st));
+                }
             }
-        };
-        let style = if is_playing {
-            theme::playing()
-        } else if focused && choice == page.selected {
-            theme::selected()
-        } else {
-            theme::white()
-        };
-        if choice == page.selected {
-            sel_line = lines.len();
+            lines.extend(block.into_iter().map(Line::from));
         }
-        choice += 1;
-        lines.push(Line::from(Span::styled(text, style)));
     }
     if lines.is_empty() || page.releases.loading {
+        if !lines.is_empty() {
+            lines.push(Line::from(""));
+        }
         lines.push(Line::from(Span::styled("loading…", theme::dim())));
     }
 
-    let visible = body.height as usize;
-    let start = scroll(offset, sel_line, lines.len(), visible);
+    // Keep the whole selected card on screen.
+    let visible = area.height as usize;
+    let mut start = scroll(offset, sel_bottom, lines.len(), visible);
+    if start > sel_top {
+        start = sel_top;
+        *offset = start;
+    }
     let lines: Vec<Line> = lines.into_iter().skip(start).take(visible).collect();
-    f.render_widget(Paragraph::new(lines), body);
+    f.render_widget(Paragraph::new(lines), area);
 }
 
 fn plural(n: u32, one: &str, many: &str) -> String {
@@ -601,9 +618,11 @@ fn legend(f: &mut Frame, area: Rect, state: &AppState) {
     // Resize's place goes to Reconnect while offline.
     let (k7, v7) =
         if matches!(state.connection, Connection::Offline(_)) { ("R", "Reconnect") } else { ("</>", "Resize") };
+    let on_artist = state.focus == Pane::Tracks && matches!(state.view, View::Artist(_));
+    let (move_k, play_k, play_v) = if on_artist { ("←↑↓→", "⏎/^⏎", "Open/Play") } else { ("↑/↓", "⏎", "Play") };
     for (k, v) in [
-        ("↑/↓", "Move"),
-        ("⏎", "Play"),
+        (move_k, "Move"),
+        (play_k, play_v),
         ("␣", "Pause"),
         ("n/p", "Skip"),
         ("s/r", "Shuffle/Repeat"),
@@ -713,7 +732,15 @@ pub struct Viewports {
     library: [usize; 3],
     tracks: usize,
     artist: usize,
+    /// Cards per row on the artist page, as last drawn.
+    artist_cols: u16,
     search: usize,
+}
+
+impl Viewports {
+    pub fn artist_cols(&self) -> u16 {
+        self.artist_cols.max(1)
+    }
 }
 
 /// First visible row, like a normal list: it moves only when the cursor would
@@ -822,19 +849,12 @@ fn split_at_width(s: &str, w: usize) -> (String, String) {
     (s.to_string(), String::new())
 }
 
-/// "12 albums · 8 singles" once counted (and cached); genres until then.
-/// "7 albums · 14 singles", or "60 releases" while only part is listed.
-/// None until the artist's catalog has been seen (the row shows "Artist").
-fn catalog_label(c: Option<&crate::app::state::Catalog>) -> Option<String> {
-    use crate::app::state::Catalog;
-    Some(match *c? {
-        Catalog::Counts { albums: 0, singles: 0 } => "No releases".into(),
-        Catalog::Counts { albums, singles: 0 } => plural(albums, "album", "albums"),
-        Catalog::Counts { albums: 0, singles } => plural(singles, "single", "singles"),
-        Catalog::Counts { albums, singles } => {
-            format!("{} · {}", plural(albums, "album", "albums"), plural(singles, "single", "singles"))
-        }
-        Catalog::Releases(n) => plural(n, "release", "releases"),
+/// "21 releases" (albums + singles). None until the artist's releases have
+/// been seen (the row shows "Artist").
+fn catalog_label(total: Option<&u32>) -> Option<String> {
+    Some(match *total? {
+        0 => "No releases".into(),
+        n => plural(n, "release", "releases"),
     })
 }
 
@@ -973,38 +993,21 @@ mod tests {
     }
 
     #[test]
-    fn artist_songs_read_as_a_track_list_without_an_artist_column() {
-        let mut s = AppState::new();
-        s.tracks.absorb(crate::app::ports::Page { items: vec![track(1), track(2)], offset: 0, total: 2 });
-        s.playback.track = Some(track(2));
-        s.view = View::Artist(ArtistPage::new("spotify:artist:x".into()));
-        let out = screen(&s);
-        let header = out.lines().find(|l| l.contains("TITLE")).expect("column header");
-        assert!(header.contains('#') && header.contains("ALBUM") && header.contains("TIME"), "{header}");
-        assert!(!header.contains("ARTIST"), "{header}");
-        let row = |title: &str| out.lines().find(|l| l.contains(title)).unwrap().to_string();
-        assert!(row("Song 1").contains("1 "), "numbered");
-        assert!(row("Song 2").contains('▶'), "playing one marked");
-    }
-
-    #[test]
-    fn artist_rows_say_artist_until_their_catalog_is_known() {
-        use crate::app::state::Catalog;
+    fn artist_rows_say_artist_until_their_releases_are_known() {
         assert_eq!(catalog_label(None), None, "row shows the placeholder");
-        assert_eq!(catalog_label(Some(&Catalog::Releases(60))).as_deref(), Some("60 releases"));
-        let c = Catalog::Counts { albums: 7, singles: 14 };
-        assert_eq!(catalog_label(Some(&c)).as_deref(), Some("7 albums · 14 singles"));
+        assert_eq!(catalog_label(Some(&21)).as_deref(), Some("21 releases"));
+        assert_eq!(catalog_label(Some(&1)).as_deref(), Some("1 release"));
 
         let mut s = AppState::new();
         s.lib_mode = crate::app::state::LibraryMode::Artists;
         s.artists.absorb(crate::app::ports::Page {
-            items: vec![crate::app::model::Artist { uri: "spotify:artist:a".into(), name: "Nas".into(), genres: vec!["rap".into()] }],
+            items: vec![crate::app::model::Artist { uri: "spotify:artist:a".into(), name: "Nas".into() }],
             offset: 0,
             total: 1,
         });
-        assert!(screen(&s).contains("Artist"), "placeholder, not genres");
-        s.discographies.put("spotify:artist:a", c);
-        assert!(screen(&s).contains("7 albums · 14 singles"));
+        assert!(screen(&s).contains("Artist"), "placeholder");
+        s.release_totals.put("spotify:artist:a", 21);
+        assert!(screen(&s).contains("21 releases"));
     }
 
     #[test]

@@ -39,15 +39,6 @@ impl Track {
 pub struct Artist {
     pub uri: Uri,
     pub name: String,
-    pub genres: Vec<String>,
-}
-
-/// An artist's own details, for the top of their page.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArtistProfile {
-    pub uri: Uri,
-    pub name: String,
-    pub genres: Vec<String>,
 }
 
 /// One of an artist's releases, as listed on their page.
@@ -58,16 +49,21 @@ pub struct Release {
     pub kind: ReleaseKind,
     pub year: Option<u16>,
     pub track_count: u32,
+    pub cover_url: Option<String>,
 }
 
-/// The section a release is listed under. Singles include EPs; `AppearsOn` is
-/// someone else's release the artist features on.
+/// The section a release is listed under (Spotify's `album_type`). Singles
+/// include EPs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReleaseKind {
     Album,
     Single,
     Compilation,
-    AppearsOn,
+}
+
+impl ReleaseKind {
+    /// Section order on an artist page.
+    pub const ORDER: [ReleaseKind; 3] = [Self::Album, Self::Single, Self::Compilation];
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
