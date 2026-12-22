@@ -11,7 +11,7 @@ use reqwest::Method;
 use serde::Deserialize;
 
 use crate::app::model::{
-    Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
+    Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, SearchResults, Track, Uri,
     LIKED_URI,
 };
 
@@ -648,7 +648,6 @@ impl SpotifyApi for LiveApi {
     }
 
     async fn search(&self, query: &str, cat: SearchCategory, offset: u32) -> PortResult<SearchPage> {
-        use crate::app::model::SearchResults;
         let type_ = match cat {
             SearchCategory::Songs => "track",
             SearchCategory::Artists => "artist",

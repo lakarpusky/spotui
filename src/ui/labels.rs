@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 use super::text::{fmt_length, plural, truncate};
 use super::theme;
 use crate::app::filter::ReleaseFilter;
-use crate::app::model::{Release, ReleaseKind};
+use crate::app::model::{Playback, Playlist, Release, ReleaseKind, RepeatMode};
 use crate::app::state::ArtistPage;
 use crate::app::AppState;
 
@@ -70,7 +70,7 @@ pub fn album_info(artist: &str, count: Option<u32>, length: Option<Duration>, wi
     format!("{} · {info}", truncate(artist, room))
 }
 
-pub fn playlist_info(p: &crate::app::model::Playlist, length: Option<Duration>) -> String {
+pub fn playlist_info(p: &Playlist, length: Option<Duration>) -> String {
     let count = track_count_label(p.track_count);
     match length {
         Some(d) if !d.is_zero() => format!("{count} · {}", fmt_length(d)),
@@ -81,8 +81,7 @@ pub fn playlist_info(p: &crate::app::model::Playlist, length: Option<Duration>) 
 /// Shuffle and repeat beside the volume: green when on, dim when off, and
 /// repeat-one carries a subscript 1. Text symbols rather than emoji
 /// (🔀 🔁 🔂), since emoji draw in their own colours and can't be dimmed.
-pub fn play_modes(p: &crate::app::model::Playback) -> Vec<Span<'static>> {
-    use crate::app::model::RepeatMode;
+pub fn play_modes(p: &Playback) -> Vec<Span<'static>> {
     let shuffle = Span::styled("⇄", if p.shuffle { theme::green() } else { theme::dim() });
     let repeat = match p.repeat {
         RepeatMode::Off => Span::styled("↻ ", theme::dim()),

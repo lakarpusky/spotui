@@ -9,9 +9,9 @@ use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::model::{Connection, Cover, Loadable, RepeatMode, SearchCategory};
+use crate::app::model::{Connection, Cover, Loadable, Release, RepeatMode, SearchCategory, SearchResults};
 use crate::app::settings::{Quality, Row, SettingsPage};
-use crate::app::state::{ArtistPage, Overlay, Pane, View};
+use crate::app::state::{ArtistPage, LibraryMode, Overlay, Paged, Pane, View};
 use crate::app::AppState;
 
 use super::labels::{album_info, catalog_label, empty_filter_label, filter_label, list_name, play_modes, playlist_info, release_type};
@@ -115,7 +115,7 @@ fn pane_block(title: &str, focused: bool) -> Block<'_> {
 
 /// `[ Albums      Artists ]`: each bracket key beside the list it switches to.
 /// Only the neighbours, since all three names don't fit the default pane width.
-fn list_switcher(mode: crate::app::state::LibraryMode, width: usize) -> Line<'static> {
+fn list_switcher(mode: LibraryMode, width: usize) -> Line<'static> {
     let (prev, next) = (mode.step(-1).label(), mode.step(1).label());
     let gap = width.saturating_sub(prev.len() + next.len() + 4).max(1);
     Line::from(vec![
@@ -152,7 +152,6 @@ fn library_row_style(focused: bool, cursor: bool, open: bool) -> Style {
 }
 
 fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usize; 3]) {
-    use crate::app::state::LibraryMode;
     let focused = state.focus == Pane::Library;
     let filter = state.lib_filter();
     let mut title = format!("[1] {}", state.lib_mode.label().to_uppercase());
@@ -186,7 +185,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
     let divider = || Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider()));
     // The rows the filter keeps, and where the cursor sits among them.
     fn rows<T: crate::app::filter::Named>(
-        list: &crate::app::state::Paged<T>,
+        list: &Paged<T>,
         filter: &str,
         offset: &mut usize,
         visible: usize,
@@ -250,7 +249,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
 const COULDNT_LOAD: &str = "Couldn't load";
 
 /// What to say in place of an empty list's rows.
-fn nothing_in<T>(list: &crate::app::state::Paged<T>, none: &'static str) -> Option<&'static str> {
+fn nothing_in<T>(list: &Paged<T>, none: &'static str) -> Option<&'static str> {
     list.items.is_empty().then_some(if list.failed { COULDNT_LOAD } else { none })
 }
 
@@ -445,7 +444,7 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
     let gap = " ".repeat(CARD_GAP);
     let blank_cover = Style::default().bg(Color::Rgb(32, 32, 32));
 
-    let shown: &[crate::app::model::Release] = page.shown().map_or(&[], |list| &list.items);
+    let shown: &[Release] = page.shown().map_or(&[], |list| &list.items);
     let loading = page.shown().is_none_or(|list| list.loading);
     let mut lines: Vec<Line> = vec![Line::from("")];
     let (mut sel_top, mut sel_bottom) = (0, 0);
@@ -717,13 +716,13 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usiz
             let max = inner.height.saturating_sub(4) as usize;
             let start = scroll(offset, *selected, res.len(), max);
             let rows: Vec<(usize, String)> = match res {
-                crate::app::model::SearchResults::Tracks(v) => v.iter().enumerate().map(|(i, t)| {
+                SearchResults::Tracks(v) => v.iter().enumerate().map(|(i, t)| {
                     (i, format!("{} — {}", truncate(&t.title, 50), truncate(&t.artist_line(), 40)))
                 }).collect(),
-                crate::app::model::SearchResults::Artists(v) => v.iter().enumerate().map(|(i, a)| {
+                SearchResults::Artists(v) => v.iter().enumerate().map(|(i, a)| {
                     (i, a.name.clone())
                 }).collect(),
-                crate::app::model::SearchResults::Albums(v) => v.iter().enumerate().map(|(i, a)| {
+                SearchResults::Albums(v) => v.iter().enumerate().map(|(i, a)| {
                     (i, format!("{} — {}", truncate(&a.name, 40), truncate(&a.artist, 30)))
                 }).collect(),
             };
@@ -739,7 +738,7 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usiz
         Loadable::Loaded(_) => lines.push(Line::from(Span::styled("no results", theme::dim()))),
         Loadable::Loading => lines.push(Line::from(Span::styled("searching…", theme::dim()))),
         // The message itself is shown in full by the error toast.
-        Loadable::Failed(_) => lines.push(Line::from(Span::styled("search failed", theme::amber()))),
+        Loadable::Failed => lines.push(Line::from(Span::styled("search failed", theme::amber()))),
         // Typing: the query hasn't gone out yet, so there's nothing to show.
         Loadable::NotLoaded if state.search_due.is_some() => {}
         _ if query.trim().len() >= 2 => {

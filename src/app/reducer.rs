@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::action::{Action, Edit, Effect};
 use super::filter;
-use super::model::{self, Connection, Loadable, RepeatMode, Track, Uri};
+use super::model::{self, Connection, Loadable, RepeatMode, SearchResults, Track, Uri};
 use super::ports::{LengthPage, Page};
 use super::filter::{plain, shows};
 use super::lookup::{self, Added, Listed, Lookup, Request};
@@ -192,7 +192,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         CloseSearch | CloseOverlay => {
             state.search_due = None;
             // A search error belongs to the search; don't carry it back to the list.
-            if let Overlay::Search { results: Loadable::Failed(_), .. } = &state.overlay {
+            if let Overlay::Search { results: Loadable::Failed, .. } = &state.overlay {
                 state.last_error = None;
             }
             state.overlay = Overlay::None;
@@ -429,7 +429,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         PortFailed(effect, msg) => {
-            request_failed(state, &effect, &msg);
+            request_failed(state, &effect);
             set_error(state, msg);
             vec![]
         }
@@ -932,7 +932,7 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
     if let Overlay::Search { results: Loadable::Loaded(res), selected, query, .. } = &state.overlay {
         let selected = *selected;
         match res {
-            crate::app::model::SearchResults::Tracks(tracks) => {
+            SearchResults::Tracks(tracks) => {
                 if let Some(t) = tracks.get(selected).cloned() {
                     let tracks = tracks.clone();
                     let query = search_terms(query);
@@ -951,7 +951,7 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                     return play_from_view(state, "spotui:search".into(), t);
                 }
             }
-            crate::app::model::SearchResults::Artists(items) => {
+            SearchResults::Artists(items) => {
                 if let Some(a) = items.get(selected) {
                     let uri = a.uri.clone();
                     // Opened before the overlay closes: the page takes its name from the result.
@@ -960,7 +960,7 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                     return fx;
                 }
             }
-            crate::app::model::SearchResults::Albums(items) => {
+            SearchResults::Albums(items) => {
                 if let Some(a) = items.get(selected) {
                     let uri = a.uri.clone();
                     state.overlay = Overlay::None;
@@ -1145,7 +1145,7 @@ fn artist_name(state: &AppState, uri: &str) -> String {
         return a.name.clone();
     }
     match &state.overlay {
-        Overlay::Search { results: Loadable::Loaded(crate::app::model::SearchResults::Artists(items)), .. } => {
+        Overlay::Search { results: Loadable::Loaded(SearchResults::Artists(items)), .. } => {
             items.iter().find(|a| a.uri == uri).map(|a| a.name.clone()).unwrap_or_default()
         }
         _ => {
@@ -2061,7 +2061,7 @@ fn add_playlist(state: &mut AppState, p: model::Playlist) {
 }
 
 /// Only what waited for this request stops waiting; the rest is still on its way.
-fn request_failed(state: &mut AppState, effect: &Effect, msg: &str) {
+fn request_failed(state: &mut AppState, effect: &Effect) {
     match effect {
         Effect::FetchPlaylists { .. } => state.playlists.load_failed(),
         Effect::FetchArtists { .. } => state.artists.load_failed(),
@@ -2087,7 +2087,7 @@ fn request_failed(state: &mut AppState, effect: &Effect, msg: &str) {
                 if category == cat && search_terms(query) == *q {
                     *loading_more = false;
                     if matches!(results, Loadable::Loading) {
-                        *results = Loadable::Failed(msg.to_string());
+                        *results = Loadable::Failed;
                     }
                 }
             }

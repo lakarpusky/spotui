@@ -8,12 +8,12 @@ use super::model::{
     Album, Artist, Connection, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
 };
 use super::ports::{LengthPage, Page, SearchPage};
-use super::state::Pane;
+use super::state::{LibraryMode, Pane};
 
 #[derive(Debug)]
 pub enum Action {
     FocusPane(Pane),
-    SetLibraryMode(crate::app::state::LibraryMode),
+    SetLibraryMode(LibraryMode),
     CyclePane,
     MoveSelection(i32),
     /// Left/right between cards on the artist page.
@@ -69,15 +69,10 @@ pub enum Action {
     LoadedCover(Uri, Cover),
     LoadedSearch { query: String, cat: SearchCategory, offset: u32, page: SearchPage },
     /// The librespot player finished the current track → advance.
-    /// (Constructed only by the live player's event stream.)
-    #[allow(dead_code)]
     TrackEnded,
     /// librespot reported the track is unavailable / failed to load.
-    /// (Constructed only by the live player's event stream.)
-    #[allow(dead_code)]
     PlaybackFailed(String),
-    /// The streaming connection changed. (Constructed only by the live player.)
-    #[allow(dead_code)]
+    /// The streaming connection changed.
     Connection(Connection),
     /// R: replace the streaming connection with a fresh one.
     Reconnect,

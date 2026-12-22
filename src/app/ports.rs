@@ -8,18 +8,13 @@
 use async_trait::async_trait;
 
 use super::model::{
-    Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
+    Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, SearchResults, Track, Uri,
 };
 
 #[derive(Debug, thiserror::Error)]
-#[allow(dead_code)] // some variants are only constructed by the live adapters
 pub enum PortError {
     #[error("Spotify login expired; restart spotui to log in again")]
     Unauthorized,
-    #[error("premium required")]
-    PremiumRequired,
-    #[error("no active device")]
-    NoDevice,
     #[error("network: {0}")]
     Network(String),
     /// A short rate limit, worth retrying; `retry_after` in seconds when Spotify
@@ -54,7 +49,7 @@ pub struct LengthPage {
 /// One page of search results, plus how many the search has in total.
 #[derive(Debug)]
 pub struct SearchPage {
-    pub results: super::model::SearchResults,
+    pub results: SearchResults,
     pub total: u32,
 }
 

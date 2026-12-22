@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use super::model::{
-    Album, Artist, Connection, Cover, Loadable, Playback, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
+    Album, Artist, Connection, Cover, Loadable, Playback, Playlist, Release, ReleaseKind, SearchCategory,
+    SearchResults, Track, Uri, LIKED_URI,
 };
 use super::filter::{shows, ReleaseFilter};
 use super::ports::Page;
@@ -63,7 +64,7 @@ pub enum Overlay {
     Search {
         query: String,
         category: SearchCategory,
-        results: Loadable<crate::app::model::SearchResults>,
+        results: Loadable<SearchResults>,
         selected: usize,
         /// Results the search has in total (loaded lazily, a page at a time).
         total: u32,
@@ -803,7 +804,7 @@ impl AppState {
     /// search, a playlist, album or artist. An album opened from search
     /// falls back to its tracks' album name while it's on screen.
     pub fn context_name(&self, uri: &str) -> Option<String> {
-        if uri == super::model::LIKED_URI {
+        if uri == LIKED_URI {
             return Some("Liked Songs".into());
         }
         if uri == "spotui:search" {

@@ -7,8 +7,7 @@ use serde::{Deserialize, Serialize};
 pub type Uri = String;
 
 /// Sentinel context for the user's saved tracks ("Liked Songs"), which isn't a
-/// real playlist in the API. (Only referenced by the live adapters.)
-#[allow(dead_code)]
+/// real playlist in the API.
 pub const LIKED_URI: &str = "spotui:liked";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,18 +170,16 @@ impl SearchResults {
 
 /// Lazy-load lifecycle for a pane section.
 #[derive(Clone, Debug, Default)]
-#[allow(dead_code)] // Failed is set by the runtime's error path (WIP surfacing)
 pub enum Loadable<T> {
     #[default]
     NotLoaded,
     Loading,
     Loaded(T),
-    Failed(String),
+    Failed,
 }
 
 /// The streaming connection to Spotify, as the player reports it.
 #[derive(Clone, Debug, Default, PartialEq)]
-#[allow(dead_code)] // only the live player reports a lost connection
 pub enum Connection {
     #[default]
     Online,
