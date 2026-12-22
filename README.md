@@ -56,7 +56,7 @@ Esc / ⌫     back to the artist page an album was opened from, or the list :go 
 Space       play / pause
 n / p       next / previous (p does nothing on the first track)
 ← → (h l)   seek ∓5s (on an artist page: move between albums)
-+ / -       volume ±5 (the system volume, on macOS)
++ / -       volume ±5 (spotui's own, apart from the system volume)
 s / r       shuffle / repeat (off → context → track)
 R           fresh connection to Spotify (logs in again in the browser if the saved login was rejected)
 g           go to the list that's playing (shown as "From …" in the player bar)
@@ -170,6 +170,5 @@ full breakdown is in `tasks/00-product.md`.
 - Search fetches 10 results at a time; scrolling near the end loads the next
   10, up to 1000.
 - One Spotify app serves up to 5 accounts (added under User Management).
-- On macOS the volume is the system output volume, kept in sync both ways.
-  Elsewhere it's spotui's own software volume.
+- The volume is spotui's own: it doesn't move the system volume, or follow it.
 - Built on **librespot 0.8**. No user queue yet.

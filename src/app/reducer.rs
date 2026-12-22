@@ -374,10 +374,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.last_sync = Instant::now();
             vec![]
         }
-        VolumeSynced(v) => {
-            state.playback.volume = v.min(100);
-            vec![]
-        }
         Tick => {
             if state.error_at.elapsed() >= ERROR_TTL {
                 state.last_error = None;

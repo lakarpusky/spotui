@@ -33,7 +33,6 @@ use crate::app::ports::{Player, PortError, PortResult};
 use crate::app::Action;
 
 use super::paths::config_dir;
-use super::system_volume::SystemVolume;
 
 /// librespot's keymaster id — the only client Spotify's access point accepts for
 /// streaming. Accepts any 127.0.0.1 loopback redirect, so no app registration.
@@ -46,8 +45,6 @@ const SESSION_SCOPES: &[&str] = &["streaming", "user-read-email", "user-read-pri
 pub struct Controller {
     player: Arc<LibrespotPlayer>,
     mixer: Arc<dyn Mixer>,
-    /// When present, volume is the OS volume and the mixer stays at full.
-    system_volume: Option<SystemVolume>,
     /// The streaming connection. Replaced whenever it drops.
     session: Mutex<Session>,
     /// Holds the saved login used to reconnect.
@@ -181,16 +178,13 @@ pub async fn start(tx: UnboundedSender<Action>) -> Result<(Arc<Controller>, Play
         move || backend(None, AudioFormat::default()),
     );
 
-    let system_volume = SystemVolume::start(tx.clone());
-    if system_volume.is_some() {
-        mixer.set_volume(u16::MAX);
-    }
+    // It opens at half; the app starts at 100%.
+    mixer.set_volume(u16::MAX);
 
     let events = player.get_player_event_channel();
     let controller = Arc::new(Controller {
         player,
         mixer,
-        system_volume,
         session: Mutex::new(session),
         cache,
         reconnecting: tokio::sync::Mutex::new(()),
@@ -257,10 +251,7 @@ impl Player for Controller {
         Ok(())
     }
     async fn set_volume(&self, volume: u8) -> PortResult<()> {
-        match &self.system_volume {
-            Some(os) => os.set(volume),
-            None => self.mixer.set_volume((volume as u32 * u16::MAX as u32 / 100) as u16),
-        }
+        self.mixer.set_volume((volume as u32 * u16::MAX as u32 / 100) as u16);
         Ok(())
     }
     /// R: a fresh session now, even if the current one looks alive.

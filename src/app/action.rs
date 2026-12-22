@@ -81,10 +81,6 @@ pub enum Action {
     Connection(Connection),
     /// R: replace the streaming connection with a fresh one.
     Reconnect,
-    /// The OS output volume was read or changed outside spotui (0..=100).
-    /// (Constructed only by the live system-volume watcher.)
-    #[allow(dead_code)]
-    VolumeSynced(u8),
     Tick,
     /// The effect that failed, and why.
     PortFailed(Effect, String),
