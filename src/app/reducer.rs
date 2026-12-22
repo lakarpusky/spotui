@@ -1113,12 +1113,9 @@ fn selected_release(state: &AppState) -> Option<(Uri, Uri, u32)> {
     Some((page.uri.clone(), r.uri.clone(), r.track_count))
 }
 
-/// Enter: open the release (Esc comes back). A one-track release plays.
+/// Enter: open the release (Esc comes back).
 fn activate_artist_row(state: &mut AppState) -> Vec<Effect> {
-    let Some((artist, uri, tracks)) = selected_release(state) else { return vec![] };
-    if tracks == 1 {
-        return play_artist_release(state);
-    }
+    let Some((artist, uri, _)) = selected_release(state) else { return vec![] };
     state.back.push(artist);
     open_list(state, uri)
 }

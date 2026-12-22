@@ -290,14 +290,14 @@ fn opening_an_album_on_its_way_to_play_sends_no_second_call() {
 }
 
 #[test]
-fn enter_on_a_one_track_release_plays_it_in_place() {
+fn enter_opens_a_one_track_release_too() {
     let one = model::Release { track_count: 1, ..release("s1", model::ReleaseKind::Single) };
     let mut s = on_artist_page(vec![one], 1);
-    let fx = reduce(&mut s, Action::ActivateSelection);
-    assert!(matches!(api_calls(&fx)[..], [Effect::FetchTracks { context, offset: 0 }] if context == "spotify:album:s1"), "{fx:?}");
-    assert!(matches!(s.view, View::Artist(_)), "stays on the artist page");
-    assert!(s.back.is_empty());
-    assert_eq!(played(&reduce(&mut s, Action::LoadedTracks("spotify:album:s1".into(), page(vec![track(1)], 1)))), Some("spotify:track:1"));
+    reduce(&mut s, Action::ActivateSelection);
+    assert!(matches!(s.view, View::Tracks));
+    assert_eq!(s.active_context.as_deref(), Some("spotify:album:s1"));
+    let fx = reduce(&mut s, Action::LoadedTracks("spotify:album:s1".into(), page(vec![track(1)], 1)));
+    assert!(played(&fx).is_none(), "opening doesn't play");
 }
 
 #[test]
