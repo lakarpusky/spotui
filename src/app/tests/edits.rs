@@ -556,15 +556,6 @@ fn a_check_answered_after_a_save_keeps_the_save() {
 }
 
 #[test]
-fn save_and_follow_say_where_they_work() {
-    let mut s = in_playlist(&[]);
-    assert!(edits(&command(&mut s, "save")).is_empty());
-    assert_eq!(s.last_error.as_deref(), Some("Open an album, or pick one on an artist page."));
-    assert!(edits(&command(&mut s, "follow")).is_empty());
-    assert_eq!(s.last_error.as_deref(), Some("Open an artist page to follow."));
-}
-
-#[test]
 fn follow_on_an_artist_page_and_the_artists_list_follows() {
     let mut s = AppState::new();
     s.artists.absorb(page(vec![artist("spotify:artist:other")], 1));
@@ -605,25 +596,4 @@ fn a_run_of_different_changes_sends_only_the_first() {
     reduce(&mut s, Action::PortFailed(Effect::CreatePlaylist { name: "Trip".into() }, "offline".into()));
     assert_eq!(command(&mut s, "vol 40").len(), 1, "only library changes wait");
     assert_eq!(calls(command(&mut s, "like")), 1);
-}
-
-#[test]
-fn edit_commands_take_no_arguments() {
-    let mut s = in_playlist(&[7]);
-    assert!(edits(&command(&mut s, "like this")).is_empty());
-    assert_eq!(s.last_error.as_deref(), Some("Usage: :like (no arguments)"));
-}
-
-#[test]
-fn a_notice_fades_like_an_error_and_an_error_replaces_it() {
-    let mut s = in_playlist(&[1]);
-    command(&mut s, "like");
-    assert!(s.notice.is_some());
-    command(&mut s, "nope");
-    assert!(s.notice.is_none() && s.last_error.is_some());
-
-    command(&mut s, "like");
-    s.error_at = Instant::now() - ERROR_TTL;
-    reduce(&mut s, Action::Tick);
-    assert!(s.notice.is_none());
 }

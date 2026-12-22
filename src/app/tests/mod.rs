@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::app::action::{Action, Effect};
 use crate::app::model::{self, Connection, Loadable, Playlist, RepeatMode, Track};
 use crate::app::ports::{LengthPage, Page};
-use crate::app::reducer::{reduce, ERROR_TTL};
+use crate::app::reducer::reduce;
 use crate::app::state::{AppState, ArtistPage, LibraryMode, Overlay, Paged, Pane, View};
 
 mod artist_page;

@@ -24,7 +24,7 @@ const SEARCH_IDLE: Duration = Duration::from_millis(300);
 /// Cap on cached covers (each ~12 KB); cleared wholesale when exceeded.
 const COVER_CACHE_CAP: usize = 128;
 /// How long an error stays on screen.
-pub(crate) const ERROR_TTL: Duration = Duration::from_secs(8);
+const ERROR_TTL: Duration = Duration::from_secs(8);
 /// Rows either side of the cursor that background work looks at: about a
 /// screenful, never the whole list.
 const BACKGROUND_WINDOW: usize = 25;

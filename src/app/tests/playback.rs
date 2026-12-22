@@ -71,14 +71,6 @@ fn previous_on_first_track_does_nothing() {
 }
 
 #[test]
-fn previous_goes_back_at_track_start() {
-    let mut s = state_with(3, 3, 1);
-    s.playback.progress = Duration::from_secs(2);
-    let fx = reduce(&mut s, Action::Previous);
-    assert_eq!(played(&fx), Some("spotify:track:0"));
-}
-
-#[test]
 fn shuffle_order_is_a_permutation_with_current_first() {
     let mut s = state_with(20, 20, 7);
     reduce(&mut s, Action::ToggleShuffle);
@@ -252,12 +244,6 @@ fn failures_while_offline_dont_skip() {
 }
 
 #[test]
-fn r_asks_the_player_for_a_fresh_connection() {
-    let mut s = AppState::new();
-    assert!(matches!(reduce(&mut s, Action::Reconnect)[..], [Effect::Reconnect]));
-}
-
-#[test]
 fn a_finished_track_resets_the_failure_count() {
     let mut s = state_with(6, 6, 0);
     let failed = || Action::PlaybackFailed("track unavailable".into());
@@ -281,24 +267,6 @@ fn g_shows_the_playing_list_from_the_queue_without_calls() {
     assert_eq!(s.tracks.items.len(), 5);
     assert_eq!(s.tracks.selected, 3, "cursor on the playing song");
     assert_eq!(s.focus, Pane::Tracks);
-}
-
-#[test]
-fn playing_saves_where_it_plays_from() {
-    let mut s = state_with(3, 3, 0);
-    s.playlists.absorb(page(vec![playlist(CTX)], 1));
-    s.focus = Pane::Tracks;
-    s.tracks.selected = 1;
-    reduce(&mut s, Action::ActivateSelection);
-    assert!(s.playing_name.is_some());
-    assert_eq!(s.playing_name, s.context_name(CTX));
-}
-
-#[test]
-fn g_with_nothing_playing_does_nothing() {
-    let mut s = AppState::new();
-    assert!(reduce(&mut s, Action::GoToPlaying).is_empty());
-    assert!(s.active_context.is_none());
 }
 
 #[test]

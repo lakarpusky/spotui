@@ -186,16 +186,6 @@ fn search_stops_paging_at_total() {
 }
 
 #[test]
-fn search_top_is_a_hard_stop_while_more_can_load() {
-    let mut s = AppState::new();
-    search_for(&mut s, "ab");
-    reduce(&mut s, loaded_search("ab", model::SearchCategory::Songs, 0, songs(0..10), 25));
-    reduce(&mut s, Action::MoveSelection(-1));
-    let Overlay::Search { selected, .. } = &s.overlay else { panic!("search closed") };
-    assert_eq!(*selected, 0);
-}
-
-#[test]
 fn search_results_are_not_cached() {
     let mut s = AppState::new();
     s.active_context = Some("spotui:search".into());

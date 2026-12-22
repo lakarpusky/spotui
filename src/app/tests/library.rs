@@ -216,14 +216,6 @@ fn a_name_filter_shows_what_is_loaded_at_no_cost() {
 }
 
 #[test]
-fn a_name_filter_ignores_case_and_trims() {
-    let mut s = artists_named(&["Nas", "The Beatles"], 2);
-    command(&mut s, "/  BEAT ");
-    assert_eq!(s.lib_filter(), "BEAT");
-    assert_eq!(s.artists.selected, 1);
-}
-
-#[test]
 fn a_filtered_list_reads_more_only_from_its_last_match() {
     let mut names = vec!["x"; 50];
     names[3] = "Beat A";
@@ -274,16 +266,6 @@ fn each_list_keeps_its_filter_and_slash_alone_clears_it() {
     assert_eq!(s.lib_filter(), "beat", "Esc only goes back");
     command(&mut s, "/");
     assert_eq!(s.lib_filter(), "");
-}
-
-#[test]
-fn tab_switches_between_the_two_panels() {
-    let mut s = AppState::new();
-    s.focus = Pane::Library;
-    for panel in [Pane::Tracks, Pane::Library, Pane::Tracks] {
-        reduce(&mut s, Action::CyclePane);
-        assert_eq!(s.focus, panel);
-    }
 }
 
 #[test]

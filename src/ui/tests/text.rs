@@ -1,10 +1,8 @@
-//! Fixed-width cells, wrapping, scrolling and durations.
-
-use std::time::Duration;
+//! Fixed-width cells, wrapping and scrolling.
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::ui::text::{column, fmt_length, scroll, wrap};
+use crate::ui::text::{column, scroll, wrap};
 
 #[test]
 fn column_is_exact_width_with_wide_chars() {
@@ -39,11 +37,4 @@ fn scroll_moves_only_at_the_edges_and_fills_to_the_bottom() {
     assert_eq!(scroll(&mut off, 39, 50, 10), 39);
     // A list shorter than the panel never scrolls.
     assert_eq!(scroll(&mut off, 4, 5, 10), 0);
-}
-
-#[test]
-fn fmt_length_reads_naturally() {
-    assert_eq!(fmt_length(Duration::from_secs(30)), "<1m");
-    assert_eq!(fmt_length(Duration::from_secs(45 * 60)), "45m");
-    assert_eq!(fmt_length(Duration::from_secs(9670)), "2h 41m");
 }

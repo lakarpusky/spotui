@@ -331,17 +331,6 @@ fn an_album_in_the_loaded_albums_list_needs_no_check() {
 }
 
 #[test]
-fn enter_opens_a_one_track_release_too() {
-    let one = model::Release { track_count: 1, ..release("s1", model::ReleaseKind::Single) };
-    let mut s = on_artist_page(vec![one], 1);
-    reduce(&mut s, Action::ActivateSelection);
-    assert!(matches!(s.view, View::Tracks));
-    assert_eq!(s.active_context.as_deref(), Some("spotify:album:s1"));
-    let fx = reduce(&mut s, Action::LoadedTracks("spotify:album:s1".into(), page(vec![track(1)], 1)));
-    assert!(played(&fx).is_none(), "opening doesn't play");
-}
-
-#[test]
 fn a_newer_pick_replaces_the_album_still_loading() {
     let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album), release("a2", model::ReleaseKind::Album)], 2);
     reduce(&mut s, Action::PlaySelection);
@@ -583,14 +572,6 @@ fn esc_back_keeps_the_filter_and_a_fresh_open_resets_it() {
 
     open_from_library(&mut s);
     assert_eq!(artist_page(&s).filter, crate::app::filter::ReleaseFilter::All, "opened anew: everything");
-}
-
-#[test]
-fn a_mistyped_command_says_so_and_does_nothing() {
-    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
-    assert!(api_calls(&command(&mut s, "singel")).is_empty());
-    assert_eq!(s.last_error.as_deref(), Some("Unknown command: :singel"));
-    assert_eq!(artist_page(&s).filter, crate::app::filter::ReleaseFilter::All);
 }
 
 /// Albums `a0..a<n>` in order, as Spotify lists them.

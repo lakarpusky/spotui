@@ -18,15 +18,3 @@ fn screen(state: &AppState) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
-
-fn track(n: u32) -> crate::app::model::Track {
-    crate::app::model::Track {
-        uri: format!("spotify:track:{n}"),
-        title: format!("Song {n}"),
-        artists: vec!["Band".into()],
-        artist_uri: None,
-        album: "Record".into(),
-        cover_url: None,
-        duration: std::time::Duration::from_secs(200),
-    }
-}
