@@ -380,15 +380,15 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
         };
         let style = if t.playable { style } else { style.patch(theme::dim()) };
         let num = if is_playing { "▶".to_string() } else { format!("{}", n + 1) };
+        let num_style = if is_playing || is_sel { style } else { theme::dim() };
         let row = format!(
-            "{}{}{}{}{}",
-            cell(&num, num_w),
+            "{}{}{}{}",
             column(&t.title, title_w),
             column(or_placeholder(&t.album), album_w),
             column(or_placeholder(&t.artist_line()), artist_w),
             rcell(&fmt_duration(t.duration), time_w),
         );
-        lines.push(Line::from(Span::styled(row, style)));
+        lines.push(Line::from(vec![Span::styled(cell(&num, num_w), num_style), Span::styled(row, style)]));
     }
 
     if state.tracks.loading {
