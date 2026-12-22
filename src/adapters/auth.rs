@@ -49,9 +49,12 @@ pub const WEB_SCOPES: &[&str] = &[
 
 pub async fn login(client_id: &str, gate: Arc<RateGate>, vault: Arc<Vault>) -> Result<Arc<WebAuth>> {
     let dir = config_dir()?;
-    let token = reuse_or_login(client_id, &vault).await?;
+    let (token, new_login) = reuse_or_login(client_id, &vault).await?;
     vault.save_refresh_token(&token.refresh_token);
     let auth = Arc::new(WebAuth::new(client_id.to_string(), token, &dir, gate, vault));
+    if new_login {
+        auth.drop_other_account().await;
+    }
     keep_fresh(&auth);
     Ok(auth)
 }
@@ -78,13 +81,14 @@ fn keep_fresh(auth: &Arc<WebAuth>) {
     });
 }
 
-/// A saved refresh token means a silent token mint; otherwise, the browser.
-async fn reuse_or_login(client_id: &str, vault: &Vault) -> Result<OAuthToken> {
+/// A saved refresh token means a silent token mint; otherwise the browser
+/// (true), where another account may have logged in.
+async fn reuse_or_login(client_id: &str, vault: &Vault) -> Result<(OAuthToken, bool)> {
     // A refresh keeps the scopes of the login it came from, so a new scope
     // needs a browser login once.
     if let Some(refresh) = vault.refresh_token(WEB_SCOPES) {
         match refresh_token(&http_client(), client_id, &refresh).await {
-            Ok(tok) => return Ok(tok),
+            Ok(tok) => return Ok((tok, false)),
             // Only this one is worth a new login.
             Err(PortError::Unauthorized) => {}
             Err(PortError::Network(e)) => {
@@ -104,7 +108,7 @@ async fn reuse_or_login(client_id: &str, vault: &Vault) -> Result<OAuthToken> {
         .await
         .context("Web API login failed — check your client id and that the redirect URI is registered")?;
     vault.save_web_login(&tok.refresh_token, WEB_SCOPES);
-    Ok(tok)
+    Ok((tok, true))
 }
 
 fn http_client() -> Client {
@@ -391,6 +395,17 @@ impl WebAuth {
         body: Option<serde_json::Value>,
     ) -> PortResult<serde_json::Value> {
         self.request(method, path, query, body).await
+    }
+
+    /// After a browser login: what's stored goes unless it's the same user's.
+    /// One call (`/me`).
+    async fn drop_other_account(&self) {
+        let id = |me: serde_json::Value| me.get("id").and_then(|id| id.as_str()).map(str::to_string);
+        let before = self.cached_json("/me", &[], Fresh::For(Duration::MAX)).and_then(id);
+        let now = self.get_json("/me", &[], Fresh::Refetch).await.ok().and_then(id);
+        if before.is_none() || before != now {
+            self.disk.clear();
+        }
     }
 
     /// Drop a stored answer, so the next read fetches it; false if there was none.

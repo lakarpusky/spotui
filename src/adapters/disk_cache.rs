@@ -108,6 +108,13 @@ impl DiskCache {
         std::fs::remove_file(self.file(key)).is_ok()
     }
 
+    pub fn clear(&self) {
+        let Ok(dir) = std::fs::read_dir(&self.dir) else { return };
+        for entry in dir.flatten() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+
     /// Keep the newest `MAX_ENTRIES`.
     fn prune(&self) {
         let Ok(dir) = std::fs::read_dir(&self.dir) else { return };
