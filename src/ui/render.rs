@@ -348,12 +348,9 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
     let num_w = 4;
     let time_w = 6;
     let rest = w.saturating_sub(num_w + time_w);
-    // The title column grows to the longest loaded title (+1 gap), up to 3/5 so
-    // one very long title can't push out album and artist, which split the rest.
-    let longest = state.tracks.items.iter().map(|t| t.title.width()).max().unwrap_or(0) + 1;
-    let title_w = longest.clamp(rest / 3, rest * 3 / 5);
-    let album_w = (rest - title_w) / 2;
-    let artist_w = rest - title_w - album_w;
+    // Even columns; the title takes what doesn't divide.
+    let (album_w, artist_w) = (rest / 3, rest / 3);
+    let title_w = rest - album_w - artist_w;
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(Span::styled(
