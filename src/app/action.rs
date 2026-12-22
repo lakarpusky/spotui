@@ -79,6 +79,8 @@ pub enum Action {
     TrackEnded,
     /// librespot couldn't play or preload this track, and why.
     PlaybackFailed(Uri, String),
+    /// The same, because Spotify doesn't have it here: trying again can't help.
+    Unavailable(Uri),
     /// The player started, resumed or paused this track, or fell behind: where it is.
     PlayerAt(Uri, Duration),
     /// The song is about to end: get the next one ready.

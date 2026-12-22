@@ -20,6 +20,7 @@ use librespot::core::error::ErrorKind;
 use librespot::core::session::Session;
 use librespot::core::spotify_id::SpotifyId;
 use librespot::core::SpotifyUri;
+use librespot::metadata::audio::AudioItem;
 use librespot::oauth::OAuthClientBuilder;
 use librespot::playback::audio_backend;
 use librespot::playback::config::{AudioFormat, Bitrate, PlayerConfig};
@@ -75,12 +76,26 @@ const LOGIN_WAIT: Duration = Duration::from_secs(3 * 60);
 /// answer to its login, and R can't help until the attempt ends.
 const CONNECT_WAIT: Duration = Duration::from_secs(30);
 
+/// How long to wait to learn why a song didn't load.
+const REASON_WAIT: Duration = Duration::from_secs(5);
+
 const LOGIN_REJECTED: &str =
     "Spotify rejected the saved streaming login, so songs can't play. Press R to log in again in your browser.";
 
 impl Controller {
     fn session_lost(&self) -> bool {
         self.session.lock().map(|s| s.is_invalid()).unwrap_or(true)
+    }
+
+    /// Why a song didn't load, which the player doesn't say: true when Spotify
+    /// has nothing to play for it here, false when loading it went wrong. Over
+    /// the streaming connection, no Web API call.
+    async fn not_on_spotify(&self, track: SpotifyUri) -> bool {
+        let Some(session) = self.session.lock().ok().map(|s| s.clone()) else { return false };
+        match tokio::time::timeout(REASON_WAIT, AudioItem::get_file(&session, track)).await {
+            Ok(Ok(item)) => item.availability.is_err() || item.files.is_empty(),
+            _ => false,
+        }
     }
 
     fn report(&self, c: Connection) {
@@ -266,7 +281,17 @@ pub fn forward_player_events(mut events: PlayerEventChannel, tx: UnboundedSender
                     None
                 }
                 PlayerEvent::Unavailable { track_id, .. } => {
-                    Some(Action::PlaybackFailed(track_id.to_string(), "track unavailable".into()))
+                    let (c, tx) = (controller.clone(), tx.clone());
+                    // On the side: it may be the next song, with this one still playing.
+                    tokio::spawn(async move {
+                        let uri = track_id.to_string();
+                        let _ = tx.send(if c.not_on_spotify(track_id).await {
+                            Action::Unavailable(uri)
+                        } else {
+                            Action::PlaybackFailed(uri, "the song couldn't be loaded".into())
+                        });
+                    });
+                    None
                 }
                 PlayerEvent::Stopped { track_id, .. } => {
                     Some(Action::PlaybackFailed(track_id.to_string(), "playback stopped".into()))
@@ -311,7 +336,7 @@ impl Player for Controller {
     async fn play(&self, _context: &Uri, track: &Uri, position_ms: u32, paused: bool) -> PortResult<()> {
         // A local file, say: skipped like any song that can't play.
         let Some(id) = track_id(track) else {
-            let _ = self.tx.send(Action::PlaybackFailed(track.clone(), "track unavailable".into()));
+            let _ = self.tx.send(Action::Unavailable(track.clone()));
             return Ok(());
         };
         self.connected()?;

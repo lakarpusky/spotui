@@ -468,3 +468,41 @@ fn r_reconnects_only_when_it_can_help_and_every_30_seconds() {
     reduce(&mut s, Action::PlayerAt(playing, Duration::ZERO));
     assert_eq!(presses(&mut s), 0, "songs play again");
 }
+
+#[test]
+fn songs_known_to_be_unavailable_are_passed_over_both_ways() {
+    let mut s = state_with(8, 8, 0);
+    (1..6).for_each(|i| s.play_queue.items[i].playable = false);
+    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:6"));
+    assert_eq!(played(&reduce(&mut s, Action::Previous)), Some("spotify:track:0"));
+    assert_eq!(s.queue.first().map(|t| t.title.as_str()), Some("t6"), "what's next");
+    assert!(s.last_error.is_none());
+}
+
+#[test]
+fn songs_found_to_be_unavailable_are_tried_once_and_never_stop_playback() {
+    let turns_out = |s: &mut AppState| {
+        let uri = s.playback.track.clone().unwrap().uri;
+        reduce(s, Action::Unavailable(uri))
+    };
+    let mut s = state_with(6, 6, 0);
+    s.playback.is_playing = true;
+    for next in 1..6 {
+        assert_eq!(played(&turns_out(&mut s)), Some(track(next).uri.as_str()));
+    }
+    assert!(s.playback.is_playing && !s.stream_failing);
+
+    // Nothing left that can play: it ends, even on repeat-all.
+    s.playback.repeat = RepeatMode::Context;
+    assert!(turns_out(&mut s).is_empty());
+    assert!(!s.playback.is_playing);
+
+    let mut s = state_with(2, 2, 0);
+    s.playback.repeat = RepeatMode::Track;
+    assert_eq!(played(&turns_out(&mut s)), Some("spotify:track:1"), "not the same one over and over");
+
+    // The next song, found out while this one plays.
+    let mut s = state_with(3, 3, 0);
+    assert!(reduce(&mut s, Action::Unavailable(track(1).uri)).is_empty());
+    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:2"));
+}

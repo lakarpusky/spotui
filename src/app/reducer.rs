@@ -415,28 +415,23 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         PlaybackFailed(_, msg) => {
             state.playback.progress = state.display_progress();
             state.deck = Deck::Empty;
-            let why = match &state.playback.track {
-                Some(t) if msg.contains("unavailable") => unavailable(t),
-                _ => format!("playback failed: {msg}"),
-            };
-            set_error(state, why);
-            // Unavailable/stopped: skip to the next track instead of stalling,
-            // but not through the whole list when nothing can play.
-            if msg.contains("unavailable") || msg.contains("stopped") {
-                state.failed_in_row += 1;
-                if state.failed_in_row < MAX_FAILED_IN_ROW {
-                    return advance(state);
-                }
-                state.failed_in_row = 0;
-                state.stream_failing = true;
-                set_error(
-                    state,
-                    "Several tracks in a row couldn't play. Check your connection, press R for a fresh connection to Spotify, then play a track again.".into(),
-                );
+            set_error(state, format!("playback failed: {msg}"));
+            // On to the next track instead of stalling, but not through the
+            // whole list when nothing can play.
+            state.failed_in_row += 1;
+            if state.failed_in_row < MAX_FAILED_IN_ROW {
+                return advance(state);
             }
+            state.failed_in_row = 0;
+            state.stream_failing = true;
+            set_error(
+                state,
+                "Several tracks in a row couldn't play. Check your connection, press R for a fresh connection to Spotify, then play a track again.".into(),
+            );
             state.playback.is_playing = false;
             vec![]
         }
+        Unavailable(uri) => song_unavailable(state, uri),
         Tick => {
             if state.error_at.elapsed() >= ERROR_TTL {
                 state.last_error = None;
@@ -744,6 +739,21 @@ fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     check_saved(state, &ctx).into_iter().collect()
 }
 
+/// Marked in the queue, so it's passed over from now on. Not a failed
+/// connection, so it doesn't count towards stopping.
+fn song_unavailable(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+    let playing = state.playback.track.iter_mut();
+    playing.chain(&mut state.play_queue.items).filter(|t| t.uri == uri).for_each(|t| t.playable = false);
+    state.queue = upcoming(state, 10);
+    let Some(t) = state.playback.track.clone().filter(|t| t.uri == uri) else { return vec![] };
+    if state.connection != Connection::Online {
+        return vec![];
+    }
+    set_error(state, unavailable(&t));
+    state.deck = Deck::Empty;
+    advance(state)
+}
+
 fn unavailable(t: &Track) -> String {
     format!("“{}” isn't available on Spotify, so it can't play.", t.title)
 }
@@ -796,15 +806,13 @@ fn play_at(state: &mut AppState, context: Uri, at: usize) -> Vec<Effect> {
 /// list has played. Repeat-one isn't spelled out here (↻¹ shows it), so
 /// "Next:" names the song `n` moves to.
 fn upcoming(state: &AppState, n: usize) -> Vec<Track> {
-    let items = &state.play_queue.items;
-    let order: Vec<usize> = if state.playback.shuffle {
-        state.shuffle_order.iter().skip(state.shuffle_cursor + 1).copied().collect()
-    } else {
-        (state.play_queue.selected + 1..items.len()).collect()
+    let len = state.play_queue.items.len();
+    let songs = |turns: std::ops::Range<usize>, n| -> Vec<Track> {
+        turns.filter_map(|turn| song_at(state, turn)).filter(|t| t.playable).take(n).cloned().collect()
     };
-    let next: Vec<Track> = order.into_iter().take(n).filter_map(|i| items.get(i).cloned()).collect();
+    let next = songs(turn_now(state) + 1..len, n);
     if next.is_empty() && goes_round(state) {
-        return queue_index(state, 0).and_then(|i| items.get(i).cloned()).into_iter().collect();
+        return songs(0..len, 1);
     }
     next
 }
@@ -859,15 +867,38 @@ fn queue_index(state: &AppState, turn: usize) -> Option<usize> {
     (turn < state.play_queue.items.len()).then_some(turn)
 }
 
-/// The turn `delta` songs from the current one. By place, not by song: a list
-/// can hold the same one twice. None at either end, or if more has to be read.
-fn turn_at(state: &AppState, delta: i32) -> Option<usize> {
-    let now = if state.playback.shuffle { state.shuffle_cursor } else { state.play_queue.selected };
-    let turn = now.checked_add_signed(delta as isize)?;
-    if queue_index(state, turn).is_some() {
-        return Some(turn);
+fn song_at(state: &AppState, turn: usize) -> Option<&Track> {
+    state.play_queue.items.get(queue_index(state, turn)?)
+}
+
+/// The current song's turn. By place, not by song: a list can hold the same
+/// one twice.
+fn turn_now(state: &AppState) -> usize {
+    if state.playback.shuffle {
+        state.shuffle_cursor
+    } else {
+        state.play_queue.selected
     }
-    (delta > 0 && goes_round(state) && !state.play_queue.items.is_empty()).then_some(0)
+}
+
+/// The turn of the nearest song that can play, going `step` (1 or -1) at a
+/// time. None at either end, or if more has to be read.
+fn turn_at(state: &AppState, step: i32) -> Option<usize> {
+    let mut turn = turn_now(state);
+    // Once round at most, back to the current one.
+    for _ in 0..state.play_queue.items.len() {
+        turn = turn.checked_add_signed(step as isize)?;
+        if song_at(state, turn).is_none() {
+            if step < 0 || !goes_round(state) {
+                return None;
+            }
+            turn = 0;
+        }
+        if song_at(state, turn).is_some_and(|t| t.playable) {
+            return Some(turn);
+        }
+    }
+    None
 }
 
 /// What plays next, made ready. Never a page of the list: that waits until
@@ -877,8 +908,7 @@ fn preload_next(state: &AppState) -> Vec<Effect> {
     if state.playback.repeat == RepeatMode::Track {
         return vec![];
     }
-    let next = turn_at(state, 1).and_then(|turn| queue_index(state, turn));
-    let track = next.and_then(|i| state.play_queue.items.get(i)).filter(|t| t.playable);
+    let track = turn_at(state, 1).and_then(|turn| song_at(state, turn));
     track.map(|t| Effect::Preload { track: t.uri.clone() }).into_iter().collect()
 }
 
@@ -910,7 +940,7 @@ fn skip(state: &mut AppState, delta: i32) -> Vec<Effect> {
 fn advance(state: &mut AppState) -> Vec<Effect> {
     let Some(ctx) = state.playing_context.clone() else { return vec![] };
     if state.playback.repeat == RepeatMode::Track {
-        if let Some(t) = state.playback.track.clone() {
+        if let Some(t) = state.playback.track.clone().filter(|t| t.playable) {
             return start_track(state, ctx, t);
         }
     }
