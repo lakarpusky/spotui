@@ -297,7 +297,7 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
     const NAME_W: usize = 17;
     let choice = |text: &'static str, on: bool| Span::styled(text, if on { theme::green() } else { theme::dim() });
     let dot = || Span::styled(" · ", theme::dim());
-    let lines: Vec<Line> = Row::ALL
+    let rows = Row::ALL
         .iter()
         .enumerate()
         .map(|(i, row)| {
@@ -334,8 +334,8 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
             let mut spans = vec![Span::styled(cell(name, NAME_W), style)];
             spans.extend(value);
             Line::from(spans)
-        })
-        .collect();
+        });
+    let lines: Vec<Line> = std::iter::once(Line::from("")).chain(rows).collect();
     f.render_widget(Paragraph::new(lines), area);
 }
 
