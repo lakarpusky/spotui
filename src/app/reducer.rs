@@ -5,9 +5,11 @@
 use std::time::{Duration, Instant};
 
 use super::action::{Action, Edit, Effect};
-use super::model::{self, Connection, Loadable, ReleaseFilter, RepeatMode, Track, Uri};
+use super::filter;
+use super::model::{self, Connection, Loadable, RepeatMode, Track, Uri};
 use super::ports::{LengthPage, Page};
-use super::state::{shows, step, AppState, ArtistPage, Background, LibraryMode, Overlay, Paged, Pane, View};
+use super::filter::shows;
+use super::state::{step, AppState, ArtistPage, Background, LibraryMode, Overlay, Paged, Pane, View};
 
 const LOAD_MARGIN: usize = 10;
 /// Releases come 10 per call, so page in closer to the end.
@@ -32,7 +34,7 @@ const ARTIST_PAGES_CAP: usize = 16;
 /// Tracks that may fail to load in a row before playback stops.
 const MAX_FAILED_IN_ROW: u8 = 3;
 
-fn set_error(state: &mut AppState, msg: String) {
+pub(super) fn set_error(state: &mut AppState, msg: String) {
     let msg = if msg.trim().is_empty() { "Something went wrong, and Spotify gave no details.".into() } else { msg };
     state.last_error = Some(msg);
     state.notice = None;
@@ -999,10 +1001,8 @@ fn open_artist(state: &mut AppState, uri: Uri, keep_filter: bool) -> Vec<Effect>
     state.tracks = Paged::default();
     state.tracks_duration = Duration::ZERO;
     let mut page = state.artist_pages.remove(&uri).unwrap_or_else(|| ArtistPage::new(uri.clone(), name));
-    if !keep_filter && (page.filter != ReleaseFilter::All || !page.name_filter.is_empty()) {
-        page.filter = ReleaseFilter::All;
-        page.name_filter.clear();
-        page.selected = 0;
+    if !keep_filter {
+        filter::reset(&mut page);
     }
     state.view = View::Artist(page);
     clamp_artist_cursor(state);
@@ -1041,26 +1041,10 @@ fn more_releases(state: &mut AppState) -> Vec<Effect> {
 }
 
 /// Missing covers for the releases shown (image CDN, not the Web API).
-fn release_covers(state: &AppState) -> Vec<Effect> {
+pub(super) fn release_covers(state: &AppState) -> Vec<Effect> {
     let View::Artist(page) = &state.view else { return vec![] };
     let Some(list) = page.shown() else { return vec![] };
     list.items.iter().filter_map(|r| want_cover(state, r.cover_url.as_deref())).collect()
-}
-
-/// Only on the artist page itself, not on a release opened from it.
-fn set_release_filter(state: &mut AppState, filter: ReleaseFilter) -> Vec<Effect> {
-    let View::Artist(page) = &mut state.view else {
-        set_error(state, "Filters work on an artist page.".into());
-        return vec![];
-    };
-    if page.filter == filter {
-        return vec![];
-    }
-    page.filter = filter;
-    page.selected = 0;
-    let mut fx = release_covers(state);
-    fx.extend(load_releases(state));
-    fx
 }
 
 /// The name on the row the artist was opened from: the library list, or a
@@ -1078,7 +1062,7 @@ fn artist_name(state: &AppState, uri: &str) -> String {
 }
 
 /// The shown list's first page, if missing or past its TTL: one call.
-fn load_releases(state: &mut AppState) -> Vec<Effect> {
+pub(super) fn load_releases(state: &mut AppState) -> Vec<Effect> {
     let View::Artist(page) = &mut state.view else { return vec![] };
     if !page.releases_stale() || page.shown().is_some_and(|list| list.loading) {
         return vec![];
@@ -1275,41 +1259,20 @@ fn search_terms(query: &str) -> String {
     query.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `:/text` filters the focused panel's list by name; `:/` clears it. No call:
-/// more is read only when ↓ asks at the last match.
-fn set_name_filter(state: &mut AppState, name: &str) -> Vec<Effect> {
-    match state.focus {
-        Pane::Library => {
-            state.lib_filters[state.lib_mode.index()] = name.to_string();
-            match state.lib_mode {
-                LibraryMode::Playlists => state.playlists.move_matching(name, 0),
-                LibraryMode::Artists => state.artists.move_matching(name, 0),
-                LibraryMode::Albums => state.albums.move_matching(name, 0),
-            }
-        }
-        Pane::Tracks => match &mut state.view {
-            View::Artist(page) => {
-                page.name_filter = name.to_string();
-                page.selected = 0;
-            }
-            View::Tracks => {
-                state.tracks_filter = name.to_string();
-                state.tracks.move_matching(name, 0);
-            }
-        },
-        Pane::NowPlaying => set_error(state, "Name filters work in panels 1 and 2.".into()),
-    }
-    vec![]
-}
-
 fn submit_command(state: &mut AppState) -> Vec<Effect> {
     let Overlay::Command { input } = &state.overlay else {
         return vec![];
     };
     let line = input.trim().to_string();
     state.overlay = Overlay::None;
-    if let Some(name) = line.strip_prefix('/') {
-        return set_name_filter(state, name.trim());
+    if let Some(cmd) = filter::parse(&line) {
+        return match cmd {
+            Ok(cmd) => filter::apply(state, cmd),
+            Err(usage) => {
+                set_error(state, usage);
+                vec![]
+            }
+        };
     }
     let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.is_empty() {
@@ -1370,13 +1333,10 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
             }
             library_command(state, cmd)
         }
-        word => match ReleaseFilter::parse(&word.to_lowercase()) {
-            Some(filter) if parts.len() == 1 => set_release_filter(state, filter),
-            _ => {
-                set_error(state, format!("Unknown command: :{line}"));
-                vec![]
-            }
-        },
+        _ => {
+            set_error(state, format!("Unknown command: :{line}"));
+            vec![]
+        }
     }
 }
 

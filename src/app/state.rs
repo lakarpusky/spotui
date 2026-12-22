@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use super::model::{
-    Album, Artist, Connection, Cover, Loadable, Playback, Playlist, Release, ReleaseFilter, ReleaseKind, SearchCategory, Track, Uri,
+    Album, Artist, Connection, Cover, Loadable, Playback, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri,
 };
+use super::filter::{shows, ReleaseFilter};
 use super::ports::Page;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,79 +115,6 @@ impl<T> Paged<T> {
     /// Near the loaded end, with more to fetch and no fetch in flight.
     pub fn wants_more(&self, margin: usize) -> bool {
         self.has_more() && !self.loading && self.near_end(margin)
-    }
-}
-
-/// What a name filter (`:/text`) matches on.
-pub trait Named {
-    fn name(&self) -> &str;
-}
-
-impl Named for Playlist {
-    fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl Named for Artist {
-    fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl Named for Album {
-    fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl Named for Track {
-    fn name(&self) -> &str {
-        &self.title
-    }
-}
-
-impl Named for Release {
-    fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-/// The filter keeps `item`: its name holds `filter`, any case.
-pub fn shows(item: &impl Named, filter: &str) -> bool {
-    filter.is_empty() || item.name().to_lowercase().contains(&filter.to_lowercase())
-}
-
-impl<T: Named> Paged<T> {
-    /// Indexes of the items whose name holds `filter`, any case; all when empty.
-    pub fn matching(&self, filter: &str) -> Vec<usize> {
-        (0..self.items.len()).filter(|&i| shows(&self.items[i], filter)).collect()
-    }
-
-    /// The item under the cursor, if the filter shows it.
-    pub fn picked(&self, filter: &str) -> Option<&T> {
-        self.items.get(self.selected).filter(|it| shows(*it, filter))
-    }
-
-    /// Move over the matches only.
-    pub fn move_matching(&mut self, filter: &str, delta: i32) {
-        if filter.is_empty() {
-            return self.move_by(delta);
-        }
-        let hits = self.matching(filter);
-        match hits.iter().position(|&i| i == self.selected) {
-            Some(at) => self.selected = hits[step(at, hits.len(), delta, !self.has_more())],
-            None => self.selected = hits.first().copied().unwrap_or(self.selected),
-        }
-    }
-
-    /// Filtered, more is read only from the last match, or with none yet.
-    pub fn wants_more_matching(&self, filter: &str, margin: usize) -> bool {
-        if filter.is_empty() {
-            return self.wants_more(margin);
-        }
-        let last = self.matching(filter).last().copied();
-        self.has_more() && !self.loading && last.is_none_or(|i| self.selected >= i)
     }
 }
 

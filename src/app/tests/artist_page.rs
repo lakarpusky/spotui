@@ -578,10 +578,10 @@ fn esc_back_keeps_the_filter_and_a_fresh_open_resets_it() {
     reduce(&mut s, Action::FocusPane(Pane::Tracks));
     reduce(&mut s, Action::ActivateSelection);
     reduce(&mut s, Action::Back);
-    assert_eq!(artist_page(&s).filter, model::ReleaseFilter::Albums, "Esc: as it was left");
+    assert_eq!(artist_page(&s).filter, crate::app::filter::ReleaseFilter::Albums, "Esc: as it was left");
 
     open_from_library(&mut s);
-    assert_eq!(artist_page(&s).filter, model::ReleaseFilter::All, "opened anew: everything");
+    assert_eq!(artist_page(&s).filter, crate::app::filter::ReleaseFilter::All, "opened anew: everything");
 }
 
 #[test]
@@ -589,7 +589,7 @@ fn a_mistyped_command_says_so_and_does_nothing() {
     let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
     assert!(api_calls(&command(&mut s, "singel")).is_empty());
     assert_eq!(s.last_error.as_deref(), Some("Unknown command: :singel"));
-    assert_eq!(artist_page(&s).filter, model::ReleaseFilter::All);
+    assert_eq!(artist_page(&s).filter, crate::app::filter::ReleaseFilter::All);
 }
 
 /// Albums `a0..a<n>` in order, as Spotify lists them.
@@ -662,4 +662,43 @@ fn a_name_filtered_artist_page_reads_more_only_from_its_last_match() {
     reduce(&mut s, Action::MoveSelection(1));
     let fx = settle(&mut s);
     assert!(matches!(api_calls(&fx)[..], [Effect::FetchReleases { offset: 10, .. }]), "{fx:?}");
+}
+
+#[test]
+fn type_and_name_filter_in_one_command_or_each_alone() {
+    use model::ReleaseKind::*;
+    let single = model::Release { track_count: 1, ..release("live2", Single) };
+    let mut s = on_artist_page(vec![release("live1", Album), release("b", Album), single], 3);
+    let names = |s: &AppState| {
+        let p = artist_page(s);
+        p.choices().iter().map(|&i| p.shown().unwrap().items[i].name.clone()).collect::<Vec<_>>()
+    };
+    assert!(api_calls(&command(&mut s, "albums /live")).is_empty(), "all here: no call");
+    assert_eq!(names(&s), ["live1"]);
+
+    command(&mut s, "all");
+    assert_eq!(names(&s), ["live1", "live2"], "the type alone keeps the name");
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    command(&mut s, "/");
+    assert_eq!(names(&s), ["live1", "b", "live2"], "the name alone keeps the type");
+
+    command(&mut s, "singles/live");
+    assert_eq!(names(&s), ["live2"], "no space needed");
+    command(&mut s, "albums /");
+    assert_eq!(names(&s), ["live1", "b"], "type set, name cleared");
+}
+
+#[test]
+fn a_combined_filter_misused_or_off_the_artist_page_changes_nothing() {
+    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
+    command(&mut s, "albums live");
+    assert_eq!(s.last_error.as_deref(), Some("Usage: :albums or :albums /name"));
+    assert_eq!(artist_page(&s).filter, crate::app::filter::ReleaseFilter::All);
+    assert!(artist_page(&s).name_filter.is_empty());
+
+    reduce(&mut s, Action::ActivateSelection);
+    command(&mut s, "albums /x");
+    assert_eq!(s.last_error.as_deref(), Some("Filters work on an artist page."));
+    reduce(&mut s, Action::Back);
+    assert!(artist_page(&s).name_filter.is_empty(), "not applied elsewhere");
 }

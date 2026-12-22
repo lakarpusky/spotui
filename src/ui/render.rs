@@ -180,7 +180,7 @@ fn library_pane(f: &mut Frame, area: Rect, state: &AppState, offsets: &mut [usiz
     let visible_rows = (list_h / row_h).max(1);
     let divider = || Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider()));
     // The rows the filter keeps, and where the cursor sits among them.
-    fn rows<T: crate::app::state::Named>(
+    fn rows<T: crate::app::filter::Named>(
         list: &crate::app::state::Paged<T>,
         filter: &str,
         offset: &mut usize,

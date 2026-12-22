@@ -82,6 +82,7 @@ q / quit
 On an artist page:
 albums / singles / eps / compilations (comp)   show only that kind of release
 all                                     show everything again
+albums /<name>  both at once (any kind above, e.g. singles /live); albums / clears the name
 
 In the focused panel (library list, track list, artist page):
 /<name>         show only the items whose name holds it (any case)
@@ -98,6 +99,7 @@ src/
     ports.rs      SpotifyApi + Player traits (the swap points)
     action.rs     Action (mutates) + Effect (I/O to run)
     reducer.rs    reduce(): (state, action) -> Vec<Effect>, pure & sync
+    filter.rs     every filter: release types, names, the : filter commands
   adapters/
     api.rs        Web API calls, minimal Wire* structs
     auth.rs       Web API OAuth + authed HTTP (reqwest)

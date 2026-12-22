@@ -72,50 +72,6 @@ impl Release {
     }
 }
 
-/// What an artist page shows (`:albums` … `:all`). Singles and EPs share
-/// Spotify's singles group.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ReleaseFilter {
-    #[default]
-    All,
-    Albums,
-    Singles,
-    Eps,
-    Compilations,
-}
-
-impl ReleaseFilter {
-    pub fn parse(word: &str) -> Option<Self> {
-        Some(match word {
-            "all" => Self::All,
-            "album" | "albums" => Self::Albums,
-            "single" | "singles" => Self::Singles,
-            "ep" | "eps" => Self::Eps,
-            "comp" | "compilation" | "compilations" => Self::Compilations,
-            _ => return None,
-        })
-    }
-
-    /// The `include_groups` it reads; `None` is all of them.
-    pub fn group(self) -> Option<ReleaseKind> {
-        match self {
-            Self::All => None,
-            Self::Albums => Some(ReleaseKind::Album),
-            Self::Singles | Self::Eps => Some(ReleaseKind::Single),
-            Self::Compilations => Some(ReleaseKind::Compilation),
-        }
-    }
-
-    pub fn keeps(self, r: &Release) -> bool {
-        let kind = self.group().is_none_or(|k| r.kind == k);
-        kind && match self {
-            Self::Singles => !r.is_ep(),
-            Self::Eps => r.is_ep(),
-            _ => true,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Album {
     pub uri: Uri,

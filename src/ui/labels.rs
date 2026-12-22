@@ -9,7 +9,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::text::{fmt_length, plural, truncate};
 use super::theme;
-use crate::app::model::{Release, ReleaseFilter, ReleaseKind};
+use crate::app::filter::ReleaseFilter;
+use crate::app::model::{Release, ReleaseKind};
 use crate::app::state::ArtistPage;
 use crate::app::AppState;
 

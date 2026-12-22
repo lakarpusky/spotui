@@ -1,4 +1,5 @@
 pub mod action;
+pub mod filter;
 pub mod model;
 pub mod ports;
 pub mod reducer;
