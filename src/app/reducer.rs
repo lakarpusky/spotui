@@ -12,7 +12,7 @@ use super::model::{self, Connection, Loadable, RepeatMode, SearchResults, Track,
 use super::ports::{LengthPage, Page};
 use super::settings::{fit_width, Row, SettingsPage};
 use super::state::{
-    step, AppState, ArtistPage, Background, CachedTracks, LibraryMode, Overlay, Paged, Pane, Typing, View,
+    step, AppState, ArtistPage, Background, CachedTracks, Deck, LibraryMode, Overlay, Paged, Pane, Typing, View,
 };
 
 const LOAD_MARGIN: usize = 10;
@@ -121,6 +121,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.resume_on_reconnect = !state.resume_on_reconnect;
             vec![]
         }
+        TogglePlay if state.playback.track.is_none() => vec![],
+        TogglePlay if !state.playback.is_playing && state.deck == Deck::Empty => {
+            let (ctx, t) = (state.playing_context.clone(), state.playback.track.clone());
+            t.map(|t| start_track(state, ctx.unwrap_or_default(), t)).unwrap_or_default()
+        }
         TogglePlay => {
             // Reducer owns the decision; the port has explicit pause/resume.
             if state.playback.is_playing {
@@ -138,11 +143,15 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         Next => skip(state, 1),
         Previous => skip(state, -1),
         SeekBy(secs) => {
+            let Some(length) = state.playback.track.as_ref().map(|t| t.duration) else { return vec![] };
+            if state.deck == Deck::Empty {
+                return vec![];
+            }
             // We own playback state (no poll to correct it), so update locally.
-            let pos_s = (state.display_progress().as_secs() as i64 + secs).max(0) as u32;
-            state.playback.progress = Duration::from_secs(pos_s as u64);
+            let to = Duration::from_secs(state.display_progress().as_secs().saturating_add_signed(secs)).min(length);
+            state.playback.progress = to;
             state.last_sync = Instant::now();
-            vec![Effect::Seek { position_ms: pos_s * 1000 }]
+            vec![Effect::Seek { position_ms: to.as_millis() as u32 }]
         }
         VolumeBy(delta) => {
             let v = (state.playback.volume as i16 + delta as i16).clamp(0, 100) as u8;
@@ -379,6 +388,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         },
         TrackEnded => {
             state.failed_in_row = 0;
+            state.deck = Deck::Empty;
             advance(state)
         }
         Connection(c) => connection_changed(state, c),
@@ -386,6 +396,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         // The stream is down: failures are expected, and nothing should skip.
         PlaybackFailed(_) if state.connection != model::Connection::Online => vec![],
         PlaybackFailed(msg) => {
+            state.deck = Deck::Empty;
             let why = match &state.playback.track {
                 Some(t) if msg.contains("unavailable") => unavailable(t),
                 _ => format!("playback failed: {msg}"),
@@ -589,6 +600,7 @@ fn want_cover(state: &AppState, url: Option<&str>) -> Option<Effect> {
 /// playback and don't ask Spotify for a device queue any more.
 fn start_track(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
     state.playback.track = Some(t.clone());
+    state.deck = Deck::Loaded;
     state.playback.is_playing = true;
     state.playback.progress = Duration::ZERO;
     state.last_sync = Instant::now();
@@ -630,6 +642,7 @@ fn connection_changed(state: &mut AppState, c: Connection) -> Vec<Effect> {
     let play = std::mem::take(&mut state.resume_on_reconnect);
     let Some(t) = state.playback.track.clone() else { return vec![] };
     state.playback.is_playing = play;
+    state.deck = Deck::Loaded;
     state.last_sync = Instant::now();
     vec![Effect::Play {
         context: state.playing_context.clone().unwrap_or_default(),
@@ -2149,7 +2162,10 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
             }
             if state.playing_context.as_ref() == Some(context) {
                 state.play_queue.loading = false;
-                state.pending_advance = false;
+                // The song ended waiting for this page, so nothing plays now.
+                if std::mem::take(&mut state.pending_advance) && state.deck == Deck::Empty {
+                    state.playback.is_playing = false;
+                }
             }
             state.pending_album.take_if(|(uri, _)| uri == context);
         }

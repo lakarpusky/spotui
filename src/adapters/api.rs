@@ -159,6 +159,8 @@ fn to_track(t: WireTrack) -> Track {
         None => (String::new(), None, None),
     };
     Track {
+        // Local files and podcast episodes can't play here.
+        playable: t.is_playable.unwrap_or(true) && uri.starts_with("spotify:track:"),
         uri,
         artist_uri: t.artists.first().and_then(|a| a.id.clone()).map(|i| format!("spotify:artist:{i}")),
         artists: t.artists.into_iter().map(|a| a.name).collect(),
@@ -167,7 +169,6 @@ fn to_track(t: WireTrack) -> Track {
         cover_url,
         title: t.name,
         duration: Duration::from_millis(t.duration_ms),
-        playable: t.is_playable.unwrap_or(true),
     }
 }
 

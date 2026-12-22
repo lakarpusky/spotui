@@ -18,6 +18,14 @@ pub enum Pane {
     Tracks,
 }
 
+/// What the player holds. An ended or failed song can't be resumed, only loaded again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Deck {
+    #[default]
+    Empty,
+    Loaded,
+}
+
 /// What the library pane is showing. One pane, three modes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LibraryMode {
@@ -653,6 +661,7 @@ pub struct AppState {
     /// Tracks that failed to load in a row. Playback stops at a limit instead
     /// of running through the whole list (e.g. while offline).
     pub failed_in_row: u8,
+    pub deck: Deck,
     pub connection: Connection,
     /// Play once the stream is back: it was playing when it dropped, or a
     /// track was started meanwhile.
@@ -743,6 +752,7 @@ impl AppState {
             play_queue: Paged::default(),
             failed_in_row: 0,
             playing_name: None,
+            deck: Deck::Empty,
             connection: Connection::Online,
             resume_on_reconnect: false,
             cover_cache: HashMap::new(),

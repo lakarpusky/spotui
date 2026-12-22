@@ -241,14 +241,17 @@ fn mixer_volume(percent: u8) -> u16 {
 }
 
 fn track_id(uri: &str) -> Option<SpotifyId> {
-    let id = uri.rsplit(':').next().unwrap_or(uri);
-    SpotifyId::from_base62(id).ok()
+    SpotifyId::from_base62(uri.strip_prefix("spotify:track:")?).ok()
 }
 
 #[async_trait]
 impl Player for Controller {
     async fn play(&self, _context: &Uri, track: &Uri, position_ms: u32, paused: bool) -> PortResult<()> {
-        let id = track_id(track).ok_or_else(|| PortError::Other("invalid track id".into()))?;
+        // A local file, say: skipped like any song that can't play.
+        let Some(id) = track_id(track) else {
+            let _ = self.tx.send(Action::PlaybackFailed("track unavailable".into()));
+            return Ok(());
+        };
         self.connected()?;
         self.player.load(SpotifyUri::Track { id }, !paused, position_ms);
         Ok(())

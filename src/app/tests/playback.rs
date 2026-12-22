@@ -351,3 +351,38 @@ fn repeat_all_goes_round_shuffled_or_not_and_n_does_too() {
         }
     }
 }
+
+#[test]
+fn space_plays_an_ended_song_again_and_does_nothing_without_one() {
+    let mut s = AppState::new();
+    assert!(reduce(&mut s, Action::TogglePlay).is_empty() && reduce(&mut s, Action::SeekBy(5)).is_empty());
+    assert!(!s.playback.is_playing);
+
+    let mut s = state_with(2, 2, 1);
+    s.playback.is_playing = true;
+    reduce(&mut s, Action::TrackEnded);
+    assert!(reduce(&mut s, Action::SeekBy(5)).is_empty(), "nothing loaded to seek in");
+    assert_eq!(played(&reduce(&mut s, Action::TogglePlay)), Some("spotify:track:1"), "loaded again, not resumed");
+    assert!(matches!(&reduce(&mut s, Action::TogglePlay)[..], [Effect::Pause]));
+    assert!(matches!(&reduce(&mut s, Action::TogglePlay)[..], [Effect::Resume]));
+}
+
+#[test]
+fn a_page_that_fails_after_the_last_loaded_song_stops_playback() {
+    for (ended, stays_playing) in [(true, false), (false, true)] {
+        let mut s = state_with(3, 5, 2);
+        s.playback.is_playing = true;
+        let asked = reduce(&mut s, if ended { Action::TrackEnded } else { Action::Next }).remove(0);
+        reduce(&mut s, Action::PortFailed(asked, "offline".into()));
+        assert_eq!(s.playback.is_playing, stays_playing, "ended: {ended}");
+    }
+}
+
+#[test]
+fn seeking_stops_at_both_ends_of_the_song() {
+    let mut s = state_with(1, 1, 0);
+    for (by, to) in [(-5, 0), (170, 170), (30, 180), (5, 180)] {
+        let fx = reduce(&mut s, Action::SeekBy(by));
+        assert!(matches!(fx[..], [Effect::Seek { position_ms }] if position_ms == to * 1000), "{by}: {fx:?}");
+    }
+}

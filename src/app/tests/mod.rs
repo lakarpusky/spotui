@@ -8,7 +8,7 @@ use crate::app::action::{Action, Effect};
 use crate::app::model::{self, Connection, Loadable, Playlist, RepeatMode, Track};
 use crate::app::ports::{LengthPage, Page};
 use crate::app::reducer::reduce;
-use crate::app::state::{AppState, ArtistPage, LibraryMode, Overlay, Paged, Pane, View};
+use crate::app::state::{AppState, ArtistPage, Deck, LibraryMode, Overlay, Paged, Pane, View};
 
 mod artist_page;
 mod background;
@@ -51,6 +51,7 @@ fn state_with(loaded: usize, total: u32, playing: usize) -> AppState {
     s.play_queue.absorb(page((0..loaded).map(track).collect(), total));
     s.play_queue.selected = playing;
     s.playback.track = Some(track(playing));
+    s.deck = Deck::Loaded;
     s
 }
 
