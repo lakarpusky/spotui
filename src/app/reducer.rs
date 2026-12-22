@@ -488,6 +488,15 @@ fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Track>) -> Vec<Effect> 
             extend_shuffle_order(state, before);
         }
         state.queue = upcoming(state, 10);
+        // `g` goes back to the copy in memory, so it reads on too.
+        if let Some(kept) = state.track_cache.peek(&ctx).filter(|_| !for_view).cloned() {
+            let mut kept = Paged::from(kept);
+            if continues(&kept) {
+                kept.absorb(p.clone());
+                let duration = kept.items.iter().map(|t| t.duration).sum();
+                state.track_cache.put(&ctx, &kept, duration, false);
+            }
+        }
     }
     if for_view {
         state.tracks.absorb(p);
@@ -645,30 +654,37 @@ fn connection_changed(state: &mut AppState, c: Connection) -> Vec<Effect> {
     }]
 }
 
-/// Show the list that's playing with the cursor on the current song. Rebuilt
-/// from the play queue, so it costs no calls and works for search results
-/// too (which aren't cached).
+/// Show the list that's playing with the cursor on the current song: the copy
+/// in memory, or rebuilt from the play queue (search results aren't cached).
+/// No calls either way.
 fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     let Some(ctx) = state.playing_context.clone() else { return vec![] };
     state.focus = Pane::Tracks;
     if matches!(state.view, View::Settings(_)) {
         state.view = View::Tracks; // the list behind it may be the one playing
     }
+    let playing = state.playback.track.as_ref().map(|t| t.uri.clone());
+    let is_playing = |t: &Track| Some(&t.uri) == playing.as_ref();
     let on_screen = matches!(state.view, View::Tracks) && state.active_context.as_deref() == Some(ctx.as_str());
     if !on_screen {
         park_view(state);
         remember(state, false);
+        // The copy in memory follows edits, the queue doesn't. A search kept
+        // there may be another one.
+        let kept = state.track_cache.peek(&ctx).filter(|c| ctx != "spotui:search" && c.items.iter().any(is_playing));
+        if let Some(kept) = kept.cloned() {
+            show_cached(state, kept);
+        } else {
+            state.tracks = state.play_queue.songs();
+            state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
+        }
         state.active_context = Some(ctx);
-        state.tracks = state.play_queue.songs();
-        state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
     }
     // Also when on screen: it may have been opened another way since.
     state.back = state.playing_back.clone();
     // The playing song must show.
     state.tracks_filter.clear();
     state.go_to_song = None;
-    let playing = state.playback.track.as_ref().map(|t| t.uri.as_str());
-    let is_playing = |t: &Track| Some(t.uri.as_str()) == playing;
     // The list on screen may have changed since: then the first copy will do.
     let at = state.play_queue.selected;
     let found = if state.tracks.items.get(at).is_some_and(is_playing) {
@@ -2082,9 +2098,9 @@ fn shift_queue(state: &mut AppState, edit: &Edit) {
     state.play_queue.skipped += by;
 }
 
-/// Edit a track list in place: on screen, or its cached copy if that's all of
-/// it. A partial copy is dropped (the next open reads it again). `change` says
-/// by how many songs the list grew; `unseen` stands in when none was edited.
+/// Edit a track list in place: on screen, or its cached copy. `change` says by
+/// how many songs the list grew; `unseen` stands in when none was edited, and
+/// a copy that didn't hold the song is dropped (the next open reads it again).
 fn edit_list(
     state: &mut AppState,
     uri: &str,
@@ -2094,7 +2110,6 @@ fn edit_list(
 ) {
     let length = |list: &Paged<Track>| list.items.iter().map(|t| t.duration).sum::<Duration>();
     let open = state.active_context.as_deref() == Some(uri);
-    let whole = state.track_cache.peek(uri).filter(|c| !open && c.items.len() as u32 >= c.total);
     let seen = if open && settled(&state.tracks) {
         let delta = change(&mut state.tracks, &state.tracks_filter);
         state.tracks_duration = length(&state.tracks);
@@ -2104,14 +2119,22 @@ fn edit_list(
             state.track_cache.remove(uri);
         }
         Some(delta)
-    } else if let Some(c) = whole {
-        let mut list = Paged::from(c.clone());
-        let delta = change(&mut list, "");
-        state.track_cache.put(uri, &list, length(&list), false);
-        Some(delta)
     } else {
-        state.track_cache.remove(uri);
-        None
+        let kept = state.track_cache.peek(uri).filter(|_| !open).cloned();
+        let edited = kept.map(|c| {
+            let mut list = Paged::from(c);
+            (change(&mut list, ""), list)
+        });
+        match edited {
+            Some((delta, list)) if delta != 0 => {
+                state.track_cache.put(uri, &list, length(&list), false);
+                Some(delta)
+            }
+            _ => {
+                state.track_cache.remove(uri);
+                None
+            }
+        }
     };
     let delta = seen.unwrap_or(unseen);
     if let Some(row) = state.playlists.items.iter_mut().find(|p| p.uri == uri) {

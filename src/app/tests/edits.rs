@@ -684,3 +684,25 @@ fn liking_and_removing_while_liked_songs_plays_neither_repeats_nor_skips_one() {
     remove(&mut s, &mut server, 900);
     assert_eq!(next_page_plays(&mut s, &server), next, "liked, then removed again");
 }
+
+#[test]
+fn g_shows_a_song_liked_while_liked_songs_plays() {
+    let (mut s, mut server) = playing_liked();
+    let elsewhere = |s: &mut AppState| {
+        reduce(s, Action::LoadedPlaylists(page(vec![playlist(P)], 1)));
+        s.focus = Pane::Library;
+        s.playlists.selected = 0;
+        reduce(s, Action::ActivateSelection);
+        assert_eq!(s.active_context.as_deref(), Some(P));
+    };
+    elsewhere(&mut s);
+    reduce(&mut s, Action::Edited(Edit::Like(track(900))));
+    server.insert(0, track(900));
+    // The queue reads on while the other list is on screen.
+    assert_eq!(next_page_plays(&mut s, &server).as_deref(), Some("spotify:track:50"));
+
+    assert!(reduce(&mut s, Action::GoToPlaying).is_empty(), "no calls");
+    let shown: Vec<&str> = s.tracks.items.iter().map(|t| t.uri.as_str()).collect();
+    assert_eq!(shown, server.iter().map(|t| t.uri.as_str()).collect::<Vec<_>>(), "as Spotify has it");
+    assert_eq!(s.tracks.items[s.tracks.selected].uri, "spotify:track:50", "cursor on the playing song");
+}
