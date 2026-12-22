@@ -6,3 +6,5 @@ pub mod disk_cache;
 pub mod paths;
 pub mod player;
 pub mod system_volume;
+#[cfg(test)]
+mod tests;

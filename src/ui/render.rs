@@ -1,18 +1,20 @@
 //! Pure draw: `AppState` -> ratatui frame. No logic, no mutation. Each region
 //! is its own small function so the layout stays readable.
 
-use std::time::Duration;
 
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use ratatui::Frame;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
-use crate::app::model::{Connection, Cover, Loadable, ReleaseKind, SearchCategory};
+use crate::app::model::{Connection, Cover, Loadable, SearchCategory};
 use crate::app::state::{ArtistPage, Overlay, Pane, View};
 use crate::app::AppState;
+
+use super::labels::{album_info, catalog_label, list_name, play_modes, playlist_info, release_type, section_title};
+use super::text::{cell, column, fmt_duration, or_placeholder, rcell, scroll, truncate, wrap};
 
 use super::theme;
 
@@ -259,24 +261,6 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
     list_area
 }
 
-/// Where the list sits in the trail: "Artist › Album" when opened from an
-/// artist page, otherwise the list's name, or "TRACKS".
-fn list_name(state: &AppState) -> String {
-    if state.active_context.as_deref() == Some("spotui:search") {
-        return match &state.search_query {
-            Some(q) => format!("SEARCH RESULTS · “{q}”"),
-            None => "SEARCH RESULTS".into(),
-        };
-    }
-    let Some(page) = state.back.last().and_then(|a| state.artist_pages.get(a)) else {
-        return state.active_context.as_deref().and_then(|c| state.context_name(c)).unwrap_or_else(|| "TRACKS".into());
-    };
-    let artist = if page.name.is_empty() { "Artist" } else { page.name.as_str() };
-    let ctx = state.active_context.as_deref();
-    let leaf = page.releases.items.iter().find(|r| Some(r.uri.as_str()) == ctx).map(|r| r.name.as_str()).unwrap_or("TRACKS");
-    format!("{artist} › {leaf}")
-}
-
 /// The track list with its column header.
 fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usize) {
     let focused = state.focus == Pane::Tracks;
@@ -358,25 +342,6 @@ const CARD_GAP: usize = 3;
 /// Cards per row in a panel `width` columns wide.
 fn grid_cols(width: usize) -> usize {
     ((width + CARD_GAP) / (CARD_W + CARD_GAP)).max(1)
-}
-
-fn section_title(kind: ReleaseKind) -> &'static str {
-    match kind {
-        ReleaseKind::Album => "Albums",
-        ReleaseKind::Single => "Singles & EPs",
-        ReleaseKind::Compilation => "Compilations",
-    }
-}
-
-/// "Album", "Single", "EP" or "Compilation". Spotify files EPs as singles;
-/// by its own rule a release of 4 or more tracks is an EP.
-fn release_type(r: &crate::app::model::Release) -> &'static str {
-    match r.kind {
-        ReleaseKind::Album => "Album",
-        ReleaseKind::Single if r.track_count >= 4 => "EP",
-        ReleaseKind::Single => "Single",
-        ReleaseKind::Compilation => "Compilation",
-    }
 }
 
 /// An artist's page: a grid of release cards per section (albums, singles &
@@ -465,10 +430,6 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
     }
     let lines: Vec<Line> = lines.into_iter().skip(start).take(visible).collect();
     f.render_widget(Paragraph::new(lines), area);
-}
-
-fn plural(n: u32, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// The error, word-wrapped in full, in a box floating at the bottom of `area`.
@@ -581,20 +542,6 @@ fn up_next(from: Option<&str>, next: &str, budget: usize) -> Vec<Span<'static>> 
     let from_t = truncate(from, budget.saturating_sub(sep_w + next_w));
     let next_t = truncate(next, budget.saturating_sub(sep_w + from_t.width()));
     vec![Span::styled(from_t, theme::dim()), Span::styled(SEP, theme::dim()), Span::styled(next_t, theme::dim())]
-}
-
-/// Shuffle and repeat beside the volume: green when on, dim when off, and
-/// repeat-one carries a subscript 1. Text symbols rather than emoji
-/// (🔀 🔁 🔂), since emoji draw in their own colours and can't be dimmed.
-fn play_modes(p: &crate::app::model::Playback) -> Vec<Span<'static>> {
-    use crate::app::model::RepeatMode;
-    let shuffle = Span::styled("⇄", if p.shuffle { theme::green() } else { theme::dim() });
-    let repeat = match p.repeat {
-        RepeatMode::Off => Span::styled("↻ ", theme::dim()),
-        RepeatMode::Context => Span::styled("↻ ", theme::green()),
-        RepeatMode::Track => Span::styled("↻₁", theme::green()),
-    };
-    vec![shuffle, Span::raw("  "), repeat, Span::raw("   ")]
 }
 
 /// A key binding as it's shown everywhere: the key stands out, its description is dimmed.
@@ -743,21 +690,6 @@ impl Viewports {
     }
 }
 
-/// First visible row, like a normal list: it moves only when the cursor would
-/// leave the view, and never scrolls past the end leaving empty rows below.
-fn scroll(offset: &mut usize, selected: usize, len: usize, height: usize) -> usize {
-    if height == 0 {
-        return 0;
-    }
-    if selected < *offset {
-        *offset = selected;
-    } else if selected >= *offset + height {
-        *offset = selected + 1 - height;
-    }
-    *offset = (*offset).min(len.saturating_sub(height));
-    *offset
-}
-
 // --- small helpers ---
 
 fn progress_ratio(state: &AppState) -> f64 {
@@ -778,334 +710,10 @@ fn gauge(width: usize, ratio: f64, fill: char, empty: char) -> Vec<Span<'static>
     ]
 }
 
-// Widths below are terminal columns, not chars: CJK and emoji take two.
-
-/// Left-aligned cell: truncate (with ellipsis) or pad to exactly `w` columns.
-fn cell(s: &str, w: usize) -> String {
-    let t = truncate(s, w);
-    let pad = w.saturating_sub(t.width());
-    format!("{t}{}", " ".repeat(pad))
-}
-
-/// A table column: like `cell`, but always leaves a 1-column gap before the next.
-fn column(s: &str, w: usize) -> String {
-    if w == 0 {
-        return String::new();
-    }
-    format!("{} ", cell(s, w - 1))
-}
-
-/// Right-aligned cell of width `w`.
-fn rcell(s: &str, w: usize) -> String {
-    let t = truncate(s, w);
-    format!("{}{t}", " ".repeat(w.saturating_sub(t.width())))
-}
-
-fn or_placeholder(s: &str) -> &str {
-    if s.trim().is_empty() { "—" } else { s }
-}
-
-/// Word-wrap to lines of at most `w` columns; a word longer than a line is split.
-fn wrap(s: &str, w: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut cur = String::new();
-    for word in s.split_whitespace() {
-        let mut word = word.to_string();
-        loop {
-            let gap = usize::from(!cur.is_empty());
-            if cur.width() + gap + word.width() <= w {
-                if gap == 1 {
-                    cur.push(' ');
-                }
-                cur.push_str(&word);
-                break;
-            }
-            if !cur.is_empty() {
-                lines.push(std::mem::take(&mut cur));
-                continue;
-            }
-            let (head, tail) = split_at_width(&word, w);
-            lines.push(head);
-            word = tail;
-        }
-    }
-    if !cur.is_empty() {
-        lines.push(cur);
-    }
-    lines
-}
-
-/// Split `s` after at most `w` columns (at least one char, so wrapping progresses).
-fn split_at_width(s: &str, w: usize) -> (String, String) {
-    let mut used = 0;
-    for (i, c) in s.char_indices() {
-        let cw = c.width().unwrap_or(0);
-        if used + cw > w {
-            let at = if i == 0 { c.len_utf8() } else { i };
-            return (s[..at].to_string(), s[at..].to_string());
-        }
-        used += cw;
-    }
-    (s.to_string(), String::new())
-}
-
-/// "21 releases" (albums + singles). None until the artist's releases have
-/// been seen (the row shows "Artist").
-fn catalog_label(total: Option<&u32>) -> Option<String> {
-    Some(match *total? {
-        0 => "No releases".into(),
-        n => plural(n, "release", "releases"),
-    })
-}
-
-/// "42 tracks · 2h 41m"; the length appears once it's been worked out (and cached).
-fn track_count_label(n: u32) -> String {
-    match n {
-        0 => "No tracks".to_string(),
-        1 => "1 track".to_string(),
-        n => format!("{n} tracks"),
-    }
-}
-
-/// `Artist · 12 tracks · 45m`. The artist is cut to fit, so the count stays visible.
-fn album_info(artist: &str, count: Option<u32>, length: Option<Duration>, width: usize) -> String {
-    let Some(n) = count else { return artist.to_string() };
-    let mut info = track_count_label(n);
-    if let Some(d) = length.filter(|d| !d.is_zero()) {
-        info = format!("{info} · {}", fmt_length(d));
-    }
-    let room = width.saturating_sub(info.width() + 3);
-    if room < 4 {
-        return info;
-    }
-    format!("{} · {info}", truncate(artist, room))
-}
-
-fn playlist_info(p: &crate::app::model::Playlist, length: Option<Duration>) -> String {
-    let count = track_count_label(p.track_count);
-    match length {
-        Some(d) if !d.is_zero() => format!("{count} · {}", fmt_length(d)),
-        _ => count,
-    }
-}
-
-/// A long span in words-ish form: "2h 41m", "45m", "<1m".
-fn fmt_length(d: Duration) -> String {
-    let mins = d.as_secs() / 60;
-    match (mins / 60, mins % 60) {
-        (0, 0) => "<1m".into(),
-        (0, m) => format!("{m}m"),
-        (h, m) => format!("{h}h {m}m"),
-    }
-}
-
-fn fmt_duration(d: Duration) -> String {
-    let s = d.as_secs();
-    let h = s / 3600;
-    let m = (s % 3600) / 60;
-    let sec = s % 60;
-    if h > 0 {
-        format!("{h}:{m:02}:{sec:02}")
-    } else {
-        format!("{m}:{sec:02}")
-    }
-}
-
-/// Cut to at most `max` columns, ending in `…` when cut.
-fn truncate(s: &str, max: usize) -> String {
-    if s.width() <= max {
-        return s.to_string();
-    }
-    if max == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in s.chars() {
-        let cw = c.width().unwrap_or(0);
-        if used + cw > max - 1 {
-            break;
-        }
-        out.push(c);
-        used += cw;
-    }
-    out.push('…');
-    out
-}
-
 fn category_label(c: SearchCategory) -> &'static str {
     match c {
         SearchCategory::Songs => "Songs",
         SearchCategory::Artists => "Artists",
         SearchCategory::Albums => "Albums",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_bar_shows_shuffle_and_repeat() {
-        use crate::app::model::RepeatMode;
-        let mut s = AppState::new();
-        s.playback.track = Some(track(1));
-        let bar = |s: &AppState| screen(s).lines().rev().find(|l| l.contains('⇄')).unwrap_or_default().to_string();
-        let off = bar(&s);
-        assert!(off.contains("⇄  ↻ "), "{off}");
-        s.playback.repeat = RepeatMode::Track;
-        assert!(bar(&s).contains("⇄  ↻₁"), "repeat one is marked");
-    }
-
-    #[test]
-    fn shuffle_and_repeat_light_up_when_on() {
-        use crate::app::model::{Playback, RepeatMode};
-        let lit = |p: &Playback| play_modes(p).iter().map(|s| s.style == theme::green()).collect::<Vec<_>>();
-        let mut p = Playback::default();
-        assert_eq!(lit(&p), [false, false, false, false]);
-        p.shuffle = true;
-        p.repeat = RepeatMode::Context;
-        assert_eq!(lit(&p), [true, false, true, false]);
-    }
-
-    #[test]
-    fn album_rows_show_the_count_beside_the_artist_and_the_length_once_opened() {
-        let mins = |m: u64| Some(Duration::from_secs(m * 60));
-        assert_eq!(album_info("Black Moon", Some(19), None, 40), "Black Moon · 19 tracks");
-        assert_eq!(album_info("Black Moon", Some(19), mins(52), 40), "Black Moon · 19 tracks · 52m");
-        assert_eq!(album_info("Black Moon", None, None, 40), "Black Moon", "no count known");
-        let narrow = album_info("The Kount, Kaelin Ellis", Some(12), None, 22);
-        assert!(narrow.ends_with("· 12 tracks") && narrow.width() <= 22, "{narrow}");
-    }
-
-    #[test]
-    fn an_opened_album_is_known_from_the_cache() {
-        let mut s = AppState::new();
-        let uri = "spotify:album:a";
-        s.active_context = Some(uri.into());
-        s.tracks.absorb(crate::app::ports::Page { items: vec![track(1), track(2)], offset: 0, total: 2 });
-        s.tracks_duration = Duration::from_secs(600);
-        assert_eq!(s.opened_list_info(uri), Some((2, Some(Duration::from_secs(600)))), "on screen");
-        s.track_cache.put(uri, &s.tracks, s.tracks_duration, true);
-        s.active_context = Some("spotify:playlist:p".into());
-        assert_eq!(s.opened_list_info(uri), Some((2, Some(Duration::from_secs(600)))), "after leaving it");
-        assert_eq!(s.opened_list_info("spotify:album:never"), None);
-    }
-
-    #[test]
-    fn artist_rows_say_artist_until_their_releases_are_known() {
-        assert_eq!(catalog_label(None), None, "row shows the placeholder");
-        assert_eq!(catalog_label(Some(&21)).as_deref(), Some("21 releases"));
-        assert_eq!(catalog_label(Some(&1)).as_deref(), Some("1 release"));
-
-        let mut s = AppState::new();
-        s.lib_mode = crate::app::state::LibraryMode::Artists;
-        s.artists.absorb(crate::app::ports::Page {
-            items: vec![crate::app::model::Artist { uri: "spotify:artist:a".into(), name: "Nas".into() }],
-            offset: 0,
-            total: 1,
-        });
-        assert!(screen(&s).contains("Artist"), "placeholder");
-        s.release_totals.put("spotify:artist:a", 21);
-        assert!(screen(&s).contains("21 releases"));
-    }
-
-    #[test]
-    fn the_library_title_keeps_1_and_brackets_point_at_the_other_lists() {
-        use crate::app::state::LibraryMode;
-        let mut s = AppState::new();
-        s.lib_mode = LibraryMode::Artists;
-        let out = screen(&s);
-        assert!(out.contains("[1] ARTISTS"), "{out}");
-        let row = out.lines().find(|l| l.contains("[ Playlists")).expect("switcher row");
-        assert!(row.contains("Albums ]"), "{row}");
-    }
-
-    fn screen(state: &AppState) -> String {
-        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();
-        term.draw(|f| draw(f, state, &mut Viewports::default())).unwrap();
-        let buf = term.backend().buffer().clone();
-        (0..buf.area.height)
-            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    fn track(n: u32) -> crate::app::model::Track {
-        crate::app::model::Track {
-            uri: format!("spotify:track:{n}"),
-            title: format!("Song {n}"),
-            artists: vec!["Band".into()],
-            artist_uri: None,
-            album: "Record".into(),
-            cover_url: None,
-            duration: std::time::Duration::from_secs(200),
-        }
-    }
-
-    #[test]
-    fn the_bar_says_where_the_song_plays_from_and_g_returns_to_it() {
-        let mut s = AppState::new();
-        s.playback.track = Some(track(1));
-        s.playing_context = Some(crate::app::model::LIKED_URI.into());
-        s.playing_name = Some("Liked Songs".into());
-        s.active_context = Some("spotify:album:x".into());
-        let out = screen(&s);
-        assert!(out.contains("Liked Songs ▸ "), "{out}");
-        assert!(out.contains("g Now playing"), "{out}");
-
-        // Back on the playing list: no hint needed.
-        s.active_context = s.playing_context.clone();
-        assert!(!screen(&s).contains("g Now playing"));
-    }
-
-    #[test]
-    fn column_is_exact_width_with_wide_chars() {
-        for s in ["short", "a much longer title than fits", "日本語のタイトルです", "🎵🎵🎵🎵🎵🎵"] {
-            assert_eq!(column(s, 10).width(), 10, "{s}");
-        }
-    }
-
-    #[test]
-    fn wrap_keeps_every_word_within_width() {
-        let msg = "Invalid limit: the search endpoint accepts at most ten results per request";
-        let lines = wrap(msg, 20);
-        assert!(lines.iter().all(|l| l.width() <= 20));
-        assert_eq!(lines.join(" "), msg);
-    }
-
-    #[test]
-    fn scroll_moves_only_at_the_edges_and_fills_to_the_bottom() {
-        let mut off = 0;
-        // Cursor walks the full height before the list moves.
-        assert_eq!(scroll(&mut off, 9, 50, 10), 0);
-        assert_eq!(scroll(&mut off, 10, 50, 10), 1);
-        // Last item sits on the bottom row; no empty space below it.
-        assert_eq!(scroll(&mut off, 49, 50, 10), 40);
-        // Going back up keeps the view until the cursor reaches the top edge.
-        assert_eq!(scroll(&mut off, 41, 50, 10), 40);
-        assert_eq!(scroll(&mut off, 39, 50, 10), 39);
-        // A list shorter than the panel never scrolls.
-        assert_eq!(scroll(&mut off, 4, 5, 10), 0);
-    }
-
-    #[test]
-    fn fmt_length_reads_naturally() {
-        assert_eq!(fmt_length(Duration::from_secs(30)), "<1m");
-        assert_eq!(fmt_length(Duration::from_secs(45 * 60)), "45m");
-        assert_eq!(fmt_length(Duration::from_secs(9670)), "2h 41m");
-    }
-
-    #[test]
-    fn search_results_list_names_its_query() {
-        let mut s = AppState::new();
-        s.active_context = Some("spotui:search".into());
-        s.search_query = Some("bring me".into());
-        assert_eq!(list_name(&s), "SEARCH RESULTS · “bring me”");
-    }
-
-    #[test]
-    fn wrap_splits_words_longer_than_a_line() {
-        assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
     }
 }

@@ -1,0 +1,302 @@
+//! Play queue, next/previous, shuffle, repeat, failures and reconnects.
+
+use super::*;
+
+fn page_at<T>(items: Vec<T>, total: u32, offset: u32) -> Page<T> {
+    Page { items, offset, total }
+}
+
+fn reloaded(effects: &[Effect]) -> Option<(&str, u32, bool)> {
+    effects.iter().find_map(|e| match e {
+        Effect::Play { track, position_ms, paused, .. } => Some((track.as_str(), *position_ms, *paused)),
+        _ => None,
+    })
+}
+
+#[test]
+fn advance_plays_next_track() {
+    let mut s = state_with(3, 3, 0);
+    let fx = reduce(&mut s, Action::TrackEnded);
+    assert_eq!(played(&fx), Some("spotify:track:1"));
+}
+
+#[test]
+fn advance_stops_at_end_with_repeat_off() {
+    let mut s = state_with(3, 3, 2);
+    s.playback.is_playing = true;
+    let fx = reduce(&mut s, Action::TrackEnded);
+    assert!(fx.is_empty());
+    assert!(!s.playback.is_playing);
+}
+
+#[test]
+fn advance_replays_with_repeat_track() {
+    let mut s = state_with(3, 3, 1);
+    s.playback.repeat = RepeatMode::Track;
+    let fx = reduce(&mut s, Action::TrackEnded);
+    assert_eq!(played(&fx), Some("spotify:track:1"));
+}
+
+#[test]
+fn advance_wraps_with_repeat_context() {
+    let mut s = state_with(3, 3, 2);
+    s.playback.repeat = RepeatMode::Context;
+    let fx = reduce(&mut s, Action::TrackEnded);
+    assert_eq!(played(&fx), Some("spotify:track:0"));
+}
+
+#[test]
+fn advance_across_page_boundary_fetches_then_plays() {
+    let mut s = state_with(3, 5, 2);
+    let fx = reduce(&mut s, Action::TrackEnded);
+    assert_eq!(fetched_tracks_at(&fx), Some(3));
+    assert!(s.pending_advance);
+
+    let fx = reduce(&mut s, Action::LoadedTracks(CTX.into(), page_at(vec![track(3), track(4)], 5, 3)));
+    assert_eq!(played(&fx), Some("spotify:track:3"));
+    assert!(!s.pending_advance);
+}
+
+#[test]
+fn previous_goes_back_in_one_press_even_mid_track() {
+    let mut s = state_with(3, 3, 1);
+    s.playback.progress = Duration::from_secs(90);
+    let fx = reduce(&mut s, Action::Previous);
+    assert_eq!(played(&fx), Some("spotify:track:0"));
+}
+
+#[test]
+fn previous_on_first_track_does_nothing() {
+    let mut s = state_with(3, 3, 0);
+    s.playback.progress = Duration::from_secs(30);
+    let fx = reduce(&mut s, Action::Previous);
+    assert!(fx.is_empty());
+    assert_eq!(s.playback.progress, Duration::from_secs(30));
+}
+
+#[test]
+fn previous_goes_back_at_track_start() {
+    let mut s = state_with(3, 3, 1);
+    s.playback.progress = Duration::from_secs(2);
+    let fx = reduce(&mut s, Action::Previous);
+    assert_eq!(played(&fx), Some("spotify:track:0"));
+}
+
+#[test]
+fn shuffle_order_is_a_permutation_with_current_first() {
+    let mut s = state_with(20, 20, 7);
+    reduce(&mut s, Action::ToggleShuffle);
+    assert_eq!(s.shuffle_order[0], 7);
+    let mut sorted = s.shuffle_order.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, (0..20).collect::<Vec<_>>());
+}
+
+#[test]
+fn shuffle_advance_follows_order() {
+    let mut s = state_with(10, 10, 0);
+    reduce(&mut s, Action::ToggleShuffle);
+    let expected = format!("spotify:track:{}", s.shuffle_order[1]);
+    let fx = reduce(&mut s, Action::TrackEnded);
+    assert_eq!(played(&fx), Some(expected.as_str()));
+}
+
+#[test]
+fn shuffle_next_follows_order() {
+    let mut s = state_with(10, 10, 0);
+    reduce(&mut s, Action::ToggleShuffle);
+    for i in 1..4 {
+        let expected = format!("spotify:track:{}", s.shuffle_order[i]);
+        let fx = reduce(&mut s, Action::Next);
+        assert_eq!(played(&fx), Some(expected.as_str()), "press {i}");
+    }
+}
+
+#[test]
+fn shuffle_previous_returns_to_the_song_heard_before() {
+    let mut s = state_with(10, 10, 0);
+    reduce(&mut s, Action::ToggleShuffle);
+    let heard = |i: usize, s: &AppState| format!("spotify:track:{}", s.shuffle_order[i]);
+    reduce(&mut s, Action::Next);
+    reduce(&mut s, Action::Next);
+    let fx = reduce(&mut s, Action::Previous);
+    assert_eq!(played(&fx), Some(heard(1, &s).as_str()));
+    let fx = reduce(&mut s, Action::Previous);
+    assert_eq!(played(&fx), Some(heard(0, &s).as_str()));
+    assert!(played(&reduce(&mut s, Action::Previous)).is_none(), "nothing before the first");
+}
+
+#[test]
+fn next_up_shows_what_will_really_play() {
+    let mut s = state_with(10, 10, 0);
+    let first = |s: &AppState| s.queue.first().map(|t| t.uri.clone());
+    reduce(&mut s, Action::ToggleShuffle);
+    let shuffled = format!("spotify:track:{}", s.shuffle_order[1]);
+    assert_eq!(first(&s).as_deref(), Some(shuffled.as_str()), "shuffle order");
+    let fx = reduce(&mut s, Action::Next);
+    assert_eq!(played(&fx), Some(shuffled.as_str()), "and that's what Next plays");
+
+    let after = format!("spotify:track:{}", s.shuffle_order[2]);
+    reduce(&mut s, Action::CycleRepeat); // all
+    reduce(&mut s, Action::CycleRepeat); // one
+    assert_eq!(first(&s).as_deref(), Some(after.as_str()), "repeat one still names where n goes");
+}
+
+#[test]
+fn repeat_all_shows_the_list_starting_over_at_its_end() {
+    let mut s = state_with(3, 3, 2);
+    reduce(&mut s, Action::CycleRepeat);
+    assert_eq!(s.queue.first().map(|t| t.uri.as_str()), Some("spotify:track:0"));
+}
+
+#[test]
+fn stale_tracks_page_is_ignored() {
+    let mut s = state_with(3, 3, 0);
+    reduce(&mut s, Action::LoadedTracks("spotify:playlist:other".into(), page(vec![track(9)], 1)));
+    assert_eq!(s.tracks.items.len(), 3);
+}
+
+#[test]
+fn stale_tracks_page_is_ignored_during_pending_advance() {
+    let mut s = state_with(3, 5, 2);
+    reduce(&mut s, Action::TrackEnded);
+    assert!(s.pending_advance);
+    s.active_context = Some("spotify:playlist:other".into());
+    s.tracks = Default::default();
+    let fx = reduce(&mut s, Action::LoadedTracks(CTX.into(), page_at(vec![track(3), track(4)], 5, 3)));
+    assert!(s.tracks.items.is_empty(), "the page belongs to the queue, not the list on screen");
+    assert_eq!(played(&fx), Some("spotify:track:3"));
+}
+
+#[test]
+fn playback_stops_after_three_tracks_fail_in_a_row() {
+    let mut s = state_with(5, 5, 0);
+    s.playback.is_playing = true;
+    let failed = || Action::PlaybackFailed("track unavailable".into());
+    assert_eq!(played(&reduce(&mut s, failed())), Some("spotify:track:1"));
+    assert_eq!(played(&reduce(&mut s, failed())), Some("spotify:track:2"));
+    assert!(reduce(&mut s, failed()).is_empty(), "third failure stops");
+    assert!(!s.playback.is_playing);
+    assert!(s.last_error.as_deref().is_some_and(|e| e.contains("connection")));
+}
+
+#[test]
+fn a_dropped_stream_resumes_the_track_where_it_stopped() {
+    let mut s = state_with(5, 5, 2);
+    s.playback.is_playing = true;
+    s.playback.progress = Duration::from_secs(42);
+    s.last_sync = Instant::now();
+    reduce(&mut s, Action::Connection(Connection::Reconnecting));
+    assert!(!s.playback.is_playing, "the bar holds still while down");
+    let held = s.playback.progress;
+    let fx = reduce(&mut s, Action::Connection(Connection::Online));
+    assert_eq!(reloaded(&fx), Some(("spotify:track:2", held.as_millis() as u32, false)));
+    assert!(s.playback.is_playing);
+}
+
+#[test]
+fn a_paused_track_reloads_paused_after_a_drop() {
+    let mut s = state_with(5, 5, 2);
+    s.playback.progress = Duration::from_secs(10);
+    reduce(&mut s, Action::Connection(Connection::Reconnecting));
+    reduce(&mut s, Action::Connection(Connection::Offline("no network".into())));
+    let fx = reduce(&mut s, Action::Connection(Connection::Online));
+    assert_eq!(reloaded(&fx), Some(("spotify:track:2", 10_000, true)));
+    assert!(!s.playback.is_playing);
+}
+
+#[test]
+fn a_track_started_while_offline_plays_once_reconnected() {
+    let mut s = state_with(5, 5, 0);
+    reduce(&mut s, Action::Connection(Connection::Offline("no network".into())));
+    assert!(played(&reduce(&mut s, Action::Next)).is_none(), "nothing to play on");
+    let fx = reduce(&mut s, Action::Connection(Connection::Online));
+    assert_eq!(reloaded(&fx), Some(("spotify:track:1", 0, false)));
+}
+
+#[test]
+fn failures_while_offline_dont_skip() {
+    let mut s = state_with(5, 5, 0);
+    reduce(&mut s, Action::Connection(Connection::Reconnecting));
+    let fx = reduce(&mut s, Action::PlaybackFailed("track unavailable".into()));
+    assert!(fx.is_empty());
+    assert_eq!(s.playback.track.as_ref().map(|t| t.uri.as_str()), Some("spotify:track:0"));
+}
+
+#[test]
+fn r_asks_the_player_for_a_fresh_connection() {
+    let mut s = AppState::new();
+    assert!(matches!(reduce(&mut s, Action::Reconnect)[..], [Effect::Reconnect]));
+}
+
+#[test]
+fn a_finished_track_resets_the_failure_count() {
+    let mut s = state_with(6, 6, 0);
+    let failed = || Action::PlaybackFailed("track unavailable".into());
+    reduce(&mut s, failed());
+    reduce(&mut s, failed());
+    reduce(&mut s, Action::TrackEnded);
+    assert!(played(&reduce(&mut s, failed())).is_some(), "count started over");
+}
+
+#[test]
+fn g_shows_the_playing_list_from_the_queue_without_calls() {
+    let mut s = state_with(5, 5, 3);
+    s.playlists.absorb(page(vec![playlist(CTX)], 1));
+    s.active_context = Some("spotify:playlist:other".into());
+    s.tracks = Paged { items: vec![track(9)], total: 1, selected: 0, loading: false };
+    s.focus = Pane::Library;
+
+    let fx = reduce(&mut s, Action::GoToPlaying);
+    assert!(fx.is_empty(), "{fx:?}");
+    assert_eq!(s.active_context.as_deref(), Some(CTX));
+    assert_eq!(s.tracks.items.len(), 5);
+    assert_eq!(s.tracks.selected, 3, "cursor on the playing song");
+    assert_eq!(s.focus, Pane::Tracks);
+}
+
+#[test]
+fn playing_saves_where_it_plays_from() {
+    let mut s = state_with(3, 3, 0);
+    s.playlists.absorb(page(vec![playlist(CTX)], 1));
+    s.focus = Pane::Tracks;
+    s.tracks.selected = 1;
+    reduce(&mut s, Action::ActivateSelection);
+    assert!(s.playing_name.is_some());
+    assert_eq!(s.playing_name, s.context_name(CTX));
+}
+
+#[test]
+fn g_with_nothing_playing_does_nothing() {
+    let mut s = AppState::new();
+    assert!(reduce(&mut s, Action::GoToPlaying).is_empty());
+    assert!(s.active_context.is_none());
+}
+
+#[test]
+fn browsing_another_list_keeps_playing_the_queue() {
+    let other = "spotify:playlist:other";
+    let mut s = state_with(3, 3, 0);
+    s.playlists.absorb(page(vec![playlist(other)], 1));
+    s.focus = Pane::Library;
+    reduce(&mut s, Action::ActivateSelection);
+    reduce(&mut s, Action::LoadedTracks(other.into(), page(vec![track(10), track(11)], 2)));
+    assert_eq!(s.tracks.items.len(), 2, "the other list is on screen");
+
+    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:1"));
+    assert_eq!(played(&reduce(&mut s, Action::Next)), Some("spotify:track:2"));
+    assert_eq!(played(&reduce(&mut s, Action::Previous)), Some("spotify:track:1"));
+}
+
+#[test]
+fn playing_from_a_list_makes_it_the_queue() {
+    let other = "spotify:playlist:other";
+    let mut s = state_with(3, 3, 0);
+    s.active_context = Some(other.into());
+    s.tracks = Default::default();
+    s.tracks.absorb(page(vec![track(10), track(11)], 2));
+    s.focus = Pane::Tracks;
+    reduce(&mut s, Action::ActivateSelection);
+    assert_eq!(s.playing_context.as_deref(), Some(other));
+    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:11"));
+}
