@@ -39,6 +39,7 @@ use super::vault::Vault;
 /// streaming. Accepts any 127.0.0.1 loopback redirect, so no app registration.
 const KEYMASTER_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const SESSION_REDIRECT: &str = "http://127.0.0.1:8888/login";
+const SESSION_ADDRESS: &str = "127.0.0.1:8888";
 const SESSION_SCOPES: &[&str] = &["streaming", "user-read-email", "user-read-private"];
 
 /// Owns the librespot player and mixer. Implements the `Player` port by driving
@@ -56,12 +57,17 @@ pub struct Controller {
     gave_up: AtomicBool,
     /// Spotify rejected the saved login; R logs in again in the browser.
     needs_login: AtomicBool,
+    /// R again: drop the browser login that's waiting for one started over.
+    login_again: tokio::sync::Notify,
     tx: UnboundedSender<Action>,
 }
 
 /// Seconds to wait before each automatic reconnect attempt (about 50s in
 /// all) before telling the user.
 const RETRY_DELAYS: [u64; 4] = [0, 5, 15, 30];
+
+/// How long a browser login may take before it's called off.
+const LOGIN_WAIT: Duration = Duration::from_secs(3 * 60);
 
 const LOGIN_REJECTED: &str =
     "Spotify rejected the saved streaming login, so songs can't play. Press R to log in again in your browser.";
@@ -83,7 +89,7 @@ impl Controller {
         let saved = self.vault.streaming().filter(|_| !self.needs_login.load(Relaxed));
         let credentials = match saved {
             Some(c) => c,
-            None if allow_login => match keymaster_login().await {
+            None if allow_login => match self.browser_login().await {
                 Ok(token) => Credentials::with_access_token(token),
                 Err(e) => return Err(format!("The browser login didn't finish ({e:#}). Press R to try again.")),
             },
@@ -111,6 +117,26 @@ impl Controller {
         }
         tracing::info!("connected to Spotify streaming");
         Ok(())
+    }
+
+    /// Up to `LOGIN_WAIT`, or until R asks again: the page may have been closed,
+    /// and librespot would wait for it forever.
+    async fn browser_login(&self) -> Result<String> {
+        let login = keymaster_login();
+        tokio::pin!(login);
+        tokio::select! {
+            token = &mut login => return token,
+            _ = self.login_again.notified() => {}
+            _ = tokio::time::sleep(LOGIN_WAIT) => {}
+        }
+        // Only a connection ends its wait, and until then its port is taken.
+        loop {
+            let _ = std::net::TcpStream::connect(SESSION_ADDRESS);
+            tokio::select! {
+                _ = &mut login => return Err(anyhow!("no answer from the browser")),
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+            }
+        }
     }
 
     /// After a drop (network, sleep, server restart): a few attempts, then
@@ -207,6 +233,7 @@ pub async fn start(
         reconnecting: tokio::sync::Mutex::new(()),
         gave_up: AtomicBool::new(false),
         needs_login: AtomicBool::new(false),
+        login_again: tokio::sync::Notify::new(),
         tx,
     });
     watch_connection(&controller);
@@ -290,6 +317,7 @@ impl Player for Controller {
     }
     /// R: a fresh session now, even if the current one looks alive.
     async fn reconnect(&self) -> PortResult<()> {
+        self.login_again.notify_waiters();
         let _one_at_a_time = self.reconnecting.lock().await;
         self.report(Connection::Reconnecting);
         match self.new_session(true).await {
@@ -319,6 +347,9 @@ async fn keymaster_login() -> Result<String> {
         .open_in_browser()
         .build()
         .context("building session OAuth client")?;
-    let token = client.get_access_token_async().await.context("session login failed")?;
+    // It blocks its thread while it waits for the browser.
+    let tokio = tokio::runtime::Handle::current();
+    let login = tokio::task::spawn_blocking(move || tokio.block_on(client.get_access_token_async()));
+    let token = login.await?.context("session login failed")?;
     Ok(token.access_token)
 }
