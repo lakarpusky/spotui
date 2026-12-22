@@ -10,6 +10,7 @@ mod ui;
 use std::io::{stdout, Stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
@@ -27,22 +28,29 @@ use runtime::Runtime;
 
 type Backend = (Arc<dyn SpotifyApi>, Arc<dyn Player>, Option<String>);
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// How long quitting waits for the sound to stop.
+const QUIT_WAIT: Duration = Duration::from_secs(1);
+
+fn main() -> Result<()> {
     init_tracing();
+    let tokio = tokio::runtime::Runtime::new()?;
 
     let (tx, rx) = mpsc::unbounded_channel();
     // Build the backend before touching the terminal, so any browser login
     // prompt isn't hidden behind the alternate screen.
     let gate = Arc::new(gate::RateGate::new());
     let settings = adapters::settings::load(&adapters::settings::path()?);
-    let (api, player, initial_context) = build_backend(tx.clone(), gate.clone(), &settings).await?;
+    let (api, player, initial_context) = tokio.block_on(build_backend(tx.clone(), gate.clone(), &settings))?;
 
     let mut terminal = setup_terminal()?;
     install_panic_hook();
 
     let runtime = Runtime::new(api, player, tx, gate, settings);
-    let result = runtime.run(&mut terminal, rx, initial_context).await;
+    let result = tokio.block_on(runtime.run(&mut terminal, rx, initial_context));
+
+    // Ends every task, and with the last one the player, so the sound stops
+    // before the shell is back. Pausing instead would play out its buffer.
+    tokio.shutdown_timeout(QUIT_WAIT);
 
     restore_terminal(&mut terminal)?;
     result
