@@ -221,10 +221,7 @@ async fn dispatch(
             Err(e) => Action::PortFailed(e.to_string()),
         }),
         Search { query, cat, offset } => {
-            // Debounce typing; paging in more results needn't wait.
-            if *offset == 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            }
+            // Typing is debounced by the reducer (`search_due`), so this is one query.
             match api.search(query, *cat, *offset).await {
                 Ok(page) => Some(Action::LoadedSearch { query: query.clone(), cat: *cat, offset: *offset, page }),
                 Err(e) => Some(Action::PortFailed(e.to_string())),

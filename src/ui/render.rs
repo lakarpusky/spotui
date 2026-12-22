@@ -684,6 +684,11 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usiz
         Loadable::Loading => lines.push(Line::from(Span::styled("searching…", theme::dim()))),
         // The message itself is shown in full by the error toast.
         Loadable::Failed(_) => lines.push(Line::from(Span::styled("search failed", theme::amber()))),
+        // Typing: the query hasn't gone out yet, so there's nothing to show.
+        Loadable::NotLoaded if state.search_due.is_some() => {}
+        _ if query.trim().len() >= 2 => {
+            lines.push(Line::from(Span::styled("Enter to search", theme::dim())))
+        }
         _ => lines.push(Line::from(Span::styled("type to search", theme::dim()))),
     }
 

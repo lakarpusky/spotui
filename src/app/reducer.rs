@@ -12,6 +12,8 @@ use super::state::{step, AppState, ArtistPage, ArtistRow, Background, Catalog, L
 const LOAD_MARGIN: usize = 10;
 /// Search pages are only 10 long, so page in a little before the end.
 const SEARCH_MARGIN: usize = 3;
+/// Typing pause after which the query is sent.
+const SEARCH_IDLE: Duration = Duration::from_millis(300);
 /// Cap on cached covers (each ~12 KB); cleared wholesale when exceeded.
 const COVER_CACHE_CAP: usize = 128;
 /// How long an error stays on screen.
@@ -44,11 +46,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.lib_mode = mode;
             // Artists and albums load the first time they're shown.
             match mode {
-                LibraryMode::Artists if state.artists.items.is_empty() => {
+                LibraryMode::Artists if state.artists.items.is_empty() && !state.artists.loading => {
                     state.artists.loading = true;
                     vec![Effect::FetchArtists { after: None }]
                 }
-                LibraryMode::Albums if state.albums.items.is_empty() => {
+                LibraryMode::Albums if state.albums.items.is_empty() && !state.albums.loading => {
                     state.albums.loading = true;
                     vec![Effect::FetchAlbums { offset: 0 }]
                 }
@@ -138,22 +140,18 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             q.pop();
         }),
         Action::SearchCategory(cat) => {
-            if let Overlay::Search { category, query, results, selected, total, fetched, loading_more } =
-                &mut state.overlay
-            {
+            if let Overlay::Search { category, query, .. } = &mut state.overlay {
                 *category = cat;
-                *selected = 0;
-                *total = 0;
-                *fetched = 0;
-                *loading_more = false;
-                if query.len() >= 2 {
-                    *results = Loadable::Loading;
-                    return vec![Effect::Search { query: query.clone(), cat, offset: 0 }];
+                let due = search_terms(query).len() >= 2;
+                clear_search_results(state);
+                if due {
+                    state.search_due = Some(Instant::now() + SEARCH_IDLE);
                 }
             }
             vec![]
         }
         CloseSearch | CloseOverlay => {
+            state.search_due = None;
             // A search error belongs to the search; don't carry it back to the list.
             if let Overlay::Search { results: Loadable::Failed(_), .. } = &state.overlay {
                 state.last_error = None;
@@ -273,7 +271,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 &mut state.overlay
             {
                 // Drop replies for an older query or another category.
-                if *category != cat || *query != q {
+                if *category != cat || search_terms(query) != q {
                     return vec![];
                 }
                 let raw = page.results.len() as u32;
@@ -292,7 +290,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 if let Loadable::Loaded(loaded) = results {
                     if raw > 0 && *fetched < *total && *selected + SEARCH_MARGIN >= loaded.len() {
                         *loading_more = true;
-                        return vec![Effect::Search { query: query.clone(), cat, offset: *fetched }];
+                        return vec![Effect::Search { query: search_terms(query), cat, offset: *fetched }];
                     }
                 }
             }
@@ -360,7 +358,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             if state.last_error.is_some() && state.error_at.elapsed() >= ERROR_TTL {
                 state.last_error = None;
             }
-            next_background(state)
+            let mut fx = due_search(state);
+            fx.extend(next_background(state));
+            fx
         }
         PortFailed(msg) => {
             state.tracks.loading = false;
@@ -695,7 +695,7 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
         *selected = step(*selected, len, delta, !has_more);
         if has_more && !*loading_more && *selected + SEARCH_MARGIN >= len {
             *loading_more = true;
-            return vec![Effect::Search { query: query.clone(), cat: *category, offset: *fetched }];
+            return vec![Effect::Search { query: search_terms(query), cat: *category, offset: *fetched }];
         }
         return vec![];
     }
@@ -748,6 +748,10 @@ fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
 }
 
 fn activate(state: &mut AppState) -> Vec<Effect> {
+    // Enter on an edited query that hasn't gone out yet sends it now.
+    if let Overlay::Search { results: Loadable::NotLoaded, .. } = &state.overlay {
+        return send_search(state);
+    }
     // Search overlay has priority when open.
     if let Overlay::Search { results: Loadable::Loaded(res), selected, query, .. } = &state.overlay {
         let selected = *selected;
@@ -755,7 +759,7 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
             crate::app::model::SearchResults::Tracks(tracks) => {
                 if let Some(t) = tracks.get(selected).cloned() {
                     let tracks = tracks.clone();
-                    let query = query.clone();
+                    let query = search_terms(query);
                     park_view(state);
                     state.search_query = Some(query);
                     state.back.clear();
@@ -971,6 +975,10 @@ fn activate_artist_row(state: &mut AppState) -> Vec<Effect> {
 /// Switch the track list to `uri`: from the cache when it's fresh (instant,
 /// cursor where it was left), otherwise fetched.
 fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+    // Already on its way: opening it again mustn't fetch it twice.
+    if state.active_context.as_deref() == Some(uri.as_str()) && state.tracks.loading && state.tracks.items.is_empty() {
+        return vec![];
+    }
     remember(state, false);
     state.active_context = Some(uri.clone());
     if let Some(hit) = state.track_cache.fresh(&uri).cloned() {
@@ -1012,19 +1020,57 @@ fn request_more_tracks(state: &mut AppState) -> Vec<Effect> {
 }
 
 fn search_edit(state: &mut AppState, f: impl FnOnce(&mut String)) -> Vec<Effect> {
-    if let Overlay::Search { query, category, results, selected, total, fetched, loading_more } = &mut state.overlay {
+    if let Overlay::Search { query, .. } = &mut state.overlay {
+        let before = search_terms(query);
         f(query);
+        let terms = search_terms(query);
+        // Spacing alone isn't a new query: keep its results (or its pending send).
+        if terms == before {
+            return vec![];
+        }
+        let due = terms.len() >= 2;
+        clear_search_results(state);
+        state.search_due = due.then(|| Instant::now() + SEARCH_IDLE);
+    }
+    vec![]
+}
+
+/// A new query (or category) is its own call: nothing of the last one stays.
+fn clear_search_results(state: &mut AppState) {
+    if let Overlay::Search { results, selected, total, fetched, loading_more, .. } = &mut state.overlay {
         *selected = 0;
         *total = 0;
         *fetched = 0;
         *loading_more = false;
-        if query.len() >= 2 {
-            *results = Loadable::Loading;
-            return vec![Effect::Search { query: query.clone(), cat: *category, offset: 0 }];
-        }
         *results = Loadable::NotLoaded;
     }
-    vec![]
+}
+
+/// The search box's query, once typing has paused (`search_due` has passed).
+fn due_search(state: &mut AppState) -> Vec<Effect> {
+    if state.search_due.is_none_or(|due| Instant::now() < due) {
+        return vec![];
+    }
+    send_search(state)
+}
+
+/// Send the pending query now: the results show as loading only from here.
+fn send_search(state: &mut AppState) -> Vec<Effect> {
+    state.search_due = None;
+    clear_search_results(state);
+    match &mut state.overlay {
+        Overlay::Search { query, category, results, .. } if search_terms(query).len() >= 2 => {
+            *results = Loadable::Loading;
+            vec![Effect::Search { query: search_terms(query), cat: *category, offset: 0 }]
+        }
+        _ => vec![],
+    }
+}
+
+/// The query as Spotify gets it: words split by single spaces, so spacing
+/// alone never makes a new query (or a new cache key).
+fn search_terms(query: &str) -> String {
+    query.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn submit_command(state: &mut AppState) -> Vec<Effect> {
@@ -1212,9 +1258,7 @@ mod tests {
     #[test]
     fn closing_a_failed_search_clears_its_error() {
         let mut s = AppState::new();
-        reduce(&mut s, Action::OpenSearch);
-        reduce(&mut s, Action::SearchInput('a'));
-        reduce(&mut s, Action::SearchInput('b'));
+        search_for(&mut s, "ab");
         reduce(&mut s, Action::PortFailed("Invalid limit".into()));
         assert!(s.last_error.is_some());
         reduce(&mut s, Action::CloseSearch);
@@ -1520,10 +1564,7 @@ mod tests {
     #[test]
     fn search_result_for_other_category_is_ignored() {
         let mut s = AppState::new();
-        reduce(&mut s, Action::OpenSearch);
-        for c in "ab".chars() {
-            reduce(&mut s, Action::SearchInput(c));
-        }
+        search_for(&mut s, "ab");
         reduce(&mut s, loaded_search("ab", model::SearchCategory::Artists, 0, model::SearchResults::Artists(vec![]), 0));
         let Overlay::Search { results, .. } = &s.overlay else { panic!("search closed") };
         assert!(matches!(results, Loadable::Loading));
@@ -1538,6 +1579,7 @@ mod tests {
         for c in q.chars() {
             reduce(s, Action::SearchInput(c));
         }
+        reduce(s, Action::ActivateSelection);
     }
 
     fn songs(range: std::ops::Range<usize>) -> model::SearchResults {
@@ -1549,6 +1591,74 @@ mod tests {
             Overlay::Search { results: Loadable::Loaded(r), .. } => r.len(),
             _ => 0,
         }
+    }
+
+    #[test]
+    fn a_typed_query_costs_one_search_once_typing_pauses() {
+        let mut s = AppState::new();
+        reduce(&mut s, Action::OpenSearch);
+        let typed: Vec<Effect> = "bohemian".chars().flat_map(|c| reduce(&mut s, Action::SearchInput(c))).collect();
+        assert!(typed.is_empty(), "no call per key");
+        let Overlay::Search { results, .. } = &s.overlay else { panic!("search closed") };
+        assert!(matches!(results, Loadable::NotLoaded), "not 'searching…' before anything is sent");
+        assert!(reduce(&mut s, Action::Tick).is_empty(), "still typing");
+
+        s.search_due = Some(Instant::now() - Duration::from_millis(1));
+        let searches = |fx: &[Effect]| fx.iter().filter(|e| matches!(e, Effect::Search { .. })).count();
+        let fx = reduce(&mut s, Action::Tick);
+        assert_eq!(searches(&fx), 1);
+        assert!(matches!(fx.as_slice(), [Effect::Search { query, offset: 0, .. }] if query == "bohemian"));
+        assert_eq!(searches(&reduce(&mut s, Action::Tick)), 0, "sent once");
+    }
+
+    #[test]
+    fn a_new_query_starts_from_no_results() {
+        let mut s = AppState::new();
+        search_for(&mut s, "ab");
+        reduce(&mut s, loaded_search("ab", model::SearchCategory::Songs, 0, songs(0..10), 25));
+        reduce(&mut s, Action::SearchInput('c'));
+        assert_eq!(search_len(&s), 0, "typed: old results gone");
+
+        search_for(&mut s, "ab");
+        reduce(&mut s, loaded_search("ab", model::SearchCategory::Songs, 0, songs(0..10), 25));
+        reduce(&mut s, Action::SearchCategory(model::SearchCategory::Artists));
+        assert_eq!(search_len(&s), 0, "other category: old results gone");
+    }
+
+    #[test]
+    fn spacing_alone_is_not_a_new_query() {
+        let mut s = AppState::new();
+        search_for(&mut s, "bohemian");
+        reduce(&mut s, loaded_search("bohemian", model::SearchCategory::Songs, 0, songs(0..10), 25));
+        for a in [Action::SearchInput(' '), Action::SearchInput(' '), Action::SearchBackspace] {
+            assert!(reduce(&mut s, a).is_empty());
+            assert_eq!(search_len(&s), 10, "results kept");
+            assert!(s.search_due.is_none(), "nothing queued");
+        }
+
+        // Extra spaces between words: sent (and matched) as single ones.
+        search_for(&mut s, "bohemian  rhapsody ");
+        s.search_due = Some(Instant::now() - Duration::from_millis(1));
+        let fx = reduce(&mut s, Action::Tick);
+        assert!(matches!(fx.as_slice(), [Effect::Search { query, .. }] if query == "bohemian rhapsody"));
+        reduce(&mut s, loaded_search("bohemian rhapsody", model::SearchCategory::Songs, 0, songs(0..10), 25));
+        assert_eq!(search_len(&s), 10, "reply matches the spaced query");
+    }
+
+    #[test]
+    fn erasing_searches_what_is_left_once_it_pauses() {
+        let mut s = AppState::new();
+        search_for(&mut s, "bohemian");
+        let erased: Vec<Effect> = (0..3).flat_map(|_| reduce(&mut s, Action::SearchBackspace)).collect();
+        assert!(erased.is_empty(), "no call per key");
+        s.search_due = Some(Instant::now() - Duration::from_millis(1));
+        let fx = reduce(&mut s, Action::Tick);
+        assert!(matches!(fx.as_slice(), [Effect::Search { query, .. }] if query == "bohem"));
+
+        (0..4).for_each(|_| {
+            reduce(&mut s, Action::SearchBackspace);
+        });
+        assert!(s.search_due.is_none(), "under 2 chars: nothing queued");
     }
 
     #[test]
@@ -1755,6 +1865,18 @@ mod tests {
         s.lib_mode = LibraryMode::Artists;
         reduce(&mut s, Action::LoadedPlaylists(page(vec![playlist("a")], 1)));
         assert!(reduce(&mut s, Action::Tick).is_empty());
+    }
+
+    #[test]
+    fn repeat_opens_while_loading_cost_one_call() {
+        let mut s = library_with(&["spotify:playlist:a"]);
+        assert_eq!(open(&mut s, 0).len(), 1);
+        assert!(open(&mut s, 0).is_empty(), "list already loading");
+
+        assert_eq!(reduce(&mut s, Action::SetLibraryMode(LibraryMode::Artists)).len(), 1);
+        reduce(&mut s, Action::SetLibraryMode(LibraryMode::Albums));
+        assert!(reduce(&mut s, Action::SetLibraryMode(LibraryMode::Artists)).is_empty(), "artists already loading");
+        assert!(reduce(&mut s, Action::SetLibraryMode(LibraryMode::Albums)).is_empty(), "albums already loading");
     }
 
     /// Library with playlists A and B (and an album), B's tracks already loaded.

@@ -434,6 +434,9 @@ pub struct AppState {
     pub active_context: Option<Uri>,
     /// The query whose results are the `spotui:search` track list.
     pub search_query: Option<String>,
+    /// When the search box's query goes out: pushed back by every edit and sent
+    /// by `Tick` once typing pauses, so a query costs one call, not one per key.
+    pub search_due: Option<Instant>,
     pub tracks: Paged<Track>,
     /// Running sum of loaded track durations. Grows as pages arrive.
     pub tracks_duration: std::time::Duration,
@@ -499,6 +502,7 @@ impl AppState {
             artist_pages: HashMap::new(),
             active_context: None,
             search_query: None,
+            search_due: None,
             tracks: Paged::default(),
             tracks_duration: std::time::Duration::ZERO,
             track_cache: TrackCache::default(),
