@@ -23,10 +23,12 @@ fn question_mark_toggles_the_keys_and_esc_closes_them_first() {
 }
 
 #[test]
-fn question_mark_is_typed_in_search_and_commands() {
+fn keys_with_a_meaning_elsewhere_are_typed_in_search_and_commands() {
     let mut s = AppState::new();
     s.overlay = crate::app::state::Overlay::Command { input: String::new() };
-    assert!(matches!(press(&s, '?'), Some(Action::CommandInput('?'))));
+    for c in ['?', 'j', 'k'] {
+        assert!(matches!(press(&s, c), Some(Action::CommandInput(t)) if t == c), "{c}");
+    }
     s.overlay = crate::app::state::Overlay::Search {
         query: String::new(),
         category: crate::app::model::SearchCategory::Songs,
@@ -36,5 +38,7 @@ fn question_mark_is_typed_in_search_and_commands() {
         fetched: 0,
         loading_more: false,
     };
-    assert!(matches!(press(&s, '?'), Some(Action::SearchInput('?'))));
+    for c in ['?', 'j', 'k'] {
+        assert!(matches!(press(&s, c), Some(Action::SearchInput(t)) if t == c), "{c}");
+    }
 }
