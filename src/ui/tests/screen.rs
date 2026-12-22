@@ -1,6 +1,8 @@
 //! Whole-screen checks: draw the state and read the text back.
 
 use super::{screen, screen_sized};
+use crate::app::model::{Cover, Loadable, Release, ReleaseKind, SearchCategory, SearchResults, Track};
+use crate::app::ports::Page;
 use crate::app::settings::SettingsPage;
 use crate::app::state::{ArtistPage, Overlay, View};
 use crate::app::{reduce, Action, AppState};
@@ -25,9 +27,58 @@ fn every_terminal_size_draws() {
     reduce(&mut views[4], Action::OpenCommand);
     views[5].last_error = Some("a long message that has to wrap over a few lines".into());
     views[6].keys_open = true;
+    views.extend(with_everything_loaded());
     for view in &views {
         for width in [0, 1, 2, 3, 20, 27, 28, 29, 50, 80] {
             (0..9).for_each(|height| drop(screen_sized(view, width, height)));
         }
     }
+}
+
+/// A list, an artist page and search results, each with a song playing and its cover.
+fn with_everything_loaded() -> Vec<AppState> {
+    let url = Some("cover".to_string());
+    let song = Track {
+        uri: "spotify:track:1".into(),
+        title: "A title that is wide: 夜に駆ける".into(),
+        artists: vec!["Artist".into()],
+        artist_uri: None,
+        album: "Album".into(),
+        album_uri: None,
+        duration: std::time::Duration::from_secs(180),
+        cover_url: url.clone(),
+        playable: true,
+    };
+    let release = Release {
+        uri: "spotify:album:1".into(),
+        name: "Album".into(),
+        kind: ReleaseKind::Album,
+        year: Some(2020),
+        track_count: 9,
+        cover_url: url,
+    };
+    let mut views: Vec<AppState> = (0..4).map(|_| AppState::new()).collect();
+    for s in &mut views {
+        s.tracks.absorb(Page { items: vec![song.clone(); 30], offset: 0, total: 30, skipped: 0 });
+        s.tracks.selected = 29;
+        s.playback.track = Some(song.clone());
+        s.playing_name = Some("Liked Songs".into());
+        s.queue = vec![song.clone()];
+        s.cover_cache.insert("cover".into(), Cover { side: 1, pixels: vec![(1, 2, 3)] });
+    }
+    let mut page = ArtistPage::new("spotify:artist:x".into(), "x".into());
+    page.add_releases(None, Page { items: vec![release; 30], offset: 0, total: 30, skipped: 0 });
+    page.selected = 29;
+    views[1].view = View::Artist(page);
+    views[2].overlay = Overlay::Search {
+        query: "a".into(),
+        category: SearchCategory::Songs,
+        results: Loadable::Loaded(SearchResults::Tracks(vec![song; 30])),
+        selected: 29,
+        total: 99,
+        fetched: 30,
+        loading_more: true,
+    };
+    views[3].confirm = Some(("p".into(), "Press Enter again to delete it, or Esc to cancel.".into()));
+    views
 }
