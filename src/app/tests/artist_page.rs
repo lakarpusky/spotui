@@ -162,6 +162,101 @@ fn enter_on_an_album_opens_it_and_esc_returns_to_the_artist() {
 }
 
 #[test]
+fn an_album_opened_again_comes_from_memory() {
+    let a1 = "spotify:album:a1";
+    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
+    reduce(&mut s, Action::ActivateSelection);
+    reduce(&mut s, Action::LoadedTracks(a1.into(), page((1..4).map(track).collect(), 3)));
+    reduce(&mut s, Action::Back);
+    let fx = reduce(&mut s, Action::ActivateSelection);
+    assert!(api_calls(&fx).is_empty(), "{fx:?}");
+    assert_eq!(s.tracks.items.len(), 3);
+}
+
+#[test]
+fn g_to_an_album_played_from_an_artist_page_keeps_esc_back_to_it() {
+    let artist = "spotify:artist:x";
+    let a1 = "spotify:album:a1";
+    // Opened, played, then left for another list.
+    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
+    reduce(&mut s, Action::ActivateSelection);
+    reduce(&mut s, Action::LoadedTracks(a1.into(), page((1..4).map(track).collect(), 3)));
+    reduce(&mut s, Action::ActivateSelection);
+    open_a_playlist(&mut s);
+    reduce(&mut s, Action::GoToPlaying);
+    assert_eq!(s.active_context.as_deref(), Some(a1));
+    assert!(api_calls(&reduce(&mut s, Action::Back)).is_empty());
+    assert!(matches!(&s.view, View::Artist(p) if p.uri == artist));
+
+    // Back, another album opened, then g.
+    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album), release("a2", model::ReleaseKind::Album)], 2);
+    reduce(&mut s, Action::ActivateSelection);
+    reduce(&mut s, Action::LoadedTracks(a1.into(), page((1..4).map(track).collect(), 3)));
+    reduce(&mut s, Action::ActivateSelection);
+    reduce(&mut s, Action::Back);
+    reduce(&mut s, Action::MoveSelection(1));
+    reduce(&mut s, Action::ActivateSelection);
+    reduce(&mut s, Action::GoToPlaying);
+    assert_eq!(s.active_context.as_deref(), Some(a1));
+    assert_eq!(s.back, [artist.to_string()]);
+    reduce(&mut s, Action::Back);
+    assert!(matches!(&s.view, View::Artist(p) if p.uri == artist));
+    assert_eq!(artist_page(&s).selected, 0, "on the playing album's card");
+
+    // The playing album opened again from elsewhere, then g: back in context.
+    s.albums.absorb(page(vec![model::Album { uri: a1.into(), name: "a1".into(), artist: "X".into(), cover_url: None, track_count: Some(3) }], 1));
+    s.lib_mode = LibraryMode::Albums;
+    s.focus = Pane::Library;
+    reduce(&mut s, Action::ActivateSelection);
+    assert!(s.back.is_empty());
+    reduce(&mut s, Action::GoToPlaying);
+    assert_eq!(s.back, [artist.to_string()]);
+
+    // Ctrl+Enter, the reply arriving after leaving the page.
+    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
+    reduce(&mut s, Action::PlaySelection);
+    open_a_playlist(&mut s);
+    reduce(&mut s, Action::LoadedTracks(a1.into(), page((1..4).map(track).collect(), 3)));
+    reduce(&mut s, Action::GoToPlaying);
+    reduce(&mut s, Action::Back);
+    assert!(matches!(&s.view, View::Artist(p) if p.uri == artist));
+}
+
+#[test]
+fn a_release_read_under_a_filter_keeps_its_name() {
+    use model::ReleaseKind::*;
+    let c1 = "spotify:album:c1";
+    let mut s = on_artist_page(albums(0..2), 20);
+    command(&mut s, "comp");
+    group_page(&mut s, Compilation, vec![release("c1", Compilation)]);
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    reduce(&mut s, Action::ActivateSelection);
+    reduce(&mut s, Action::LoadedTracks(c1.into(), page((1..4).map(track).collect(), 3)));
+    reduce(&mut s, Action::ActivateSelection);
+    assert_eq!(s.playing_name.as_deref(), Some("c1"));
+}
+
+#[test]
+fn the_artist_page_g_returns_to_is_kept_in_memory() {
+    let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);
+    reduce(&mut s, Action::PlaySelection);
+    reduce(&mut s, Action::LoadedTracks("spotify:album:a1".into(), page(vec![track(1)], 1)));
+    // Sixteen other artists visited since.
+    for n in 0..16 {
+        let uri = format!("spotify:artist:o{n}");
+        s.artists.absorb(page(vec![artist(&uri)], s.artists.items.len() as u32 + 1));
+        s.artists.selected = s.artists.items.len() - 1;
+        s.focus = Pane::Library;
+        reduce(&mut s, Action::ActivateSelection);
+        reduce(&mut s, Action::LoadedReleases(uri.clone(), None, page(vec![release(&format!("o{n}"), model::ReleaseKind::Album)], 1)));
+    }
+    open_a_playlist(&mut s);
+    reduce(&mut s, Action::GoToPlaying);
+    assert!(s.artist_pages.contains_key(ARTIST));
+    assert!(api_calls(&reduce(&mut s, Action::Back)).is_empty(), "from memory");
+}
+
+#[test]
 fn ctrl_enter_on_an_album_plays_it_from_track_1_in_place() {
     let a1 = "spotify:album:a1";
     let mut s = on_artist_page(vec![release("a1", model::ReleaseKind::Album)], 1);

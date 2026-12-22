@@ -27,7 +27,7 @@ pub fn list_name(state: &AppState) -> String {
     };
     let artist = if page.name.is_empty() { "Artist" } else { page.name.as_str() };
     let ctx = state.active_context.as_deref();
-    let leaf = page.releases.items.iter().find(|r| Some(r.uri.as_str()) == ctx).map(|r| r.name.as_str()).unwrap_or("TRACKS");
+    let leaf = ctx.and_then(|c| page.release(c)).map(|r| r.name.as_str()).unwrap_or("TRACKS");
     format!("{artist} › {leaf}")
 }
 

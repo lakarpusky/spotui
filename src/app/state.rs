@@ -304,6 +304,21 @@ impl ArtistPage {
 
     /// Indexes into `shown()` in display order: albums, singles & EPs,
     /// compilations; filtered, only what the filter keeps.
+    /// A release on this page, from any list read.
+    pub fn release(&self, uri: &str) -> Option<&Release> {
+        let groups = self.groups.values().flat_map(|(list, _)| &list.items);
+        self.releases.items.iter().chain(groups).find(|r| r.uri == uri)
+    }
+
+    /// Cursor on `uri`'s card, if it's shown.
+    pub fn select(&mut self, uri: &str) {
+        let Some(list) = self.shown() else { return };
+        let at = self.choices().iter().position(|&i| list.items[i].uri == uri);
+        if let Some(i) = at {
+            self.selected = i;
+        }
+    }
+
     pub fn choices(&self) -> Vec<usize> {
         let Some(list) = self.shown() else { return vec![] };
         let mut idx: Vec<usize> = (0..list.items.len()).filter(|&i| self.filter.keeps(&list.items[i])).collect();
@@ -545,6 +560,8 @@ pub struct AppState {
     /// even after browsing away (search results, an album from search).
     pub playing_name: Option<String>,
     pub play_queue: Paged<Track>,
+    /// The Esc trail playback started from, restored by `g`.
+    pub playing_back: Vec<Uri>,
     /// Tracks that failed to load in a row. Playback stops at a limit instead
     /// of running through the whole list (e.g. while offline).
     pub failed_in_row: u8,
@@ -562,8 +579,9 @@ pub struct AppState {
     /// to the first newly loaded track (used when Next/EndOfTrack hits the
     /// page boundary).
     pub pending_advance: bool,
-    /// Album picked to play (Ctrl+Enter), waiting for its tracks.
-    pub pending_album: Option<Uri>,
+    /// Album picked to play (Ctrl+Enter), waiting for its tracks, with the
+    /// Esc trail it was picked from.
+    pub pending_album: Option<(Uri, Vec<Uri>)>,
 
     /// Shuffled play order of the play queue (indices).
     /// Empty when shuffle is off. Regenerated on toggle and when more tracks arrive.
@@ -618,6 +636,7 @@ impl AppState {
             queue: Vec::new(),
             pending_advance: false,
             pending_album: None,
+            playing_back: Vec::new(),
             shuffle_order: Vec::new(),
             shuffle_cursor: 0,
             playback: Playback { volume: 100, ..Default::default() },
@@ -673,7 +692,7 @@ impl AppState {
             if page.uri == uri {
                 return Some(page.name.clone()).filter(|n| !n.is_empty());
             }
-            if let Some(r) = page.releases.items.iter().find(|r| r.uri == uri) {
+            if let Some(r) = page.release(uri) {
                 return named(&r.name);
             }
         }

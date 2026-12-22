@@ -233,12 +233,13 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         LoadedTracks(ctx, p) => {
             // An album picked to play (Ctrl+Enter on an artist page) plays once its
             // first page is in; the same page also fills the list if it's on screen.
-            let picked = (p.offset == 0 && state.pending_album.as_deref() == Some(ctx.as_str()))
-                .then(|| Paged { items: p.items.clone(), total: p.total, selected: 0, loading: false });
+            let picked = state
+                .pending_album
+                .take_if(|(uri, _)| p.offset == 0 && *uri == ctx)
+                .map(|(_, back)| (Paged { items: p.items.clone(), total: p.total, selected: 0, loading: false }, back));
             let mut fx = tracks_loaded(state, ctx.clone(), p);
-            if let Some(list) = picked {
-                state.pending_album = None;
-                fx.extend(play_album(state, ctx, list));
+            if let Some((list, back)) = picked {
+                fx.extend(play_album(state, ctx, list, back));
             }
             fx
         }
@@ -313,7 +314,15 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         GoToPlaying => go_to_playing(state),
         Back => match state.back.pop() {
-            Some(uri) => open_artist(state, uri, true),
+            Some(uri) => {
+                let left = state.active_context.clone();
+                let fx = open_artist(state, uri, true);
+                // On the card just left, which after `g` isn't the last one opened.
+                if let (View::Artist(page), Some(left)) = (&mut state.view, left) {
+                    page.select(&left);
+                }
+                fx
+            }
             None => vec![],
         },
         TrackEnded => {
@@ -565,13 +574,14 @@ fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     let on_screen = matches!(state.view, View::Tracks) && state.active_context.as_deref() == Some(ctx.as_str());
     if !on_screen {
         park_view(state);
-        state.back.clear();
         remember(state, false);
         state.active_context = Some(ctx);
         let q = &state.play_queue;
         state.tracks = Paged { items: q.items.clone(), total: q.total, selected: 0, loading: false };
         state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
     }
+    // Also when on screen: it may have been opened another way since.
+    state.back = state.playing_back.clone();
     let playing = state.playback.track.as_ref().map(|t| t.uri.as_str());
     if let Some(i) = state.tracks.items.iter().position(|t| Some(t.uri.as_str()) == playing) {
         state.tracks.selected = i;
@@ -582,22 +592,25 @@ fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
 /// Start `t` from the list on screen: that list becomes the play queue.
 fn play_from_view(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
     let list = Paged { items: state.tracks.items.clone(), total: state.tracks.total, selected: 0, loading: false };
-    play_list(state, context, list, t)
+    let back = state.back.clone();
+    play_list(state, context, list, t, back)
 }
 
 /// An album from an artist page, from track 1, with it as the queue. Kept in
 /// the track cache, so playing it again costs nothing.
-fn play_album(state: &mut AppState, album: Uri, list: Paged<Track>) -> Vec<Effect> {
+fn play_album(state: &mut AppState, album: Uri, list: Paged<Track>, back: Vec<Uri>) -> Vec<Effect> {
     let Some(first) = list.items.first().cloned() else { return vec![] };
     let duration = list.items.iter().map(|t| t.duration).sum();
     state.track_cache.put(&album, &list, duration, true);
-    play_list(state, album, list, first)
+    play_list(state, album, list, first, back)
 }
 
-/// Start `t` with `list` (from `context`) as the play queue.
-fn play_list(state: &mut AppState, context: Uri, list: Paged<Track>, t: Track) -> Vec<Effect> {
+/// Start `t` with `list` (from `context`) as the play queue; `back` is the Esc
+/// trail `g` returns with.
+fn play_list(state: &mut AppState, context: Uri, list: Paged<Track>, t: Track, back: Vec<Uri>) -> Vec<Effect> {
     state.failed_in_row = 0;
     state.pending_album = None;
+    state.playing_back = back;
     state.playing_name = state.context_name(&context);
     state.playing_context = Some(context.clone());
     state.play_queue = list;
@@ -1029,7 +1042,14 @@ fn load_releases(state: &mut AppState) -> Vec<Effect> {
 fn park_view(state: &mut AppState) {
     let View::Artist(page) = std::mem::take(&mut state.view) else { return };
     if state.artist_pages.len() >= ARTIST_PAGES_CAP && !state.artist_pages.contains_key(&page.uri) {
-        let oldest = state.artist_pages.iter().min_by_key(|(_, p)| p.fetched_at()).map(|(u, _)| u.clone());
+        // Never a page Esc or `g` leads back to.
+        let kept = |u: &Uri| state.back.contains(u) || state.playing_back.contains(u);
+        let oldest = state
+            .artist_pages
+            .iter()
+            .filter(|(u, _)| !kept(u))
+            .min_by_key(|(_, p)| p.fetched_at())
+            .map(|(u, _)| u.clone());
         if let Some(uri) = oldest {
             state.artist_pages.remove(&uri);
         }
@@ -1072,15 +1092,17 @@ fn activate_artist_row(state: &mut AppState) -> Vec<Effect> {
 /// Ctrl+Enter: play the release in place, from the track cache or one call.
 /// A newer pick replaces one still loading.
 fn play_artist_release(state: &mut AppState) -> Vec<Effect> {
-    let Some((_, uri, _)) = selected_release(state) else { return vec![] };
+    let Some((artist, uri, _)) = selected_release(state) else { return vec![] };
+    let mut back = state.back.clone();
+    back.push(artist);
     if let Some(hit) = state.track_cache.fresh(&uri).filter(|h| !h.items.is_empty()).cloned() {
         let list = Paged { items: hit.items, total: hit.total, selected: 0, loading: false };
-        return play_album(state, uri, list);
+        return play_album(state, uri, list, back);
     }
-    if state.pending_album.as_deref() == Some(uri.as_str()) {
+    if state.pending_album.as_ref().is_some_and(|(u, _)| *u == uri) {
         return vec![]; // already on its way
     }
-    state.pending_album = Some(uri.clone());
+    state.pending_album = Some((uri.clone(), back));
     vec![Effect::FetchTracks { context: uri, offset: 0 }]
 }
 
@@ -1102,7 +1124,7 @@ fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     state.tracks.loading = true;
     state.tracks_duration = Duration::ZERO;
     // Being fetched to play (Ctrl+Enter): that reply fills the list too.
-    if state.pending_album.as_deref() == Some(uri.as_str()) {
+    if state.pending_album.as_ref().is_some_and(|(u, _)| *u == uri) {
         return vec![];
     }
     vec![Effect::FetchTracks { context: uri, offset: 0 }]
