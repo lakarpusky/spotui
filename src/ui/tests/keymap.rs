@@ -42,3 +42,13 @@ fn keys_with_a_meaning_elsewhere_are_typed_in_search_and_commands() {
         assert!(matches!(press(&s, c), Some(Action::SearchInput(t)) if t == c), "{c}");
     }
 }
+
+#[test]
+fn ctrl_with_a_letter_isnt_the_letter() {
+    let mut s = AppState::new();
+    let ctrl = |s: &AppState, c| resolve(s, KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    assert!(ctrl(&s, 's').is_none());
+    s.overlay = crate::app::state::Overlay::Command { input: String::new() };
+    assert!(ctrl(&s, 'w').is_none());
+    assert!(matches!(ctrl(&s, 'c'), Some(Action::Quit)));
+}

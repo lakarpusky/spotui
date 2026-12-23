@@ -12,6 +12,11 @@ pub fn resolve(state: &AppState, key: KeyEvent) -> Option<Action> {
     if ctrl(key, 'c') {
         return Some(Action::Quit);
     }
+    // Ctrl+S isn't `s`. With Alt it may be a character: AltGr on some layouts.
+    let shortcut = key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
+    if matches!(key.code, KeyCode::Char(_)) && shortcut && !key.modifiers.contains(KeyModifiers::ALT) {
+        return None;
+    }
     match &state.overlay {
         Overlay::Search { category, .. } => search_keys(key, *category),
         Overlay::Command { .. } => command_keys(key),
