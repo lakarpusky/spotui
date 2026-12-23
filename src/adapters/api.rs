@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::Method;
+use serde::de::{DeserializeOwned, Deserializer};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -84,17 +85,37 @@ fn page_query(offset: u32, limit: u32) -> Vec<(&'static str, String)> {
 
 // --- wire structs: only the fields we read ---
 
+/// A page where one broken row doesn't take the rest with it: it's `None`, and
+/// still counted, as Spotify's offsets do.
 #[derive(Deserialize)]
-struct Paging<T> {
-    #[serde(default = "Vec::new")]
-    items: Vec<T>,
+#[serde(bound(deserialize = "T: DeserializeOwned"))]
+struct Listing<T> {
+    #[serde(default, deserialize_with = "rows")]
+    items: Vec<Option<T>>,
     #[serde(default)]
     total: u32,
 }
 
-impl<T> Default for Paging<T> {
+impl<T> Default for Listing<T> {
     fn default() -> Self {
         Self { items: Vec::new(), total: 0 }
+    }
+}
+
+/// Null, or without what it takes to open it, is `None`. With nothing on the
+/// page readable the reply's shape has changed, which mustn't pass for empty.
+fn rows<'de, D: Deserializer<'de>, T: DeserializeOwned>(de: D) -> Result<Vec<Option<T>>, D::Error> {
+    let mut why = None;
+    let rows: Vec<Option<T>> = Vec::<serde_json::Value>::deserialize(de)?
+        .into_iter()
+        .map(|row| match row {
+            serde_json::Value::Null => None,
+            row => T::deserialize(row).map_err(|e| why = Some(e)).ok(),
+        })
+        .collect();
+    match why {
+        Some(e) if rows.iter().all(Option::is_none) => Err(serde::de::Error::custom(e)),
+        _ => Ok(rows),
     }
 }
 
@@ -218,7 +239,7 @@ struct WireFullAlbum {
     #[serde(default)]
     images: Vec<WireImage>,
     #[serde(default)]
-    tracks: Paging<WireTrack>,
+    tracks: Listing<WireTrack>,
 }
 
 #[derive(Deserialize)]
@@ -310,8 +331,8 @@ fn assemble_from<T>(
     Some(Page { items, offset, total, skipped: 0 })
 }
 
-fn playlist_songs(p: Paging<PlaylistItem>) -> (Vec<Option<Track>>, u32) {
-    (p.items.into_iter().map(|i| i.item.map(to_track)).collect(), p.total)
+fn playlist_songs(p: Listing<PlaylistItem>) -> (Vec<Option<Track>>, u32) {
+    (p.items.into_iter().map(|i| i.and_then(|i| i.item).map(to_track)).collect(), p.total)
 }
 
 /// A playlist reply from `offset` as the pages opening it would have got.
@@ -334,30 +355,37 @@ fn cant_open(e: PortError) -> PortError {
     }
 }
 
-fn to_artists(res: Followed) -> (Vec<Artist>, u32) {
+fn to_artists(res: Followed) -> (Vec<Option<Artist>>, u32) {
     let total = res.artists.total;
-    let items = res
-        .artists
-        .items
-        .into_iter()
-        .filter_map(|a| a.id.map(|id| Artist { uri: format!("spotify:artist:{id}"), name: a.name }))
-        .collect();
-    (items, total)
+    let artist = |a: Named| a.id.map(|id| Artist { uri: format!("spotify:artist:{id}"), name: a.name });
+    (res.artists.items.into_iter().map(|a| a.and_then(artist)).collect(), total)
 }
 
-fn to_albums(page: Paging<SavedAlbum>) -> (Vec<Album>, u32) {
-    let items = page
-        .items
-        .into_iter()
-        .map(|s| Album {
-            uri: format!("spotify:album:{}", s.album.id),
-            name: s.album.name,
-            artist: s.album.artists.into_iter().map(|a| a.name).collect::<Vec<_>>().join(", "),
-            cover_url: smallest_cover(&s.album.images),
-            track_count: s.album.total_tracks,
-        })
-        .collect();
-    (items, page.total)
+fn to_albums(page: Listing<SavedAlbum>) -> (Vec<Option<Album>>, u32) {
+    let album = |s: SavedAlbum| Album {
+        uri: format!("spotify:album:{}", s.album.id),
+        name: s.album.name,
+        artist: s.album.artists.into_iter().map(|a| a.name).collect::<Vec<_>>().join(", "),
+        cover_url: smallest_cover(&s.album.images),
+        track_count: s.album.total_tracks,
+    };
+    (page.items.into_iter().map(|s| s.map(album)).collect(), page.total)
+}
+
+/// A broken row keeps its place. It takes the kind of the group asked for, else
+/// of the row before it, since Spotify lists group by group.
+fn to_releases(rows: Vec<Option<WireRelease>>, group: Option<ReleaseKind>) -> Vec<Release> {
+    let rows: Vec<Option<Release>> = rows.into_iter().map(|r| r.map(to_release)).collect();
+    // One ahead of the first readable row takes that one's kind.
+    let mut kind = group.or_else(|| rows.iter().flatten().next().map(|r| r.kind)).unwrap_or(ReleaseKind::Album);
+    let place = |row: Option<Release>| match row {
+        Some(release) => {
+            kind = release.kind;
+            release
+        }
+        None => Release::unreadable(kind),
+    };
+    rows.into_iter().map(place).collect()
 }
 
 fn to_release(r: WireRelease) -> Release {
@@ -391,13 +419,13 @@ struct PlaylistItem {
 
 #[derive(Deserialize)]
 struct Followed {
-    artists: Paging<Named>,
+    artists: Listing<Named>,
 }
 
-/// Rows as a page of songs, the unavailable ones left out but counted.
-fn available(rows: Page<Option<Track>>) -> Page<Track> {
+/// Rows as a page, the unavailable and unreadable ones left out but counted.
+fn available<T>(rows: Page<Option<T>>) -> Page<T> {
     let count = rows.items.len();
-    let items: Vec<Track> = rows.items.into_iter().flatten().collect();
+    let items: Vec<T> = rows.items.into_iter().flatten().collect();
     Page { skipped: (count - items.len()) as u32, items, offset: rows.offset, total: rows.total }
 }
 
@@ -418,8 +446,9 @@ struct Liked {
 }
 
 impl Liked {
-    fn read(page: Paging<SavedTrack>) -> Self {
-        let newest = page.items.into_iter().next().and_then(|s| s.track).and_then(|t| t.uri).unwrap_or_default();
+    fn read(page: Listing<SavedTrack>) -> Self {
+        let newest = page.items.into_iter().next().flatten().and_then(|s| s.track).and_then(|t| t.uri);
+        let newest = newest.unwrap_or_default();
         Self { total: page.total, newest }
     }
 
@@ -453,8 +482,8 @@ impl LiveApi {
     /// A listing from fresh pages on disk; `None` without its first page. Never a call.
     fn cached_releases(&self, path: &str, group: Option<ReleaseKind>) -> Option<Page<Release>> {
         assemble_releases(group, |g, offset| {
-            let page: Paging<WireRelease> = self.auth.cached_json(path, &releases_query(g, offset), RELEASES)?;
-            Some((page.items.into_iter().map(to_release).collect(), page.total))
+            let page: Listing<WireRelease> = self.auth.cached_json(path, &releases_query(g, offset), RELEASES)?;
+            Some((to_releases(page.items, g), page.total))
         })
     }
 
@@ -492,7 +521,7 @@ impl LiveApi {
                     let next = self
                         .auth
                         .cached_json::<Followed>("/me/following", &q, Fresh::For(Duration::MAX))
-                        .and_then(|f| f.artists.items.last().and_then(|a| a.id.clone()));
+                        .and_then(|f| f.artists.items.into_iter().rev().flatten().find_map(|a| a.id));
                     if !self.auth.forget("/me/following", &q) {
                         break;
                     }
@@ -548,17 +577,18 @@ impl LiveApi {
         limit: u32,
         fresh: Fresh<'_>,
     ) -> PortResult<(Vec<Playlist>, u32, u32)> {
-        let page: Paging<WirePlaylist> = self.auth.get_json("/me/playlists", &page_query(offset, limit), fresh).await?;
+        let page: Listing<WirePlaylist> =
+            self.auth.get_json("/me/playlists", &page_query(offset, limit), fresh).await?;
         let got = page.items.len() as u32;
         if let Ok(mut snaps) = self.snapshots.lock() {
-            for p in &page.items {
+            for p in page.items.iter().flatten() {
                 if let Some(s) = &p.snapshot_id {
                     snaps.insert(p.id.clone(), s.clone());
                 }
             }
         }
         let mine = |p: &WirePlaylist| p.owner.id.as_deref() == Some(me);
-        let rows = page.items.into_iter().filter(|p| p.collaborative || mine(p)).map(|p| Playlist {
+        let rows = page.items.into_iter().flatten().filter(|p| p.collaborative || mine(p)).map(|p| Playlist {
             owned: mine(&p),
             uri: format!("spotify:playlist:{}", p.id),
             name: p.name,
@@ -652,13 +682,14 @@ impl SpotifyApi for LiveApi {
             let read = |after: Option<&str>| {
                 self.auth.cached_json::<Followed>("/me/following", &query(after), FOLLOWED).map(to_artists)
             };
-            if let Some(page) = assemble_pages(read(None), |have| read(have.last().map(|a| id_of(&a.uri)))) {
-                return Ok(page);
+            let next = |have: &[Option<Artist>]| read(Some(id_of(&have.iter().rev().flatten().next()?.uri)));
+            if let Some(page) = assemble_pages(read(None), next) {
+                return Ok(available(page));
             }
         }
         let res: Followed = self.auth.get_json("/me/following", &query(after.map(|a| id_of(a))), FOLLOWED).await?;
         let (items, total) = to_artists(res);
-        Ok(Page { items, offset: 0, total, skipped: 0 })
+        Ok(available(Page { items, offset: 0, total, skipped: 0 }))
     }
 
     async fn albums(&self, offset: u32, limit: u32) -> PortResult<Page<Album>> {
@@ -667,12 +698,12 @@ impl SpotifyApi for LiveApi {
                 self.auth.cached_json("/me/albums", &page_query(offset as u32, limit), FOLLOWED).map(to_albums)
             };
             if let Some(page) = assemble_pages(read(0), |have| read(have.len())) {
-                return Ok(page);
+                return Ok(available(page));
             }
         }
         let page = self.auth.get_json("/me/albums", &page_query(offset, limit), FOLLOWED).await?;
         let (items, total) = to_albums(page);
-        Ok(Page { items, offset, total, skipped: 0 })
+        Ok(available(Page { items, offset, total, skipped: 0 }))
     }
 
     async fn tracks(&self, context: &Uri, offset: u32, limit: u32) -> PortResult<Page<Track>> {
@@ -683,8 +714,8 @@ impl SpotifyApi for LiveApi {
         // queues, and shuffles, the whole list.
         if context == LIKED_URI {
             let tag = self.list_tag(context).await;
-            let read = |p: Paging<SavedTrack>| {
-                (p.items.into_iter().map(|s| s.track.map(to_track)).collect::<Vec<_>>(), p.total)
+            let read = |p: Listing<SavedTrack>| {
+                (p.items.into_iter().map(|s| s.and_then(|s| s.track).map(to_track)).collect::<Vec<_>>(), p.total)
             };
             if offset == 0 {
                 let stored = |o: usize| {
@@ -700,18 +731,15 @@ impl SpotifyApi for LiveApi {
         }
         if let Some(id) = context.strip_prefix("spotify:album:") {
             let (album_path, tracks_path) = (format!("/albums/{id}"), format!("/albums/{id}/tracks"));
-            let read = |album: &WireFullAlbum, p: Paging<WireTrack>| {
+            let read = |album: &WireFullAlbum, p: Listing<WireTrack>| {
                 let cover_url = smallest_cover(&album.images);
-                let items = p
-                    .items
-                    .into_iter()
-                    .map(|t| Track {
-                        album: album.name.clone(),
-                        album_uri: Some(context.to_string()),
-                        cover_url: cover_url.clone(),
-                        ..to_track(t)
-                    })
-                    .collect::<Vec<_>>();
+                let song = |t: WireTrack| Track {
+                    album: album.name.clone(),
+                    album_uri: Some(context.to_string()),
+                    cover_url: cover_url.clone(),
+                    ..to_track(t)
+                };
+                let items = p.items.into_iter().map(|t| t.map(song)).collect::<Vec<_>>();
                 (items, p.total)
             };
             if offset == 0 {
@@ -723,7 +751,7 @@ impl SpotifyApi for LiveApi {
                             .map(|p| read(&album, p))
                     };
                     if let Some(page) = assemble_pages(Some(read(&album, first)), |have| stored(have.len())) {
-                        return Ok(page);
+                        return Ok(available(page));
                     }
                 }
             }
@@ -734,7 +762,7 @@ impl SpotifyApi for LiveApi {
                 self.auth.get_json(&tracks_path, &page_query(offset, limit), CATALOG).await?
             };
             let (items, total) = read(&album, page);
-            return Ok(Page { items, offset, total, skipped: 0 });
+            return Ok(available(Page { items, offset, total, skipped: 0 }));
         }
         let path = format!("/playlists/{}/items", id_of(context));
         let read = playlist_songs;
@@ -748,7 +776,7 @@ impl SpotifyApi for LiveApi {
         }
         // Development-mode apps may only read playlists the user owns or
         // collaborates on (403), and never Spotify's editorial ones (404).
-        let page: Paging<PlaylistItem> =
+        let page: Listing<PlaylistItem> =
             self.auth.get_json(&path, &tracks_query(offset, limit), list_fresh(&tag)).await.map_err(cant_open)?;
         let (items, total) = read(page);
         Ok(available(Page { items, offset, total, skipped: 0 }))
@@ -877,29 +905,31 @@ impl SpotifyApi for LiveApi {
                 return Ok(page);
             }
         }
-        let page: Paging<WireRelease> = self.auth.get_json(&path, &releases_query(group, offset), RELEASES).await?;
-        let items = page.items.into_iter().map(to_release).collect();
+        let page: Listing<WireRelease> = self.auth.get_json(&path, &releases_query(group, offset), RELEASES).await?;
+        let items = to_releases(page.items, group);
         Ok(Page { items, offset, total: page.total, skipped: 0 })
     }
 
     async fn cached_release_total(&self, artist: &Uri) -> Option<u32> {
         let path = format!("/artists/{}/albums", id_of(artist));
-        let page: Paging<serde::de::IgnoredAny> = self.auth.cached_json(&path, &releases_query(None, 0), RELEASES)?;
+        let page: Total = self.auth.cached_json(&path, &releases_query(None, 0), RELEASES)?;
         Some(page.total)
     }
 
     async fn playlist_lengths(&self, playlist: &Uri, offset: u32) -> PortResult<LengthPage> {
         let tag = self.list_tag(playlist).await;
         let (ms, fetched, total) = if playlist == LIKED_URI {
-            let page: Paging<SavedTrack> =
+            let page: Listing<SavedTrack> =
                 self.auth.get_json("/me/tracks", &page_query(offset, 50), list_fresh(&tag)).await?;
-            let ms = page.items.iter().filter_map(|s| s.track.as_ref()).map(|t| t.duration_ms).sum::<u64>();
+            let songs = page.items.iter().flatten().filter_map(|s| s.track.as_ref());
+            let ms = songs.map(|t| t.duration_ms).sum::<u64>();
             (ms, page.items.len() as u32, page.total)
         } else {
             let path = format!("/playlists/{}/items", id_of(playlist));
-            let page: Paging<PlaylistItem> =
+            let page: Listing<PlaylistItem> =
                 self.auth.get_json(&path, &lengths_query(offset), list_fresh(&tag)).await?;
-            let ms = page.items.iter().filter_map(|i| i.item.as_ref()).map(|t| t.duration_ms).sum::<u64>();
+            let songs = page.items.iter().flatten().filter_map(|i| i.item.as_ref());
+            let ms = songs.map(|t| t.duration_ms).sum::<u64>();
             (ms, page.items.len() as u32, page.total)
         };
         Ok(LengthPage { total, fetched, length: Duration::from_millis(ms) })
@@ -908,8 +938,8 @@ impl SpotifyApi for LiveApi {
     async fn playlist_has(&self, playlist: &Uri, track: &Uri) -> PortResult<bool> {
         let path = format!("/playlists/{}/items", id_of(playlist));
         let tag = self.list_tag(playlist).await;
-        let read = |p: Paging<PlaylistItem>| {
-            (p.items.into_iter().map(|i| i.item.and_then(|t| t.uri)).collect::<Vec<_>>(), p.total)
+        let read = |p: Listing<PlaylistItem>| {
+            (p.items.into_iter().map(|i| i.and_then(|i| i.item?.uri)).collect::<Vec<_>>(), p.total)
         };
         let holds = |uris: &[Option<String>]| uris.iter().any(|u| u.as_deref() == Some(track.as_str()));
 

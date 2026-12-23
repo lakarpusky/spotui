@@ -217,6 +217,40 @@ fn a_stored_reply_that_cant_be_read_is_asked_for_again() {
 }
 
 #[test]
+fn a_broken_row_is_left_out_without_taking_the_list_with_it() {
+    let r = Replies::new("broken-row");
+    let album = |i: u32| json!({"album": {"id": i.to_string()}});
+    let mut first: Vec<Value> = (0..PAGE).map(album).collect();
+    first[1] = Value::Null;
+    first[2] = json!({"album": {"id": null, "name": "gone"}});
+    r.store("/me/albums", &page(PAGE, 0), json!({"total": PAGE + 1, "items": first}));
+    r.store("/me/albums", &page(PAGE, PAGE), json!({"total": PAGE + 1, "items": [album(PAGE)]}));
+    let list = now(r.api().albums(0, PAGE));
+    assert_eq!((list.items.len() as u32, list.skipped), (PAGE - 1, 2), "counted, so the next page starts right");
+}
+
+#[test]
+fn a_broken_release_keeps_its_place_on_the_artist_page() {
+    let r = Replies::new("broken-release");
+    let release = |id: &str, kind: &str| json!({"id": id, "album_type": kind});
+    let rows = json!([null, release("a", "album"), release("s", "single"), {"album_type": "album"}]);
+    let path = format!("/artists/{ID}/albums");
+    r.store(&path, &releases_query(None, 0), json!({"total": 4, "items": rows}));
+    let got = now(r.api().artist_releases(&format!("spotify:artist:{ID}"), None, 0)).items;
+    let places: Vec<_> = got.iter().map(|x| (x.is_unreadable(), x.kind)).collect();
+    use ReleaseKind::{Album, Single};
+    assert_eq!(places, [(true, Album), (false, Album), (false, Single), (true, Single)]);
+}
+
+#[test]
+fn a_page_with_nothing_readable_isnt_taken_for_an_empty_one() {
+    let r = Replies::new("nothing-readable");
+    r.store("/me/albums", &page(PAGE, 0), json!({"total": 1, "items": [{"album": {"uuid": "renamed"}}]}));
+    let asked = r.api().albums(0, PAGE).now_or_never().expect("nothing to wait for");
+    assert!(asked.is_err(), "the stored reply was taken as read");
+}
+
+#[test]
 fn an_unavailable_song_doesnt_shift_the_pages_after_it() {
     let r = Replies::new("unavailable");
     let path = format!("/playlists/{ID}/items");

@@ -417,6 +417,17 @@ fn group_page(s: &mut AppState, kind: model::ReleaseKind, releases: Vec<model::R
 }
 
 #[test]
+fn an_unreadable_release_is_counted_but_never_shown() {
+    use model::ReleaseKind::*;
+    let rows = vec![release("a", Album), model::Release::unreadable(Single)];
+    let mut s = on_artist_page(rows, 30);
+    assert_eq!(artist_page(&s).choices(), [0]);
+    // Nor does it count as a single already here: its group is read.
+    let fx = command(&mut s, "singles");
+    assert!(matches!(api_calls(&fx)[..], [Effect::FetchReleases { group: Some(Single), .. }]), "{fx:?}");
+}
+
+#[test]
 fn with_every_release_loaded_filters_cost_nothing() {
     use model::ReleaseKind::*;
     let one = model::Release { track_count: 1, ..release("one", Single) };

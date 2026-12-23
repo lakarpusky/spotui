@@ -34,7 +34,8 @@ pub struct Page<T> {
     pub offset: u32,
     /// Spotify's own count, `skipped` rows included.
     pub total: u32,
-    /// Rows left out: songs no longer available. They still count for paging.
+    /// Rows left out: songs no longer available, and rows that couldn't be read.
+    /// They still count for paging.
     pub skipped: u32,
 }
 

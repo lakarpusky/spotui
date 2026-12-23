@@ -70,6 +70,16 @@ impl ReleaseKind {
 }
 
 impl Release {
+    /// Holds the place of a row that couldn't be read, so counting the list
+    /// still says where the next page starts. Never shown.
+    pub fn unreadable(kind: ReleaseKind) -> Self {
+        Self { uri: String::new(), name: String::new(), kind, year: None, track_count: 0, cover_url: None }
+    }
+
+    pub fn is_unreadable(&self) -> bool {
+        self.uri.is_empty()
+    }
+
     /// Spotify files EPs as singles; by its rule 4+ tracks is an EP.
     pub fn is_ep(&self) -> bool {
         self.kind == ReleaseKind::Single && self.track_count >= 4

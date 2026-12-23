@@ -43,11 +43,13 @@ impl ReleaseFilter {
 
     pub fn keeps(self, r: &Release) -> bool {
         let kind = self.group().is_none_or(|k| r.kind == k);
-        kind && match self {
-            Self::Singles => !r.is_ep(),
-            Self::Eps => r.is_ep(),
-            _ => true,
-        }
+        !r.is_unreadable()
+            && kind
+            && match self {
+                Self::Singles => !r.is_ep(),
+                Self::Eps => r.is_ep(),
+                _ => true,
+            }
     }
 }
 
