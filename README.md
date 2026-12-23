@@ -63,8 +63,9 @@ to allow access after each new build: choose **Always Allow**.
 Tab         switch between the library and the main panel
 ↑ ↓ (k j)   move selection
 Enter       play track / open playlist, artist or album
-Ctrl+Enter  artist page: play the album without opening it (needs a terminal
-            with the kitty keyboard protocol; elsewhere it opens it)
+P           artist page: play the album without opening it
+Ctrl+Enter  same as P (needs a terminal with the kitty keyboard protocol;
+            elsewhere it opens the album)
 Esc / ⌫     back to the artist page an album was opened from, or the list :go left
 < > (, .)   shrink / grow the library, while it has the focus
 Space       play / pause
@@ -139,7 +140,7 @@ client. spotui lists only what it can open.
   recommendations, related artists, new releases, follower counts.
 - Opening an artist shows their page, titled like a playlist (name, ✓ if
   followed, release count): their albums, then singles & EPs. Enter opens
-  one, Esc comes back; Ctrl+Enter plays it from its first track.
+  one, Esc comes back; P or Ctrl+Enter plays it from its first track.
 - Search fetches 10 results at a time; scrolling near the end loads the next
   10, up to 1000.
 - Songs Spotify marks as unavailable are grey, except inside albums, where it

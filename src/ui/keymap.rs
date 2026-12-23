@@ -39,6 +39,8 @@ fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
         Down | Char('j') => Action::MoveSelection(1),
         Enter if key.modifiers.contains(KeyModifiers::CONTROL) => Action::PlaySelection,
         Enter => Action::ActivateSelection,
+        // Ctrl+Enter for terminals that send it as a plain Enter.
+        Char('P') if state.focus == Pane::Tracks && matches!(state.view, View::Artist(_)) => Action::PlaySelection,
         Esc | Backspace if state.keys_open => Action::ToggleKeys,
         Esc | Backspace => Action::Back,
         Char('<') | Char(',') => Action::ResizePane(-2),
