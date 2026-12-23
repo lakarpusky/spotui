@@ -157,7 +157,7 @@ fn no_song(f: &mut Frame, area: Rect) {
             Span::styled("▬".repeat(bar.min(text_w)), Style::default().fg(theme::FAINT)),
         ])
     };
-    f.render_widget(Paragraph::new(vec![line(16), line(10)]), area);
+    f.render_widget(Paragraph::new(vec![line(NO_SONG_W), line(10)]), area);
 }
 
 fn pane_block(title: &str, focused: bool) -> Block<'_> {
@@ -712,12 +712,22 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Cov
     let (title, artist) = track.map(|t| (t.title.clone(), t.artist_line())).unwrap_or_default();
     let song = [(title, theme::green_bold()), (artist, theme::dim())];
 
-    // The song gets up to 40 columns while the other side keeps room for what's
-    // there, and never less than half. A smaller window shows
-    // "0:00/0:00" instead of the progress bar.
+    // A smaller window shows "0:00/0:00" instead of the progress bar, and the
+    // song gets up to 40 columns, never less than half. With the bar, the song
+    // takes what its text needs and the bar runs from there to the right edge;
+    // only a very long one is cut, to keep a bar.
     let compact = f.area().width < FULL_COLS;
-    let other = if compact { TIMES_W } else { CONTROLS_W };
-    let left_w = (COVER_COLS + 1 + 40).min(inner.width.saturating_sub(other)).max(inner.width / 2);
+    let left_w = if compact {
+        (COVER_COLS + 1 + 40).min(inner.width.saturating_sub(TIMES_W)).max(inner.width / 2)
+    } else {
+        let text = match track {
+            Some(_) => song.iter().map(|(line, _)| line.width()).max().unwrap_or(0),
+            None => NO_SONG_W,
+        };
+        let need = usize::from(COVER_COLS + 1 + SONG_GAP).saturating_add(text);
+        let most = inner.width.saturating_sub(CONTROLS_W).max(inner.width / 2);
+        u16::try_from(need).unwrap_or(u16::MAX).min(most)
+    };
     let total = track.map(|t| t.duration).unwrap_or_default();
     let total_s = fmt_duration(total);
     let cols = Layout::default()
@@ -738,18 +748,18 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Cov
     let next = state.queue.first().map(|t| t.title.as_str()).unwrap_or("—");
     let from = state.playing_name.as_deref().filter(|_| track.is_some());
     let modes = play_modes(&state.playback);
-    // Shuffle and repeat, a dot, the volume, ending where the progress bar does
-    // (before the total time), or at the edge without one. Narrow: "up next"
-    // goes first, then the volume, rather than either being cut.
-    let tail = if compact { 0 } else { total_s.len() + 1 };
+    // Shuffle and repeat end where the progress bar (or without one, the elapsed
+    // time) does, and the volume sits at the edge, over the total time. Narrow:
+    // "up next" goes first, then the volume, rather than either being cut.
     let width = |spans: &[Span]| spans.iter().map(|s| s.content.width()).sum::<usize>();
-    let volume =
-        [Span::styled(" · ", theme::dim()), Span::styled(format!("{}%", state.playback.volume), theme::green())];
+    let level = format!("{}%", state.playback.volume);
+    let gap = (total_s.len() + 1).saturating_sub(level.len());
+    let volume = [Span::raw(" ".repeat(gap)), Span::styled(level, theme::green())];
     let mut controls = modes;
-    if width(&controls) + width(&volume) + tail <= rw {
+    if width(&controls) + width(&volume) <= rw {
         controls.extend(volume);
     }
-    let right_w = width(&controls) + tail;
+    let right_w = width(&controls);
     let room = rw.saturating_sub(1 + right_w);
     // Only once there's a song to come after.
     let mut top = if track.is_some() && room >= UP_NEXT_MIN { up_next(from, next, room) } else { vec![] };
@@ -783,10 +793,14 @@ const LIST_TOP: u16 = 2;
 /// From this width the window shows everything: the album column, the column
 /// names, the list's count and length and the progress bar.
 const FULL_COLS: u16 = 100;
-/// What the player keeps beside the song for its progress bar, and for the
-/// volume, shuffle and repeat or the two times alone.
+/// What the player keeps beside the song: for the progress bar with shuffle,
+/// repeat and the volume, or for the two times alone.
 const CONTROLS_W: u16 = 26;
 const TIMES_W: u16 = 16;
+/// Extra space between the song's text and the progress bar.
+const SONG_GAP: u16 = 5;
+/// The longer of the two bars shown with nothing playing.
+const NO_SONG_W: usize = 16;
 /// Less room than this says nothing readable about what's next.
 const UP_NEXT_MIN: usize = 16;
 
