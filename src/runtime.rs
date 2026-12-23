@@ -308,12 +308,10 @@ async fn dispatch(effect: &Effect, api: &Arc<dyn SpotifyApi>, player: &Arc<dyn P
             Ok(Some(Action::PeekedReleases(found)))
         }
         // Only decoration: a failure is logged, not shown.
-        FetchCover { url } => Ok(api
-            .cover(url)
-            .await
-            .inspect_err(|e| tracing::warn!(url, %e, "cover failed"))
-            .ok()
-            .map(|cover| Action::LoadedCover(url.clone(), cover))),
+        FetchCover { url } => {
+            let cover = api.cover(url).await.inspect_err(|e| tracing::warn!(url, %e, "cover failed")).ok();
+            Ok(Some(Action::LoadedCover(url.clone(), cover)))
+        }
         // Typing is debounced by the reducer (`search_due`), so this is one query.
         Search { query, cat, offset } => result(api.search(query, *cat, *offset).await, |page| Action::LoadedSearch {
             query: query.clone(),

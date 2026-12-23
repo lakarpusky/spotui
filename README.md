@@ -144,7 +144,7 @@ Everything is in `~/.config/spotui`, which only you can open:
 | File | Holds |
 |---|---|
 | `settings.json` | the volume and what `:settings` changes |
-| `cache/` | Spotify's replies, so lists open without asking again. Safe to delete, but they're then read from Spotify again |
+| `cache/` | Spotify's replies and album art, so lists open without asking again. Safe to delete, but they're then read from Spotify again |
 | `rate_limits.json` | what Spotify has paused for this app, and until when |
 | `spotui.log` | the log. Start with `RUST_LOG=spotui=debug` for more |
 | `lock` | held while spotui runs: only one copy can run at a time |

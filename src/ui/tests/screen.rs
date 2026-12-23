@@ -64,7 +64,7 @@ fn with_everything_loaded() -> Vec<AppState> {
         s.playback.track = Some(song.clone());
         s.playing_name = Some("Liked Songs".into());
         s.queue = vec![song.clone()];
-        s.cover_cache.insert("cover".into(), Cover { side: 1, pixels: vec![(1, 2, 3)] });
+        s.cover_cache.insert("cover".into(), Cover { side: 1, pixels: vec![(1, 2, 3)], from_disk: false });
     }
     let mut page = ArtistPage::new("spotify:artist:x".into(), "x".into());
     page.add_releases(None, Page { items: vec![release; 30], offset: 0, total: 30, skipped: 0 });

@@ -27,9 +27,15 @@ const SEARCH_MARGIN: usize = 3;
 const QUERY_MAX: usize = 250;
 /// Typing pause after which the query is sent.
 const SEARCH_IDLE: Duration = Duration::from_millis(300);
-/// Covers kept (each ~12 KB), oldest out first. More than one artist's page
-/// can hold, or it would push out its own.
+/// Covers kept in memory (each ~12 KB), oldest out first.
 const COVER_CACHE_CAP: usize = 512;
+/// Cards, nearest the cursor, whose covers an artist page loads. Under the cap,
+/// or they would push each other out and load for ever.
+const COVER_WANTED: usize = 500;
+/// Covers an artist page fetches at a time.
+const COVER_BATCH: usize = 3;
+/// Rest between batches that downloaded something.
+const COVER_PAUSE: Duration = Duration::from_millis(250);
 /// How long an error stays on screen.
 const ERROR_TTL: Duration = Duration::from_secs(8);
 /// Rows either side of the cursor that background work looks at: about a
@@ -59,15 +65,20 @@ fn set_notice(state: &mut AppState, icon: &'static str, msg: String) {
 }
 
 pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
-    let effects = apply_action(state, action);
+    let mut effects = apply_action(state, action);
+    // Whatever moved the cursor or changed what's shown.
+    effects.extend(next_covers(state));
     once(state, effects)
 }
 
-/// A page of tracks on its way isn't asked for again, however it came to be
-/// wanted: its reply serves. Applied once, to what leaves the reducer.
+/// A page of tracks or a cover on its way isn't asked for again, however it
+/// came to be wanted: its reply serves. Applied once, to what leaves the reducer.
 fn once(state: &mut AppState, mut effects: Vec<Effect>) -> Vec<Effect> {
     effects.retain(|e| match e {
         Effect::FetchTracks { context, offset } => state.fetching.insert((context.clone(), *offset)),
+        Effect::FetchCover { url } => {
+            !state.cover_asks.contains_key(url) && state.cover_asks.insert(url.clone(), false).is_none()
+        }
         _ => true,
     });
     effects
@@ -322,7 +333,14 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             fx
         }
-        LoadedCover(url, cover) => {
+        LoadedCover(url, None) => {
+            batch_reply(state, &url, true);
+            state.cover_asks.insert(url, true);
+            vec![]
+        }
+        LoadedCover(url, Some(cover)) => {
+            batch_reply(state, &url, !cover.from_disk);
+            state.cover_asks.remove(&url);
             // LRU: move to back on hit, evict front when over capacity.
             if state.cover_cache.contains_key(&url) {
                 if let Some(pos) = state.cover_order.iter().position(|u| u == &url) {
@@ -385,11 +403,10 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             clamp_artist_cursor(state);
             // A filter that waited for this page reads its group now, if it must.
-            let mut fx = release_covers(state);
             if first && group.is_none() && matches!(&state.view, View::Artist(p) if p.uri == uri && !p.shown_read()) {
-                fx.extend(load_releases(state));
+                return load_releases(state);
             }
-            fx
+            vec![]
         }
         GoToPlaying => go_to_playing(state),
         Back if matches!(state.view, View::Settings(_)) => close_settings(state),
@@ -804,6 +821,7 @@ fn want_cover(state: &AppState, url: Option<&str>) -> Option<Effect> {
 fn start_track(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
     state.playback.track = Some(t.clone());
     state.retried = false;
+    state.cover_asks.retain(|_, failed| !*failed);
     state.deck = Deck::Loading;
     state.playback.is_playing = true;
     state.playback.progress = Duration::ZERO;
@@ -1436,8 +1454,8 @@ fn open_artist(state: &mut AppState, uri: Uri, keep_filter: bool) -> Vec<Effect>
     }
     state.view = View::Artist(page);
     clamp_artist_cursor(state);
-    let mut fx = release_covers(state);
-    fx.extend(load_releases(state));
+    state.cover_asks.retain(|_, failed| !*failed);
+    let mut fx = load_releases(state);
     fx.extend(check_saved(state, &uri));
     fx
 }
@@ -1470,11 +1488,38 @@ fn more_releases(state: &mut AppState) -> Vec<Effect> {
     vec![Effect::FetchReleases { uri, group, offset: list.items.len() as u32 }]
 }
 
-/// Missing covers for the releases shown (image CDN, not the Web API).
-pub(super) fn release_covers(state: &AppState) -> Vec<Effect> {
+fn batch_reply(state: &mut AppState, url: &str, downloaded: bool) {
+    if state.cover_batch.remove(url) && downloaded {
+        state.cover_due = Some(Instant::now() + COVER_PAUSE);
+    }
+}
+
+/// The next few missing covers of the artist page on screen, nearest the cursor
+/// first (image CDN, not the Web API). One batch at a time.
+fn next_covers(state: &mut AppState) -> Vec<Effect> {
+    if !state.cover_batch.is_empty() || state.cover_due.is_some_and(|due| Instant::now() < due) {
+        return vec![];
+    }
     let View::Artist(page) = &state.view else { return vec![] };
     let Some(list) = page.shown() else { return vec![] };
-    list.items.iter().filter_map(|r| want_cover(state, r.cover_url.as_deref())).collect()
+    let cards = page.choices();
+    let mut near: Vec<usize> = (0..cards.len()).collect();
+    near.sort_by_key(|&i| i.abs_diff(page.selected));
+    let mut batch = Vec::new();
+    for i in near.into_iter().take(COVER_WANTED) {
+        let Some(url) = list.items[cards[i]].cover_url.as_deref() else { continue };
+        if state.cover_asks.contains_key(url) || batch.iter().any(|b| b == url) {
+            continue;
+        }
+        if want_cover(state, Some(url)).is_some() {
+            batch.push(url.to_string());
+            if batch.len() == COVER_BATCH {
+                break;
+            }
+        }
+    }
+    state.cover_batch = batch.iter().cloned().collect();
+    batch.into_iter().map(|url| Effect::FetchCover { url }).collect()
 }
 
 /// The name on the row the artist was opened from: the library list, a search
@@ -2642,6 +2687,10 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
             }
         }
         Effect::Edit(_) | Effect::CreatePlaylist { .. } | Effect::ReadAdded(_) => state.changing = false,
+        Effect::FetchCover { url } => {
+            batch_reply(state, url, true);
+            state.cover_asks.insert(url.clone(), true);
+        }
         Effect::CheckSaved { uri } => {
             state.checking.remove(uri);
             if state.pending_check.take_if(|e| e.uri() == uri).is_some() {

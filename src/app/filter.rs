@@ -4,7 +4,7 @@
 
 use super::action::Effect;
 use super::model::{Album, Artist, Playlist, Release, ReleaseKind, Track};
-use super::reducer::{load_releases, release_covers, set_error};
+use super::reducer::{load_releases, set_error};
 use super::state::{step, AppState, ArtistPage, LibraryMode, Paged, Pane, View};
 
 /// What an artist page shows (`:albums` … `:all`). Singles and EPs share
@@ -194,9 +194,7 @@ fn set_release(state: &mut AppState, filter: ReleaseFilter) -> Vec<Effect> {
     }
     page.filter = filter;
     page.selected = 0;
-    let mut fx = release_covers(state);
-    fx.extend(load_releases(state));
-    fx
+    load_releases(state)
 }
 
 /// The focused panel's list by name. No call: more is read only when ↓ asks

@@ -54,6 +54,41 @@ fn artist_page(s: &AppState) -> &ArtistPage {
 }
 
 #[test]
+fn covers_load_three_at_a_time_nearest_the_cursor_first() {
+    let covered = |i: usize| {
+        let plain = release(&format!("r{i}"), model::ReleaseKind::Album);
+        model::Release { cover_url: Some(format!("c{i}")), ..plain }
+    };
+    let asked = |fx: &[Effect]| -> Vec<String> {
+        fx.iter()
+            .filter_map(|e| match e {
+                Effect::FetchCover { url } => Some(url.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let cover = |from_disk| Some(model::Cover { side: 1, pixels: vec![(0, 0, 0)], from_disk });
+    let mut s = AppState::new();
+    open_from_library(&mut s);
+    let all = page((0..10).map(covered).collect(), 10);
+    let fx = reduce(&mut s, Action::LoadedReleases(ARTIST.into(), None, all));
+    assert_eq!(asked(&fx), ["c0", "c1", "c2"]);
+    reduce(&mut s, Action::MoveSelection(8));
+    for url in ["c0", "c1"] {
+        assert!(asked(&reduce(&mut s, Action::LoadedCover(url.into(), cover(true)))).is_empty(), "one batch at a time");
+    }
+    let fx = reduce(&mut s, Action::LoadedCover("c2".into(), cover(true)));
+    assert_eq!(asked(&fx), ["c8", "c7", "c9"], "from disk: at once, around where the cursor is now");
+
+    reduce(&mut s, Action::LoadedCover("c8".into(), None));
+    reduce(&mut s, Action::LoadedCover("c7".into(), cover(false)));
+    let fx = reduce(&mut s, Action::LoadedCover("c9".into(), cover(false)));
+    assert!(asked(&fx).is_empty(), "downloaded: a rest first");
+    s.cover_due = Some(std::time::Instant::now());
+    assert_eq!(asked(&reduce(&mut s, Action::Tick)), ["c6", "c5", "c4"], "the failed one isn't asked again");
+}
+
+#[test]
 fn opening_an_artist_costs_one_release_call_and_no_profile_call() {
     let mut s = AppState::new();
     let fx = open_from_library(&mut s);

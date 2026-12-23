@@ -74,7 +74,8 @@ pub enum Action {
         offset: u32,
         page: Option<LengthPage>,
     },
-    LoadedCover(Uri, Cover),
+    /// `None` when it couldn't be fetched (logged, not shown).
+    LoadedCover(Uri, Option<Cover>),
     LoadedSearch {
         query: String,
         cat: SearchCategory,

@@ -743,6 +743,13 @@ pub struct AppState {
     /// Decoded album art keyed by URL. `cover_order` tracks insertion for LRU eviction.
     pub cover_cache: HashMap<Uri, Cover>,
     pub cover_order: VecDeque<Uri>,
+    /// Covers on their way (false) or that failed (true): neither is asked for
+    /// again. Failures are forgotten when an artist page opens or a song starts.
+    pub cover_asks: HashMap<Uri, bool>,
+    /// The artist page's covers being fetched now; the next few wait for them.
+    pub cover_batch: HashSet<Uri>,
+    /// No new batch before this, after one that downloaded something.
+    pub cover_due: Option<Instant>,
     pub queue: Vec<Track>,
 
     /// When true, the next successful LoadedTracks should immediately advance
@@ -840,6 +847,9 @@ impl AppState {
             resume_on_reconnect: false,
             cover_cache: HashMap::new(),
             cover_order: VecDeque::new(),
+            cover_asks: HashMap::new(),
+            cover_batch: HashSet::new(),
+            cover_due: None,
             queue: Vec::new(),
             pending_advance: false,
             pending_album: None,

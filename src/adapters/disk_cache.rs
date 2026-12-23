@@ -6,6 +6,9 @@
 //! Keyed by request (path and query). An entry holds the raw JSON, its fetch
 //! time, and optionally a tag (a playlist's `snapshot_id`, Liked Songs'
 //! total) that must still match for the entry to count.
+//!
+//! Album art is kept beside them as downloaded. An image's URL never gets new
+//! content, so it doesn't expire.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -52,6 +55,7 @@ struct Entry {
 
 pub struct DiskCache {
     dir: PathBuf,
+    covers: PathBuf,
     writes: AtomicU32,
 }
 
@@ -68,7 +72,9 @@ impl DiskCache {
     pub fn open(root: &Path) -> Self {
         let dir = root.join(VERSION);
         let _ = std::fs::create_dir_all(&dir);
-        let cache = Self { dir, writes: AtomicU32::new(0) };
+        let covers = root.join("covers");
+        let _ = std::fs::create_dir_all(&covers);
+        let cache = Self { dir, covers, writes: AtomicU32::new(0) };
         // Most sessions write too little to get there on their own.
         cache.prune();
         cache
@@ -92,11 +98,26 @@ impl DiskCache {
     pub fn put(&self, key: &str, fresh: Fresh, body: &serde_json::Value) {
         let entry = Entry { key: key.into(), at: now_secs(), tag: fresh.tag().map(Into::into), body: body.clone() };
         let Ok(json) = serde_json::to_vec(&entry) else { return };
+        self.write(&self.file(key), &json);
+    }
+
+    fn cover_file(&self, url: &str) -> PathBuf {
+        self.covers.join(format!("{:016x}.jpg", hash(url)))
+    }
+
+    pub fn cover(&self, url: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.cover_file(url)).ok()
+    }
+
+    pub fn put_cover(&self, url: &str, bytes: &[u8]) {
+        self.write(&self.cover_file(url), bytes);
+    }
+
+    fn write(&self, file: &Path, bytes: &[u8]) {
         // Write then rename, so a crash never leaves half a file.
-        let file = self.file(key);
         let tmp = file.with_extension("tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, &file);
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, file);
         }
         if self.writes.fetch_add(1, Ordering::Relaxed) % PRUNE_EVERY == PRUNE_EVERY - 1 {
             self.prune();
@@ -109,15 +130,22 @@ impl DiskCache {
     }
 
     pub fn clear(&self) {
-        let Ok(dir) = std::fs::read_dir(&self.dir) else { return };
-        for entry in dir.flatten() {
-            let _ = std::fs::remove_file(entry.path());
+        for dir in [&self.dir, &self.covers] {
+            let Ok(dir) = std::fs::read_dir(dir) else { continue };
+            for entry in dir.flatten() {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 
-    /// Keep the newest `MAX_ENTRIES`.
+    /// Keep the newest `MAX_ENTRIES` of each.
     fn prune(&self) {
-        let Ok(dir) = std::fs::read_dir(&self.dir) else { return };
+        Self::prune_dir(&self.dir);
+        Self::prune_dir(&self.covers);
+    }
+
+    fn prune_dir(dir: &Path) {
+        let Ok(dir) = std::fs::read_dir(dir) else { return };
         let mut files: Vec<(SystemTime, PathBuf)> =
             dir.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
         if files.len() <= MAX_ENTRIES {

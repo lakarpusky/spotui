@@ -434,7 +434,7 @@ fn decode_cover(bytes: &[u8]) -> Option<Cover> {
     let img = image::load_from_memory(bytes).ok()?;
     let small = image::imageops::resize(&img.to_rgb8(), COVER_SIDE, COVER_SIDE, image::imageops::FilterType::Triangle);
     let pixels = small.pixels().map(|p| (p[0], p[1], p[2])).collect();
-    Some(Cover { side: COVER_SIDE as u16, pixels })
+    Some(Cover { side: COVER_SIDE as u16, pixels, from_disk: false })
 }
 
 /// What tells Liked Songs changed: its count and its newest song. The count
@@ -1003,7 +1003,12 @@ impl SpotifyApi for LiveApi {
     }
 
     async fn cover(&self, url: &Uri) -> PortResult<Cover> {
+        if let Some(cover) = self.auth.stored_cover(url).and_then(|bytes| decode_cover(&bytes)) {
+            return Ok(Cover { from_disk: true, ..cover });
+        }
         let bytes = self.auth.get_bytes(url).await?;
-        decode_cover(&bytes).ok_or_else(|| PortError::Other("could not decode album art".into()))
+        let cover = decode_cover(&bytes).ok_or_else(|| PortError::Other("could not decode album art".into()))?;
+        self.auth.store_cover(url, &bytes);
+        Ok(cover)
     }
 }

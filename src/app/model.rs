@@ -31,6 +31,8 @@ pub struct Track {
 pub struct Cover {
     pub side: u16,
     pub pixels: Vec<(u8, u8, u8)>,
+    /// Read from disk, so no download to pace.
+    pub from_disk: bool,
 }
 
 impl Track {

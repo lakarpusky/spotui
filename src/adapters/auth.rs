@@ -434,6 +434,14 @@ impl WebAuth {
         self.disk.forget(&cache_key(path, query))
     }
 
+    pub fn stored_cover(&self, url: &str) -> Option<Vec<u8>> {
+        self.disk.cover(url)
+    }
+
+    pub fn store_cover(&self, url: &str, bytes: &[u8]) {
+        self.disk.put_cover(url, bytes);
+    }
+
     /// Fetch raw bytes from an absolute URL (album art on i.scdn.co — no auth).
     pub async fn get_bytes(&self, url: &str) -> PortResult<Vec<u8>> {
         let resp = self.http.get(url).send().await.map_err(no_network)?;

@@ -281,6 +281,18 @@ fn liked_songs_is_read_again_when_one_was_liked_and_another_removed() {
 }
 
 #[test]
+fn a_stored_cover_is_not_downloaded_again() {
+    let r = Replies::new("cover");
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(4, 4).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    // Nothing listens there: only the disk can answer.
+    let url = "http://127.0.0.1:1/cover".to_string();
+    r.disk.put_cover(&url, jpeg.get_ref());
+    let cover = r.api().cover(&url).now_or_never().expect("asked the network").unwrap();
+    assert!(cover.from_disk);
+}
+
+#[test]
 fn only_a_refused_login_asks_for_a_new_one() {
     let read = |status: u16, body: &str| read_refresh(StatusCode::from_u16(status).unwrap(), body, "old");
     assert!(matches!(read(400, r#"{"error":"invalid_grant"}"#), Err(PortError::Unauthorized)));
