@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -85,9 +86,14 @@ async fn reuse_or_login(client_id: &str, vault: &Vault) -> Result<(OAuthToken, b
     // needs a browser login once.
     if let Some(refresh) = vault.refresh_token(WEB_SCOPES) {
         match refresh_token(&http_client(), client_id, &refresh).await {
-            Ok(tok) => return Ok((tok, false)),
+            Ok(tok) => {
+                log_refreshed(&refresh, &tok);
+                return Ok((tok, false));
+            }
             // Only this one is worth a new login.
-            Err(PortError::Unauthorized) => {}
+            Err(PortError::Unauthorized) => {
+                tracing::warn!(pid = std::process::id(), "the saved Web API login was refused at start")
+            }
             Err(PortError::Network(e)) => {
                 return Err(anyhow!(
                     "Can't reach Spotify ({e}). Check your internet connection, then start spotui again."
@@ -106,6 +112,13 @@ async fn reuse_or_login(client_id: &str, vault: &Vault) -> Result<(OAuthToken, b
         .context("Web API login failed — check your client id and that the redirect URI is registered")?;
     vault.save_web_login(&tok.refresh_token, WEB_SCOPES);
     Ok((tok, true))
+}
+
+/// Which process got a token, and whether the one it sent is now spent. The
+/// tokens themselves never reach the log.
+fn log_refreshed(sent: &str, got: &OAuthToken) {
+    let rotated = got.refresh_token != sent;
+    tracing::info!(pid = std::process::id(), rotated, "refreshed the Web API token");
 }
 
 fn http_client() -> Client {
@@ -173,6 +186,8 @@ pub struct WebAuth {
     expires: RwLock<SystemTime>,
     /// One refresh at a time: Spotify may rotate the refresh token.
     refreshing: tokio::sync::Mutex<()>,
+    /// The keychain is looked at on the first refusal only.
+    refusal_logged: AtomicBool,
     /// Endpoints Spotify has blocked for longer than a retry, with when the
     /// block lifts. Saved to `blocks_file`, so a restart doesn't knock on a
     /// blocked endpoint again: calling it during a block may extend it.
@@ -302,6 +317,7 @@ impl WebAuth {
             token: RwLock::new(token.access_token),
             refresh_token: RwLock::new(token.refresh_token),
             refreshing: tokio::sync::Mutex::new(()),
+            refusal_logged: AtomicBool::new(false),
             blocks: std::sync::Mutex::new(load_blocks(&blocks_file)),
             blocks_file,
             calls: Default::default(),
@@ -341,9 +357,8 @@ impl WebAuth {
         }
         let _one_at_a_time = self.refreshing.lock().await;
         if due(*self.expires.read().await) {
-            match self.refresh().await {
-                Ok(()) => tracing::info!("refreshed the Web API token"),
-                Err(e) => tracing::warn!(%e, "Web API token refresh failed"),
+            if let Err(e) = self.refresh().await {
+                tracing::warn!(pid = std::process::id(), %e, "Web API token refresh failed");
             }
         }
     }
@@ -516,12 +531,22 @@ impl WebAuth {
     /// Hold `refreshing` while it runs.
     async fn refresh(&self) -> PortResult<()> {
         let refresh = self.refresh_token.read().await.clone();
-        let tok = refresh_token(&self.http, &self.client_id, &refresh).await?;
+        let tok = refresh_token(&self.http, &self.client_id, &refresh)
+            .await
+            .inspect_err(|e| self.log_refusal(e, &refresh))?;
+        log_refreshed(&refresh, &tok);
         *self.expires.write().await = expiry(&tok);
         *self.token.write().await = tok.access_token;
         self.vault.save_refresh_token(&tok.refresh_token);
         *self.refresh_token.write().await = tok.refresh_token;
         Ok(())
+    }
+
+    fn log_refusal(&self, e: &PortError, used: &str) {
+        if matches!(e, PortError::Unauthorized) && !self.refusal_logged.swap(true, Ordering::Relaxed) {
+            let changed_elsewhere = self.vault.holds_another(used);
+            tracing::warn!(pid = std::process::id(), ?changed_elsewhere, "the Web API login was refused");
+        }
     }
 }
 

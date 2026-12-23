@@ -95,6 +95,14 @@ impl Vault {
         }
     }
 
+    /// Whether the keychain now holds another Web API login than `used`, so
+    /// something else wrote it. `None` if it can't be read.
+    pub fn holds_another(&self, used: &str) -> Option<bool> {
+        let json = self.entry.as_ref()?.get_password().ok()?;
+        let stored: Login = serde_json::from_str(&json).ok()?;
+        Some(stored.refresh_token.as_deref() != Some(used))
+    }
+
     pub fn streaming(&self) -> Option<Credentials> {
         self.login.lock().ok()?.streaming.clone()
     }

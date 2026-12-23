@@ -85,6 +85,8 @@ fn init_tracing() {
         .with_ansi(false)
         .with_writer(std::sync::Mutex::new(file))
         .try_init();
+    // Before the logins, so a start that fails there shows too.
+    tracing::info!(pid = std::process::id(), version = env!("CARGO_PKG_VERSION"), "starting");
 }
 
 async fn build_backend(
