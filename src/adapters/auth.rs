@@ -416,9 +416,7 @@ impl WebAuth {
     /// Fetch raw bytes from an absolute URL (album art on i.scdn.co — no auth).
     pub async fn get_bytes(&self, url: &str) -> PortResult<Vec<u8>> {
         let resp = self.http.get(url).send().await.map_err(|e| PortError::Network(e.to_string()))?;
-        if resp.status() == StatusCode::TOO_MANY_REQUESTS {
-            return Err(PortError::RateLimited { retry_after: None });
-        }
+        // A 429 too: the image CDN's limits aren't the Web API's.
         if !resp.status().is_success() {
             return Err(PortError::Network(format!("status {}", resp.status().as_u16())));
         }
