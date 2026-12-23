@@ -207,6 +207,20 @@ pub(super) fn more_releases(state: &mut AppState) -> Vec<Effect> {
     if !wants_more_releases(state) {
         return vec![];
     }
+    next_releases(state)
+}
+
+/// A sort needs every release the filters leave room for: the next page of them,
+/// one at a time.
+pub(in crate::app) fn read_to_sort(state: &mut AppState) -> Vec<Effect> {
+    let View::Artist(page) = &state.view else { return vec![] };
+    if page.sort.is_none() || page.fully_loaded() || page.shown().is_none_or(|list| list.loading) {
+        return vec![];
+    }
+    next_releases(state)
+}
+
+fn next_releases(state: &mut AppState) -> Vec<Effect> {
     let View::Artist(page) = &mut state.view else { return vec![] };
     // Read on from the filter's own group, so its exact total comes with this call.
     if page.source().is_none() {
@@ -296,7 +310,11 @@ pub(super) fn change_setting(state: &mut AppState, row: Row, delta: i32) -> Vec<
 
 /// Leave the current screen. An artist page goes back into the cache.
 pub(super) fn park_view(state: &mut AppState) {
-    let View::Artist(page) = std::mem::take(&mut state.view) else { return };
+    let View::Artist(mut page) = std::mem::take(&mut state.view) else { return };
+    // A sort cut short by leaving is dropped, not taken up again unasked.
+    if page.sort.is_some() && !page.fully_loaded() {
+        page.sort = None;
+    }
     if state.artist_pages.len() >= ARTIST_PAGES_CAP && !state.artist_pages.contains_key(&page.uri) {
         // Never a page Esc or `g` leads back to.
         let kept = |u: &Uri| state.back.contains(u) || state.playing_back.contains(u);
@@ -374,6 +392,8 @@ pub(super) fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     let hit = if updating(state, &uri) { state.track_cache.peek(&uri) } else { state.track_cache.fresh(&uri) };
     if let Some(hit) = hit.cloned() {
         show_cached(state, hit);
+        // Opened anew: Spotify's order, like the name filter.
+        state.tracks.sort = None;
         return check;
     }
     state.tracks = Paged { loading: true, ..Default::default() };

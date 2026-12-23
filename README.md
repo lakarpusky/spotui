@@ -103,6 +103,10 @@ settings        shuffle, repeat, library width, audio quality and both views' la
 view:list       a track list with the artist under each title; an artist page's cards one per row
 view:compact    one line per song, without the artist (track lists)
 view:grid       an artist page's cards side by side (the default there)
+sort:<column>   sort a playlist, album or Liked Songs by title, album, artist or time, or an
+                artist page by title or year; the same command again reverses it, and
+                :asc or :desc (sort:title:desc) sets the direction; sort alone gives
+                Spotify's order back
 vol <0-100>     set volume
 play / pause
 shuffle / repeat

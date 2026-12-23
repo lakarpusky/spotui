@@ -75,6 +75,7 @@ pub(super) fn submit_command(state: &mut AppState) -> Vec<Effect> {
         "add" => add_command(state, &parts[1..].join(" ")),
         cmd if cmd == "go" || cmd.starts_with("go:") => go_command(state, &line),
         cmd if cmd == "view" || cmd.starts_with("view:") => view_command(state, &line),
+        cmd if cmd == "sort" || cmd.starts_with("sort:") => sort_command(state, &line),
         cmd @ ("like" | "save" | "follow") => {
             if parts.len() > 1 {
                 set_error(state, format!("Usage: :{cmd} (no arguments)"));
@@ -104,6 +105,79 @@ fn view_command(state: &mut AppState, line: &str) -> Vec<Effect> {
         (_, ViewMode::Grid) => return fail(state, ":view:grid is only available on an artist page."),
         (_, ViewMode::Compact) => return fail(state, ":view:compact is only available inside a playlist or album."),
         (View::Settings(_), ViewMode::List) => return fail(state, "The settings have no list view."),
+    }
+    vec![]
+}
+
+/// `:sort:title|album|artist|time` on a track list, `:sort:title|year` on an
+/// artist page. `:asc` or `:desc` sets the direction; without, the same column
+/// again turns it around. `:sort` alone gives the usual order back. The cursor
+/// goes to the top. What's only partly here is read to its end first, and shows
+/// sorted once it is.
+fn sort_command(state: &mut AppState, line: &str) -> Vec<Effect> {
+    let now = match &state.view {
+        View::Artist(page) => page.sort,
+        View::Tracks => state.tracks.sort,
+        View::Settings(_) => None,
+    };
+    let sort = line.strip_prefix("sort:").and_then(|words| Sort::parse(words, now));
+    if sort.is_none() && line != "sort" {
+        let usage = "Usage: :sort:title, :sort:album, :sort:artist, :sort:time or :sort:year (:asc or :desc), or :sort";
+        return fail(state, usage);
+    }
+    let by = sort.map(|s| s.by);
+    match state.view {
+        View::Artist(_) if matches!(by, Some(SortBy::Album | SortBy::Artist | SortBy::Time)) => {
+            fail(state, "An artist page sorts by title or year.")
+        }
+        View::Artist(_) => sort_releases(state, sort),
+        View::Tracks if by == Some(SortBy::Year) => fail(state, ":sort:year is only available on an artist page."),
+        View::Tracks if sortable(state) => sort_songs(state, sort),
+        View::Tracks | View::Settings(_) => {
+            fail(state, ":sort is only available inside a playlist, an album, Liked Songs or an artist page.")
+        }
+    }
+}
+
+/// A playlist, an album or Liked Songs; not search results.
+fn sortable(state: &AppState) -> bool {
+    state
+        .active_context
+        .as_deref()
+        .is_some_and(|c| c == model::LIKED_URI || c.starts_with("spotify:playlist:") || c.starts_with("spotify:album:"))
+}
+
+/// 1 call per 50 songs not on disk.
+fn sort_songs(state: &mut AppState, sort: Option<Sort>) -> Vec<Effect> {
+    if state.tracks.sort == sort {
+        return vec![];
+    }
+    state.tracks.sort = sort;
+    to_top(state);
+    if sort.is_some() && (state.tracks.has_more() || state.tracks.loading) {
+        set_notice(state, "\u{21bb}", "Reading the rest of the list to sort it.".into());
+        return request_more_tracks(state);
+    }
+    remember(state, false);
+    vec![]
+}
+
+/// The cursor on the first song shown.
+pub(super) fn to_top(state: &mut AppState) {
+    state.tracks.selected = state.tracks.matching(&state.tracks_filter).first().copied().unwrap_or(0);
+}
+
+/// 1 call per 10 releases still missing of what the type filter shows.
+fn sort_releases(state: &mut AppState, sort: Option<Sort>) -> Vec<Effect> {
+    let View::Artist(page) = &mut state.view else { return vec![] };
+    if page.sort == sort {
+        return vec![];
+    }
+    page.sort = sort;
+    page.selected = 0;
+    if sort.is_some() && !page.fully_loaded() {
+        set_notice(state, "\u{21bb}", "Reading the rest of the releases to sort them.".into());
+        return read_to_sort(state);
     }
     vec![]
 }

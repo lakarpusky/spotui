@@ -35,12 +35,23 @@ pub(super) fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Track>) -> V
             }
         }
     }
+    let brought = p.items.len() + p.skipped as usize > 0;
     if for_view {
         state.tracks.absorb(p);
         tracks_changed(state, &ctx, first_page);
         state.last_error = None;
     }
     let mut fx = if for_view { find_song(state) } else { vec![] };
+    // A sort needs the whole list: read on, unless a page brought nothing.
+    if for_view && state.tracks.sort.is_some() {
+        if !state.tracks.has_more() {
+            to_top(state); // sorted now that all of it is here
+        } else if brought {
+            fx.extend(request_more_tracks(state));
+        } else {
+            state.tracks.sort = None;
+        }
+    }
     if for_queue && state.pending_advance {
         state.pending_advance = false;
         fx.extend(next_in_queue(state));
@@ -137,7 +148,7 @@ pub(super) fn updated_page(state: &mut AppState, uri: Uri, p: Page<Track>) -> Ve
     let same = new.items.iter().map(|t| &t.uri).eq(old.items.iter().map(|t| &t.uri));
     let same = same && (known.is_some() || !new.has_more());
     let selected = copies.get(copy).or(copies.last()).copied().unwrap_or(row);
-    let mut list = Paged { selected, ..std::mem::take(new) };
+    let mut list = Paged { selected, sort: old.sort, ..std::mem::take(new) };
     state.updates.pop_front();
     if on_screen {
         // A page the cursor asked for may be on its way: it counts if it still fits.
@@ -281,6 +292,10 @@ pub(super) fn update_playlists(state: &mut AppState, page: Page<model::Playlist>
 pub(super) fn show_cached(state: &mut AppState, hit: CachedTracks) {
     state.tracks_duration = hit.duration;
     state.tracks = hit.into();
+    // A sort cut short by leaving is dropped, not taken up again unasked.
+    if state.tracks.has_more() {
+        state.tracks.sort = None;
+    }
 }
 
 /// An album or artist opened, when nothing here says whether it's saved or

@@ -128,9 +128,11 @@ pub(super) fn keep_list(state: &mut AppState, lookup: &Lookup, all: Listed) -> V
             let last = songs.items.len().saturating_sub(1);
             if state.active_context.as_deref() != Some(list.uri.as_str()) {
                 songs.selected = state.track_cache.peek(&list.uri).map_or(0, |c| c.selected).min(last);
+                songs.sort = state.track_cache.peek(&list.uri).and_then(|c| c.sort);
                 state.track_cache.put(&list.uri, &songs, duration, true);
             } else if settled(&state.tracks) {
                 songs.selected = state.tracks.selected.min(last);
+                songs.sort = state.tracks.sort;
                 state.tracks = songs;
                 state.tracks_duration = duration;
                 remember(state, true);
@@ -648,18 +650,30 @@ pub(super) fn add_end<T>(list: &mut Paged<T>, item: T) {
 /// Drop every match and say how many. The cursor stays on its item, else goes
 /// to the next one the filter shows, or the last.
 pub(super) fn drop_items<T: filter::Named>(list: &mut Paged<T>, filter: &str, is: impl Fn(&T) -> bool) -> i32 {
+    // Sorted, the row shown next isn't the next item: find it before dropping.
+    let next_shown = list.sorted().and_then(|_| {
+        let hits = list.matching(filter);
+        let (before, after) = hits.split_at(hits.iter().position(|&i| i == list.selected)?);
+        let kept = |i: &&usize| !is(&list.items[**i]);
+        after.iter().find(kept).or_else(|| before.iter().rev().find(kept)).copied()
+    });
+    let next_shown = next_shown.map(|at| at - list.items.iter().take(at).filter(|i| is(i)).count());
     let above = list.items.iter().take(list.selected).filter(|i| is(i)).count();
     let before = list.items.len();
     list.items.retain(|i| !is(i));
     let dropped = before - list.items.len();
     list.total = list.total.saturating_sub(dropped as u32);
     list.selected -= above;
+    list.selected = next_shown.unwrap_or(list.selected);
     onto_shown(list, filter);
     dropped as i32
 }
 
 /// The cursor on a row the filter shows: its own, else the next one, else the last.
 pub(super) fn onto_shown<T: filter::Named>(list: &mut Paged<T>, filter: &str) {
+    if list.picked(filter).is_some() {
+        return;
+    }
     let hits = list.matching(filter);
     let next = hits.iter().find(|&&i| i >= list.selected).or(hits.last());
     list.selected = next.copied().unwrap_or(0);

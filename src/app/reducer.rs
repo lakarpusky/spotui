@@ -14,7 +14,7 @@ mod search;
 
 use super::action::{Action, Edit, Effect};
 use super::filter;
-use super::filter::{plain, shows};
+use super::filter::{plain, shows, Sort, SortBy};
 use super::lookup::{self, Added, Listed, Lookup, Request};
 use super::model::{self, Connection, Loadable, RepeatMode, SearchResults, Track, Uri};
 use super::ports::{LengthPage, Page};
@@ -28,8 +28,8 @@ use commands::*;
 use covers::*;
 use edits::*;
 use lists::*;
-pub(super) use navigation::load_releases;
 use navigation::*;
+pub(super) use navigation::{load_releases, read_to_sort};
 use paging::*;
 use playback::*;
 use search::*;
@@ -426,8 +426,14 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         LoadedReleases(uri, group, releases) => {
             let first = releases.offset == 0;
+            let brought = !releases.items.is_empty();
             if let Some(page) = artist_page_mut(state, &uri) {
+                let partial = !page.fully_loaded();
                 page.add_releases(group, releases);
+                // Sorted now that all of it is here: from the top.
+                if page.sort.is_some() && partial && page.fully_loaded() {
+                    page.selected = 0;
+                }
                 // The library row's release count comes free with the page.
                 if group.is_none() {
                     let total = page.releases.total;
@@ -439,7 +445,17 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             if first && group.is_none() && matches!(&state.view, View::Artist(p) if p.uri == uri && !p.shown_read()) {
                 return load_releases(state);
             }
-            vec![]
+            // A sort reads on to the end, unless a page brought nothing.
+            match &mut state.view {
+                View::Artist(page) if page.uri == uri && !brought => {
+                    if page.source() == group && !page.fully_loaded() {
+                        page.sort = None;
+                    }
+                    vec![]
+                }
+                View::Artist(page) if page.uri == uri => read_to_sort(state),
+                _ => vec![],
+            }
         }
         GoToPlaying => go_to_playing(state),
         Back if matches!(state.view, View::Settings(_)) => close_settings(state),
@@ -637,6 +653,10 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
             state.fetching.remove(&(context.clone(), *offset));
             if state.active_context.as_ref() == Some(context) {
                 state.tracks.load_failed();
+                // Read for a sort: don't go on asking.
+                if state.tracks.has_more() {
+                    state.tracks.sort = None;
+                }
                 state.go_to_song = None;
             }
             if state.playing_context.as_ref() == Some(context) {
@@ -651,6 +671,10 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
         Effect::FetchReleases { uri, group, .. } => {
             if let Some(page) = artist_page_mut(state, uri) {
                 page.stop_loading(*group);
+                // Read for a sort: don't go on asking.
+                if !page.fully_loaded() {
+                    page.sort = None;
+                }
             }
         }
         Effect::Search { query: q, cat, .. } => {

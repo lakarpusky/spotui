@@ -136,7 +136,8 @@ pub(super) fn unavailable(t: &Track) -> String {
 
 /// Play the list on screen from its cursor: it becomes the play queue.
 pub(super) fn play_from_view(state: &mut AppState, context: Uri) -> Vec<Effect> {
-    let list = Paged { selected: state.tracks.selected, ..state.tracks.songs() };
+    // Only an order on screen is played: not one still waiting for the list.
+    let list = Paged { selected: state.tracks.selected, sort: state.tracks.sorted(), ..state.tracks.songs() };
     let back = state.back.clone();
     play_list(state, context, list, back)
 }
@@ -144,7 +145,8 @@ pub(super) fn play_from_view(state: &mut AppState, context: Uri) -> Vec<Effect> 
 /// An album from an artist page, from track 1, with it as the queue. Kept in
 /// the track cache, so playing it again costs nothing.
 pub(super) fn play_album(state: &mut AppState, album: Uri, list: Paged<Track>, back: Vec<Uri>) -> Vec<Effect> {
-    let list = Paged { selected: 0, ..list };
+    // From track 1, whatever order it was last seen in.
+    let list = Paged { selected: 0, sort: None, ..list };
     let duration = list.items.iter().map(|t| t.duration).sum();
     state.track_cache.put(&album, &list, duration, true);
     play_list(state, album, list, back)
@@ -162,6 +164,7 @@ pub(super) fn play_list(state: &mut AppState, context: Uri, list: Paged<Track>, 
     state.playing_back = back;
     state.playing_name = state.context_name(&context);
     state.playing_context = Some(context.clone());
+    state.play_order = list.sorted().map_or_else(Vec::new, |_| list.matching(""));
     state.play_queue = list;
     if state.playback.shuffle {
         rebuild_shuffle_order(state);
@@ -241,6 +244,9 @@ pub(super) fn queue_index(state: &AppState, turn: usize) -> Option<usize> {
     if state.playback.shuffle {
         return state.shuffle_order.get(turn).copied();
     }
+    if !state.play_order.is_empty() {
+        return state.play_order.get(turn).copied();
+    }
     (turn < state.play_queue.items.len()).then_some(turn)
 }
 
@@ -252,10 +258,10 @@ pub(super) fn song_at(state: &AppState, turn: usize) -> Option<&Track> {
 /// one twice.
 pub(super) fn turn_now(state: &AppState) -> usize {
     if state.playback.shuffle {
-        state.shuffle_cursor
-    } else {
-        state.play_queue.selected
+        return state.shuffle_cursor;
     }
+    let at = state.play_queue.selected;
+    state.play_order.iter().position(|&i| i == at).unwrap_or(at)
 }
 
 /// The turn of the nearest song that can play, going `step` (1 or -1) at a

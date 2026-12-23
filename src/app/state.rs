@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use super::action::Edit;
+use super::filter::Sort;
 use super::filter::{shows, ReleaseFilter};
 use super::model::{
     Album, Artist, Connection, Cover, Loadable, Playback, Playlist, Release, ReleaseKind, SearchCategory,
@@ -103,11 +104,22 @@ pub struct Paged<T> {
     /// The offset of a page on its way when the list was edited: it may be from
     /// before or after, so it's read again.
     pub outdated: Option<u32>,
+    /// `:sort`, on a track list: see `Paged::matching`.
+    pub sort: Option<Sort>,
 }
 
 impl<T> Default for Paged<T> {
     fn default() -> Self {
-        Self { items: Vec::new(), selected: 0, total: 0, skipped: 0, loading: false, failed: false, outdated: None }
+        Self {
+            items: Vec::new(),
+            selected: 0,
+            total: 0,
+            skipped: 0,
+            loading: false,
+            failed: false,
+            outdated: None,
+            sort: None,
+        }
     }
 }
 
@@ -181,6 +193,8 @@ pub struct ArtistPage {
     pub filter: ReleaseFilter,
     /// Name filter (`:/text`), on top of `filter`.
     pub name_filter: String,
+    /// `:sort`, over what the filters keep.
+    pub sort: Option<Sort>,
     /// Each filter group's own list, and when its first page came.
     groups: HashMap<ReleaseKind, (Paged<Release>, Option<Instant>)>,
     /// Seeded groups still waiting for Spotify's own total.
@@ -211,6 +225,7 @@ impl ArtistPage {
             releases_at: None,
             filter: ReleaseFilter::All,
             name_filter: String::new(),
+            sort: None,
             groups: HashMap::new(),
             seeded: HashSet::new(),
         }
@@ -372,7 +387,8 @@ impl ArtistPage {
     }
 
     /// Indexes into `shown()` in display order: albums, singles & EPs,
-    /// compilations; filtered, only what the filter keeps.
+    /// compilations; filtered, only what the filter keeps. Sorted, once all of
+    /// that is here.
     pub fn choices(&self) -> Vec<usize> {
         let Some(list) = self.shown() else { return vec![] };
         let keeps = |r: &Release| self.filter.keeps(r) && shows(r, &self.name_filter);
@@ -380,6 +396,9 @@ impl ArtistPage {
         if self.filter == ReleaseFilter::All {
             let rank = |k: ReleaseKind| ReleaseKind::ORDER.iter().position(|o| *o == k);
             idx.sort_by_key(|&i| rank(list.items[i].kind));
+        }
+        if let Some(sort) = self.sort.filter(|_| self.fully_loaded()) {
+            idx.sort_by(|&a, &b| sort.order(&list.items[a], &list.items[b]));
         }
         idx
     }
@@ -472,6 +491,8 @@ pub struct CachedTracks {
     pub skipped: i32,
     pub selected: usize,
     pub duration: Duration,
+    /// For Esc and `g`; opening the list anew drops it.
+    pub sort: Option<Sort>,
     /// When its first page was fetched; freshness is measured from here.
     stored: Instant,
     /// Changed in another app since: `g` and Esc still show it, opening it reads it again.
@@ -487,7 +508,14 @@ impl CachedTracks {
 
 impl From<CachedTracks> for Paged<Track> {
     fn from(c: CachedTracks) -> Self {
-        Self { items: c.items, total: c.total, skipped: c.skipped, selected: c.selected, ..Default::default() }
+        Self {
+            items: c.items,
+            total: c.total,
+            skipped: c.skipped,
+            selected: c.selected,
+            sort: c.sort,
+            ..Default::default()
+        }
     }
 }
 
@@ -498,7 +526,14 @@ impl Paged<Track> {
     }
 
     pub fn songs_at(&self, selected: usize) -> Self {
-        Self { items: self.items.clone(), total: self.total, skipped: self.skipped, selected, ..Default::default() }
+        Self {
+            items: self.items.clone(),
+            total: self.total,
+            skipped: self.skipped,
+            selected,
+            sort: self.sort,
+            ..Default::default()
+        }
     }
 }
 
@@ -547,6 +582,7 @@ impl TrackCache {
             skipped: tracks.skipped,
             selected: tracks.selected,
             duration,
+            sort: tracks.sort,
             stored,
             outdated,
         };
@@ -768,6 +804,8 @@ pub struct AppState {
     /// Empty when shuffle is off. Rebuilt on toggle; new pages join what's to come.
     pub shuffle_order: Vec<usize>,
     pub shuffle_cursor: usize,
+    /// The queue's order when it was started from a sorted list; empty otherwise.
+    pub play_order: Vec<usize>,
     /// Random state for shuffling (SplitMix64), seeded from the clock.
     pub rng: u64,
 
@@ -863,6 +901,7 @@ impl AppState {
             playing_back: Vec::new(),
             shuffle_order: Vec::new(),
             shuffle_cursor: 0,
+            play_order: Vec::new(),
             rng: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64),
             playback: Playback { volume: 100, ..Default::default() },
             last_sync: Instant::now(),

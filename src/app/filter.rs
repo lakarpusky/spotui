@@ -1,10 +1,14 @@
 //! Filters: by name (`:/text`, the focused panel) and by release type
 //! (`:albums` …, the artist page), alone or together (`:albums /live`). What a
-//! filter keeps, and how its commands read and apply, all live here.
+//! filter keeps, and how its commands read and apply, all live here. So does
+//! the order a track list or artist page is shown in (`:sort`), since both decide
+//! what's on screen.
+
+use std::cmp::Ordering;
 
 use super::action::Effect;
 use super::model::{Album, Artist, Playlist, Release, ReleaseKind, Track};
-use super::reducer::{load_releases, set_error};
+use super::reducer::{load_releases, read_to_sort, set_error};
 use super::state::{step, AppState, ArtistPage, LibraryMode, Paged, Pane, View};
 
 /// What an artist page shows (`:albums` … `:all`). Singles and EPs share
@@ -53,9 +57,75 @@ impl ReleaseFilter {
     }
 }
 
+/// `:sort`: the order a track list is shown and played in, or an artist page's
+/// cards are. Items keep Spotify's order underneath, so paging and edits work as ever.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sort {
+    pub by: SortBy,
+    pub desc: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortBy {
+    Title,
+    Album,
+    Artist,
+    /// Songs only.
+    Time,
+    /// Releases only; `Album`, `Artist` and `Time` are for songs.
+    Year,
+}
+
+impl Sort {
+    /// What follows `sort:`: `title:asc`, `title:desc`, or `title` alone, which
+    /// turns `now` around when that's by title already.
+    pub fn parse(words: &str, now: Option<Self>) -> Option<Self> {
+        let (by, way) = match words.split_once(':') {
+            Some((by, way)) => (by, Some(way)),
+            None => (words, None),
+        };
+        let by = match by {
+            "title" => SortBy::Title,
+            "album" => SortBy::Album,
+            "artist" => SortBy::Artist,
+            "time" => SortBy::Time,
+            "year" => SortBy::Year,
+            _ => return None,
+        };
+        let desc = match way {
+            Some("asc") => false,
+            Some("desc") => true,
+            Some(_) => return None,
+            None => now.is_some_and(|s| s.by == by && !s.desc),
+        };
+        Some(Self { by, desc })
+    }
+
+    /// `a` against `b`. Sort with a stable sort: equals keep Spotify's order,
+    /// either way.
+    pub fn order<T: Named>(self, a: &T, b: &T) -> Ordering {
+        let order = a.compare(b, self.by);
+        if self.desc {
+            order.reverse()
+        } else {
+            order
+        }
+    }
+}
+
+/// Any case, without a copy of each text: sorting runs on every draw.
+fn text_order(a: &str, b: &str) -> Ordering {
+    a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase))
+}
+
 /// What a name filter (`:/text`) matches on.
 pub trait Named {
     fn name(&self) -> &str;
+
+    /// Which of two comes first under `:sort`; library lists aren't sorted.
+    fn compare(&self, _other: &Self, _by: SortBy) -> Ordering {
+        Ordering::Equal
+    }
 }
 
 impl Named for Playlist {
@@ -80,11 +150,29 @@ impl Named for Track {
     fn name(&self) -> &str {
         &self.title
     }
+
+    fn compare(&self, other: &Self, by: SortBy) -> Ordering {
+        match by {
+            SortBy::Title => text_order(&self.title, &other.title),
+            SortBy::Album => text_order(&self.album, &other.album),
+            SortBy::Artist => text_order(&self.artist_line(), &other.artist_line()),
+            SortBy::Time => self.duration.cmp(&other.duration),
+            SortBy::Year => Ordering::Equal,
+        }
+    }
 }
 
 impl Named for Release {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn compare(&self, other: &Self, by: SortBy) -> Ordering {
+        match by {
+            SortBy::Title => text_order(&self.name, &other.name),
+            SortBy::Year => self.year.cmp(&other.year),
+            SortBy::Album | SortBy::Artist | SortBy::Time => Ordering::Equal,
+        }
     }
 }
 
@@ -99,9 +187,19 @@ pub fn shows(item: &impl Named, filter: &str) -> bool {
 }
 
 impl<T: Named> Paged<T> {
-    /// Indexes of the items whose name holds `filter`, any case; all when empty.
+    /// Indexes of the items whose name holds `filter`, any case (all when
+    /// empty), in the order shown.
     pub fn matching(&self, filter: &str) -> Vec<usize> {
-        (0..self.items.len()).filter(|&i| shows(&self.items[i], filter)).collect()
+        let mut hits: Vec<usize> = (0..self.items.len()).filter(|&i| shows(&self.items[i], filter)).collect();
+        if let Some(sort) = self.sorted() {
+            hits.sort_by(|&a, &b| sort.order(&self.items[a], &self.items[b]));
+        }
+        hits
+    }
+
+    /// The order in force: a list is sorted only once all of it is here.
+    pub fn sorted(&self) -> Option<Sort> {
+        self.sort.filter(|_| !self.has_more())
     }
 
     /// The item under the cursor, if the filter shows it.
@@ -111,7 +209,7 @@ impl<T: Named> Paged<T> {
 
     /// Move over the matches only.
     pub fn move_matching(&mut self, filter: &str, delta: i32) {
-        if filter.is_empty() {
+        if filter.is_empty() && self.sorted().is_none() {
             return self.move_by(delta);
         }
         let hits = self.matching(filter);
@@ -176,9 +274,10 @@ pub fn apply(state: &mut AppState, cmd: Command) -> Vec<Effect> {
 
 /// An artist opened anew shows everything.
 pub fn reset(page: &mut ArtistPage) {
-    if page.filter != ReleaseFilter::All || !page.name_filter.is_empty() {
+    if page.filter != ReleaseFilter::All || !page.name_filter.is_empty() || page.sort.is_some() {
         page.filter = ReleaseFilter::All;
         page.name_filter.clear();
+        page.sort = None;
         page.selected = 0;
     }
 }
@@ -194,7 +293,9 @@ fn set_release(state: &mut AppState, filter: ReleaseFilter) -> Vec<Effect> {
     }
     page.filter = filter;
     page.selected = 0;
-    load_releases(state)
+    let mut fx = load_releases(state);
+    fx.extend(read_to_sort(state));
+    fx
 }
 
 /// The focused panel's list by name. No call: more is read only when ↓ asks
