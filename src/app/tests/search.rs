@@ -244,5 +244,19 @@ fn keys_without_results_never_reach_the_list_behind() {
     search_for(&mut s, "ab");
     let sent = Effect::Search { query: "ab".into(), cat: model::SearchCategory::Songs, offset: 0 };
     reduce(&mut s, Action::PortFailed(sent, "no".into()));
-    untouched(&mut s, "failed");
+    reduce(&mut s, Action::MoveSelection(1));
+    assert_eq!(s.tracks.selected, 40, "failed");
+    assert!(matches!(reduce(&mut s, Action::ActivateSelection)[..], [Effect::Search { .. }]), "only searches again");
+}
+
+#[test]
+fn enter_sends_a_failed_search_again() {
+    let mut s = AppState::new();
+    reduce(&mut s, Action::OpenSearch);
+    "nas".chars().for_each(|c| drop(reduce(&mut s, Action::SearchInput(c))));
+    let sent = reduce(&mut s, Action::ActivateSelection).remove(0);
+    reduce(&mut s, Action::PortFailed(sent, "offline".into()));
+    let again = reduce(&mut s, Action::ActivateSelection);
+    assert!(matches!(&again[..], [Effect::Search { query, offset: 0, .. }] if query == "nas"));
+    assert!(reduce(&mut s, Action::ActivateSelection).is_empty(), "one at a time");
 }

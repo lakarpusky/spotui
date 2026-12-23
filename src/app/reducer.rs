@@ -1082,8 +1082,8 @@ fn page_in(state: &mut AppState) -> Vec<Effect> {
 }
 
 fn activate(state: &mut AppState) -> Vec<Effect> {
-    // Enter on an edited query that hasn't gone out yet sends it now.
-    if let Overlay::Search { results: Loadable::NotLoaded, .. } = &state.overlay {
+    // Enter on an edited query that hasn't gone out yet, or one that failed, sends it now.
+    if let Overlay::Search { results: Loadable::NotLoaded | Loadable::Failed, .. } = &state.overlay {
         return send_search(state);
     }
     // Search overlay has priority when open.
