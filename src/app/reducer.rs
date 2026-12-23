@@ -400,6 +400,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             if current && state.deck != Deck::Empty {
                 state.deck = Deck::Loaded;
                 state.stream_failing = false;
+                state.failed_in_row = 0;
                 state.playback.progress = position;
                 state.last_sync = Instant::now();
             }

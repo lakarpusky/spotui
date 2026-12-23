@@ -519,6 +519,17 @@ fn songs_found_to_be_unavailable_are_tried_once_and_never_stop_playback() {
 }
 
 #[test]
+fn failures_with_songs_played_between_dont_stop_playback() {
+    let mut s = state_with(8, 8, 0);
+    for _ in 0..3 {
+        assert!(played(&fail_current(&mut s)).is_some(), "on to the next");
+        let playing = s.playback.track.clone().unwrap().uri;
+        reduce(&mut s, Action::PlayerAt(playing, Duration::ZERO));
+        reduce(&mut s, Action::Next);
+    }
+}
+
+#[test]
 fn a_song_ending_as_n_is_pressed_doesnt_skip_the_next_one() {
     let mut s = state_with(3, 3, 0);
     s.playback.is_playing = true;
