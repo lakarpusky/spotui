@@ -751,6 +751,8 @@ pub struct AppState {
     /// Album picked to play (Ctrl+Enter), waiting for its tracks, with the
     /// Esc trail it was picked from.
     pub pending_album: Option<(Uri, Vec<Uri>)>,
+    /// Track pages asked for and not answered yet: (list, offset).
+    pub fetching: HashSet<(Uri, u32)>,
 
     /// Shuffled play order of the play queue (indices).
     /// Empty when shuffle is off. Rebuilt on toggle; new pages join what's to come.
@@ -839,6 +841,7 @@ impl AppState {
             queue: Vec::new(),
             pending_advance: false,
             pending_album: None,
+            fetching: HashSet::new(),
             playing_back: Vec::new(),
             shuffle_order: Vec::new(),
             shuffle_cursor: 0,

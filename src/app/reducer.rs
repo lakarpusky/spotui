@@ -59,6 +59,21 @@ fn set_notice(state: &mut AppState, icon: &'static str, msg: String) {
 }
 
 pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
+    let effects = apply_action(state, action);
+    once(state, effects)
+}
+
+/// A page of tracks on its way isn't asked for again, however it came to be
+/// wanted: its reply serves. Applied once, to what leaves the reducer.
+fn once(state: &mut AppState, mut effects: Vec<Effect>) -> Vec<Effect> {
+    effects.retain(|e| match e {
+        Effect::FetchTracks { context, offset } => state.fetching.insert((context.clone(), *offset)),
+        _ => true,
+    });
+    effects
+}
+
+fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
     use Action::*;
     match action {
         FocusPane(p) => {
@@ -290,6 +305,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         LoadedTracks(ctx, p) => {
+            state.fetching.remove(&(ctx.clone(), p.offset));
             // An album picked to play (Ctrl+Enter on an artist page) plays once its
             // first page is in; the same page also fills the list if it's on screen.
             let picked = state
@@ -1512,11 +1528,11 @@ fn close_settings(state: &mut AppState) -> Vec<Effect> {
 /// ←/→ on a settings row. Shuffle and repeat go the same way as their keys.
 fn change_setting(state: &mut AppState, row: Row, delta: i32) -> Vec<Effect> {
     match row {
-        Row::Shuffle => return reduce(state, Action::ToggleShuffle),
+        Row::Shuffle => return apply_action(state, Action::ToggleShuffle),
         Row::Repeat => {
             // Three modes in a ring: one back is two on.
             for _ in 0..delta.rem_euclid(3) {
-                reduce(state, Action::CycleRepeat);
+                apply_action(state, Action::CycleRepeat);
             }
         }
         Row::LibraryWidth => state.lib_width = fit_width(i32::from(state.lib_width) + 2 * delta),
@@ -1847,11 +1863,11 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
             if playing == (parts[0] == "play") {
                 vec![]
             } else {
-                reduce(state, Action::TogglePlay)
+                apply_action(state, Action::TogglePlay)
             }
         }
-        "shuffle" => reduce(state, Action::ToggleShuffle),
-        "repeat" => reduce(state, Action::CycleRepeat),
+        "shuffle" => apply_action(state, Action::ToggleShuffle),
+        "repeat" => apply_action(state, Action::CycleRepeat),
         "quit" | "q" => quit(state),
         "remove" => {
             let fx = remove_command(state, &parts[1..].join(" "), confirmed);
@@ -1892,7 +1908,7 @@ pub fn bootstrap_effects(state: &mut AppState, initial_context: Option<String>) 
         state.tracks.loading = true;
         effects.push(Effect::FetchTracks { context: ctx, offset: 0 });
     }
-    effects
+    once(state, effects)
 }
 
 /// Between two `:refresh`.
@@ -1940,7 +1956,7 @@ fn refresh_command(state: &mut AppState) -> Vec<Effect> {
     }
     match (state.focus, &state.view) {
         // Switching to a list that failed asks for it again.
-        (Pane::Library, _) => reduce(state, Action::SetLibraryMode(state.lib_mode)),
+        (Pane::Library, _) => apply_action(state, Action::SetLibraryMode(state.lib_mode)),
         (Pane::Tracks, View::Artist(_)) => load_releases(state),
         (Pane::Tracks, View::Tracks) => {
             let Some(context) = state.active_context.clone() else { return vec![] };
@@ -2061,13 +2077,13 @@ fn keep_list(state: &mut AppState, lookup: &Lookup, all: Listed) -> Vec<Effect> 
     match all {
         Listed::Albums(all) if !state.albums.loading => {
             let selected = std::mem::take(&mut state.albums).selected;
-            let fx = reduce(state, Action::LoadedAlbums(page(all)));
+            let fx = apply_action(state, Action::LoadedAlbums(page(all)));
             state.albums.selected = selected.min(state.albums.items.len().saturating_sub(1));
             fx
         }
         Listed::Artists(all) if !state.artists.loading => {
             let selected = std::mem::take(&mut state.artists).selected;
-            let fx = reduce(state, Action::LoadedArtists(page(all)));
+            let fx = apply_action(state, Action::LoadedArtists(page(all)));
             state.artists.selected = selected.min(state.artists.items.len().saturating_sub(1));
             fx
         }
@@ -2556,7 +2572,8 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
         Effect::UpdateTracks { context, .. } => state.updates.retain(|u| u.uri != *context),
         Effect::FetchArtists { .. } => state.artists.load_failed(),
         Effect::FetchAlbums { .. } => state.albums.load_failed(),
-        Effect::FetchTracks { context, .. } => {
+        Effect::FetchTracks { context, offset } => {
+            state.fetching.remove(&(context.clone(), *offset));
             if state.active_context.as_ref() == Some(context) {
                 state.tracks.load_failed();
                 state.go_to_song = None;

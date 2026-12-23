@@ -18,6 +18,22 @@ fn library_with(uris: &[&str]) -> AppState {
 }
 
 #[test]
+fn a_list_still_loading_isnt_asked_for_again_after_looking_elsewhere() {
+    let (a, b) = ("spotify:playlist:a", "spotify:playlist:b");
+    let mut s = library_with(&[a, b]);
+    let open = |s: &mut AppState, row: usize| {
+        s.focus = Pane::Library;
+        s.playlists.selected = row;
+        fetched_tracks_at(&reduce(s, Action::ActivateSelection))
+    };
+    assert_eq!((open(&mut s, 0), open(&mut s, 1), open(&mut s, 0)), (Some(0), Some(0), None), "a is on its way");
+    reduce(&mut s, Action::LoadedTracks(a.into(), page(vec![track(1)], 1)));
+    assert_eq!(s.tracks.items.len(), 1, "the one reply fills it");
+    reduce(&mut s, Action::PortFailed(Effect::FetchTracks { context: b.into(), offset: 0 }, "offline".into()));
+    assert_eq!(open(&mut s, 1), Some(0), "a failed one is asked again");
+}
+
+#[test]
 fn opening_an_item_moves_the_keys_to_it() {
     let mut s = AppState::new();
     s.playlists.absorb(page(vec![playlist("spotify:playlist:p")], 1));
