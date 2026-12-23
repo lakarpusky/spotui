@@ -107,7 +107,7 @@ async fn build_backend(
     // No keychain (a server with no desktop, say): log in at each start.
     let entry = vault::system_entry().inspect_err(|e| tracing::warn!(%e, "no system keychain")).ok();
     let vault = Arc::new(Vault::open(entry, &paths::config_dir()?));
-    let web = auth::login(&client_id, gate, vault.clone()).await?;
+    let web = auth::login(&client_id, gate, vault.clone(), tx.clone()).await?;
     // Own the playback: drive librespot's player directly and advance on its
     // end-of-track events, rather than remote-controlling a Connect device.
     let (controller, events) = player::start(tx.clone(), settings, vault).await?;

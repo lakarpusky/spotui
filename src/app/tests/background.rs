@@ -30,6 +30,16 @@ fn playlist_length_pages_through_then_caches() {
     assert_eq!(s.playlist_lengths.get("a"), Some(&Some(Duration::from_secs(1500))));
     assert!(matches!(fx.as_slice(), [Effect::FetchPlaylistLengths { uri, offset: 0 }] if uri == "b"));
 
+    // With the login refused the lane waits, and caches nothing for what failed.
+    let mut out = AppState::new();
+    reduce(&mut out, Action::LoadedPlaylists(page(vec![playlist("a")], 1)));
+    reduce(&mut out, Action::Tick);
+    reduce(&mut out, Action::LoginExpired);
+    assert!(reduce(&mut out, Action::LoadedPlaylistLengths { uri: "a".into(), offset: 0, page: None }).is_empty());
+    assert!(reduce(&mut out, Action::Tick).is_empty());
+    reduce(&mut out, Action::LoggedIn);
+    assert!(matches!(reduce(&mut out, Action::Tick).as_slice(), [Effect::FetchPlaylistLengths { .. }]));
+
     // A failure is cached too, so it isn't retried until it goes stale.
     reduce(&mut s, Action::LoadedPlaylistLengths { uri: "b".into(), offset: 0, page: None });
     assert!(reduce(&mut s, Action::Tick).is_empty());

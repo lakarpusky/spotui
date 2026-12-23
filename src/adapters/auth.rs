@@ -20,11 +20,14 @@ use librespot::oauth::{OAuthClientBuilder, OAuthToken};
 use reqwest::{Client, Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use tokio::sync::RwLock;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{Notify, RwLock};
 
 use crate::app::ports::{PortError, PortResult};
+use crate::app::Action;
 use crate::gate::{in_background, retrying, RateGate};
 
+use super::browser::{self, Login};
 use super::disk_cache::{DiskCache, Fresh};
 
 use super::paths::config_dir;
@@ -45,11 +48,16 @@ pub const WEB_SCOPES: &[&str] = &[
     "user-follow-modify",
 ];
 
-pub async fn login(client_id: &str, gate: Arc<RateGate>, vault: Arc<Vault>) -> Result<Arc<WebAuth>> {
+pub async fn login(
+    client_id: &str,
+    gate: Arc<RateGate>,
+    vault: Arc<Vault>,
+    tx: UnboundedSender<Action>,
+) -> Result<Arc<WebAuth>> {
     let dir = config_dir()?;
     let (token, new_login) = reuse_or_login(client_id, &vault).await?;
     vault.save_refresh_token(&token.refresh_token);
-    let auth = Arc::new(WebAuth::new(client_id.to_string(), token, &dir, gate, vault));
+    let auth = Arc::new(WebAuth::new(client_id.to_string(), token, &dir, gate, vault).telling(tx));
     if new_login {
         auth.drop_other_account().await;
     }
@@ -189,7 +197,13 @@ pub struct WebAuth {
     /// One refresh at a time: Spotify may rotate the refresh token.
     refreshing: tokio::sync::Mutex<()>,
     /// The keychain is looked at on the first refusal only.
-    refusal_logged: AtomicBool,
+    /// Spotify refused the login: nothing more is sent until a new one.
+    expired: AtomicBool,
+    /// Told when that happens.
+    tx: Option<UnboundedSender<Action>>,
+    /// R again: drop the browser login that's waiting for one started over.
+    login_again: Notify,
+    logging_in: tokio::sync::Mutex<()>,
     /// Endpoints Spotify has blocked for longer than a retry, with when the
     /// block lifts. Saved to `blocks_file`, so a restart doesn't knock on a
     /// blocked endpoint again: calling it during a block may extend it.
@@ -323,7 +337,10 @@ impl WebAuth {
             token: RwLock::new(token.access_token),
             refresh_token: RwLock::new(token.refresh_token),
             refreshing: tokio::sync::Mutex::new(()),
-            refusal_logged: AtomicBool::new(false),
+            expired: AtomicBool::new(false),
+            tx: None,
+            login_again: Notify::new(),
+            logging_in: Default::default(),
             blocks: std::sync::Mutex::new(load_blocks(&blocks_file)),
             blocks_file,
             calls: Default::default(),
@@ -368,9 +385,45 @@ impl WebAuth {
         }
     }
 
+    /// Send `Action::LoginExpired` there when the login is refused.
+    pub fn telling(mut self, tx: UnboundedSender<Action>) -> Self {
+        self.tx = Some(tx);
+        self
+    }
+
+    fn expired(&self) -> bool {
+        self.expired.load(Ordering::Relaxed)
+    }
+
+    /// R after a refused login: the browser again. `false` when a later R
+    /// called this one off, and answers instead.
+    pub async fn log_in_again(&self) -> PortResult<bool> {
+        self.login_again.notify_waiters();
+        let _one_at_a_time = self.logging_in.lock().await;
+        let failed = |why: String| PortError::Other(format!("Couldn't log in to Spotify: {why}"));
+        let login = browser::log_in_for_a_while(&self.client_id, WEB_REDIRECT, WEB_SCOPES, &self.login_again).await;
+        match login.map_err(|e| failed(e.to_string()))? {
+            Login::Done(tok) => self.accept(tok).await,
+            Login::CalledOff => return Ok(false),
+            Login::Unanswered => return Err(failed("no answer from the browser".into())),
+        }
+        self.drop_other_account().await;
+        Ok(true)
+    }
+
+    /// A new login takes over, and calls go out again.
+    pub async fn accept(&self, tok: OAuthToken) {
+        let _no_refresh_meanwhile = self.refreshing.lock().await;
+        *self.expires.write().await = expiry(&tok);
+        *self.token.write().await = tok.access_token;
+        self.vault.save_web_login(&tok.refresh_token, WEB_SCOPES);
+        *self.refresh_token.write().await = tok.refresh_token;
+        self.expired.store(false, Ordering::Relaxed);
+    }
+
     async fn refresh_if_due(&self) {
         let due = |at: SystemTime| SystemTime::now() + REFRESH_AHEAD >= at;
-        if !due(*self.expires.read().await) {
+        if self.expired() || !due(*self.expires.read().await) {
             return;
         }
         let _one_at_a_time = self.refreshing.lock().await;
@@ -484,6 +537,9 @@ impl WebAuth {
             return Err(blocked(&endpoint, left));
         }
         self.refresh_if_due().await;
+        if self.expired() {
+            return Err(PortError::Unauthorized);
+        }
         self.count(&endpoint);
         tracing::debug!(%method, endpoint, "web api call");
         let (mut refreshed, mut waits) = (false, self.server_retries.iter());
@@ -568,10 +624,14 @@ impl WebAuth {
 
     /// Hold `refreshing` while it runs.
     async fn refresh(&self) -> PortResult<()> {
+        // Refused while this call waited its turn.
+        if self.expired() {
+            return Err(PortError::Unauthorized);
+        }
         let refresh = self.refresh_token.read().await.clone();
         let tok = refresh_token(&self.http, &self.token_url, &self.client_id, &refresh)
             .await
-            .inspect_err(|e| self.log_refusal(e, &refresh))?;
+            .inspect_err(|e| self.refused(e, &refresh))?;
         log_refreshed(&refresh, &tok);
         *self.expires.write().await = expiry(&tok);
         *self.token.write().await = tok.access_token;
@@ -580,10 +640,13 @@ impl WebAuth {
         Ok(())
     }
 
-    fn log_refusal(&self, e: &PortError, used: &str) {
-        if matches!(e, PortError::Unauthorized) && !self.refusal_logged.swap(true, Ordering::Relaxed) {
+    fn refused(&self, e: &PortError, used: &str) {
+        if matches!(e, PortError::Unauthorized) && !self.expired.swap(true, Ordering::Relaxed) {
             let changed_elsewhere = self.vault.holds_another(used);
             tracing::warn!(pid = std::process::id(), ?changed_elsewhere, "the Web API login was refused");
+            if let Some(tx) = &self.tx {
+                let _ = tx.send(Action::LoginExpired);
+            }
         }
     }
 }

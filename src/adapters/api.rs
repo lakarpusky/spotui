@@ -627,6 +627,10 @@ impl LiveApi {
 
 #[async_trait]
 impl SpotifyApi for LiveApi {
+    async fn log_in(&self) -> PortResult<bool> {
+        self.auth.log_in_again().await
+    }
+
     /// Development-mode apps can open only playlists the user owns or
     /// collaborates on, so followed playlists are left out. Filtering breaks
     /// offset paging, so the whole (small) list is returned as one page.

@@ -94,8 +94,12 @@ pub enum Action {
     PreloadNext,
     /// The streaming connection changed.
     Connection(Connection),
-    /// R: replace the streaming connection with a fresh one.
+    /// R: replace the streaming connection with a fresh one, and log in again
+    /// if the Web API login was refused.
     Reconnect,
+    /// Spotify refused the Web API login.
+    LoginExpired,
+    LoggedIn,
     Tick,
     /// The effect that failed, and why.
     PortFailed(Effect, String),
@@ -141,6 +145,7 @@ impl Effect {
             Self::ReadAdded(_) | Self::CheckSaved { .. } => "check your library",
             Self::Edit(edit) => edit.doing(),
             Self::Reconnect => "reconnect",
+            Self::Login => "log in to Spotify",
             Self::Play { .. }
             | Self::Preload { .. }
             | Self::Pause
@@ -281,6 +286,8 @@ pub enum Effect {
         track: Uri,
     },
     Reconnect,
+    /// The Web API login again, in the browser.
+    Login,
     Pause,
     Resume,
     Seek {

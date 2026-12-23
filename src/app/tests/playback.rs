@@ -484,6 +484,23 @@ fn r_reconnects_only_when_it_can_help_and_every_30_seconds() {
 }
 
 #[test]
+fn r_logs_in_again_after_a_refused_login_and_leaves_a_live_stream_alone() {
+    let wait = |s: &mut AppState| s.reconnected_at = s.reconnected_at.map(|at| at - AppState::RECONNECT_EVERY);
+    let r = |s: &mut AppState| reduce(s, Action::Reconnect);
+    let mut s = state_with(3, 3, 0);
+    reduce(&mut s, Action::LoginExpired);
+    assert!(matches!(r(&mut s)[..], [Effect::Login]));
+    assert_eq!(s.connection, Connection::Online);
+    assert!(r(&mut s).is_empty(), "too soon");
+    reduce(&mut s, Action::PortFailed(Effect::Login, "no answer".into()));
+    wait(&mut s);
+    assert!(matches!(r(&mut s)[..], [Effect::Login]), "a failed login can be tried again");
+    reduce(&mut s, Action::LoggedIn);
+    wait(&mut s);
+    assert!(r(&mut s).is_empty(), "nothing to fix");
+}
+
+#[test]
 fn a_reconnect_that_ends_late_cant_hide_that_the_player_is_gone() {
     let mut s = state_with(3, 3, 0);
     s.playback.is_playing = true;

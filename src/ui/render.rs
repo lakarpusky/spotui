@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::model::{Connection, Cover, Loadable, Release, RepeatMode, SearchCategory, SearchResults, Uri};
 use crate::app::settings::{CoverEra, Quality, Row, SettingsPage, ViewMode};
-use crate::app::state::{ArtistPage, LibraryMode, Overlay, Paged, Pane, View};
+use crate::app::state::{ArtistPage, LibraryMode, Overlay, Paged, Pane, View, WebLogin};
 use crate::app::AppState;
 
 use super::covers::Covers;
@@ -38,7 +38,9 @@ pub fn draw(f: &mut Frame, state: &AppState, view: &mut Viewports) {
     if let Some((_, prompt)) = &state.confirm {
         // Over anything else: Enter mustn't confirm what isn't on screen.
         toast(f, list_area, "⚠", prompt, theme::amber());
-    } else if let Some(msg) = connection_notice(state).or_else(|| state.last_error.clone()) {
+    } else if let Some(msg) =
+        connection_notice(state).or_else(|| state.last_error.clone()).or_else(|| login_notice(state))
+    {
         toast(f, list_area, "⚠", &msg, theme::amber());
     } else if let Some((icon, msg)) = &state.notice {
         toast(f, list_area, icon, msg, theme::green());
@@ -60,6 +62,20 @@ fn connection_notice(state: &AppState) -> Option<String> {
         }
         (Connection::Offline(why), Some(secs)) => format!("{why} You can press R again in {secs}s."),
         (Connection::Offline(why), None) => why.clone(),
+    })
+}
+
+/// Stays up like the stream's, but under any error, which says more.
+fn login_notice(state: &AppState) -> Option<String> {
+    let wait = state.reconnect_wait().map(|left| left.as_secs() + 1);
+    Some(match (state.web_login, wait) {
+        (WebLogin::Good, _) => return None,
+        (WebLogin::Expired, None) => "Spotify login expired. Press R to log in again.".into(),
+        (WebLogin::Expired, Some(secs)) => format!("Spotify login expired. You can press R again in {secs}s."),
+        (WebLogin::InBrowser, Some(_)) => "Log in to Spotify in your browser.".into(),
+        (WebLogin::InBrowser, None) => {
+            "Log in to Spotify in your browser. If you closed the page, press R to open it again.".into()
+        }
     })
 }
 

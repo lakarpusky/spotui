@@ -21,7 +21,7 @@ use super::ports::{LengthPage, Page};
 use super::settings::{fit_width, Row, SettingsPage, ViewMode};
 use super::state::{
     step, AppState, ArtistPage, Background, CachedTracks, Deck, LibraryMode, Overlay, Paged, Pane, Recheck, Typing,
-    Update, View,
+    Update, View, WebLogin,
 };
 use background::*;
 use commands::*;
@@ -502,9 +502,30 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
                 return fail(state, &format!("You can reconnect again in {}s.", left.as_secs() + 1));
             }
             state.reconnected_at = Some(Instant::now());
-            // At once, so pressing it again can't start another.
-            connection_changed(state, model::Connection::Reconnecting);
-            vec![Effect::Reconnect]
+            let mut fx = vec![];
+            if state.stream_needs_reconnect() {
+                // At once, so pressing it again can't start another.
+                connection_changed(state, model::Connection::Reconnecting);
+                fx.push(Effect::Reconnect);
+            }
+            if state.web_login != WebLogin::Good {
+                state.web_login = WebLogin::InBrowser;
+                // What it said about the old login would hide where to go.
+                state.last_error = None;
+                fx.push(Effect::Login);
+            }
+            fx
+        }
+        LoginExpired => {
+            if state.web_login == WebLogin::Good {
+                state.web_login = WebLogin::Expired;
+            }
+            vec![]
+        }
+        LoggedIn => {
+            state.web_login = WebLogin::Good;
+            state.last_error = None;
+            vec![]
         }
         // The stream is down: failures are expected, and nothing should skip.
         PlaybackFailed(..) if state.connection != model::Connection::Online => vec![],
@@ -688,6 +709,7 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
             }
         }
         Effect::Edit(_) | Effect::CreatePlaylist { .. } | Effect::ReadAdded(_) => state.changing = false,
+        Effect::Login => state.web_login = WebLogin::Expired,
         Effect::FetchCover { url } => {
             batch_reply(state, url, true);
             state.cover_asks.insert(url.clone(), true);

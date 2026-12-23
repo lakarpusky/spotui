@@ -13,6 +13,7 @@ use reqwest::Method;
 use crate::adapters::auth::WebAuth;
 use crate::adapters::vault::Vault;
 use crate::app::ports::{PortError, PortResult};
+use crate::app::Action;
 use crate::gate::{RateGate, BACKGROUND, LENGTHS};
 
 /// Answers one request per reply, then nothing.
@@ -108,6 +109,30 @@ async fn a_read_is_tried_three_more_times_after_a_server_error() {
     assert_eq!(status(get(&auth, "/me").await), 504);
     assert_eq!(server.seen().len(), 4);
     assert!(get(&auth, "/me").await.is_ok());
+}
+
+#[tokio::test]
+async fn a_refused_login_is_told_once_and_nothing_is_sent_until_a_new_one() {
+    let server = Server::new(vec![(401, "", ""), (400, "", r#"{"error":"invalid_grant"}"#), OK]);
+    let (tx, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let auth = auth(&dir("refused"), &server).telling(tx);
+    for _ in 0..3 {
+        assert!(matches!(get(&auth, "/me").await, Err(PortError::Unauthorized)));
+    }
+    assert_eq!(server.seen().len(), 2, "the call and one refresh");
+    assert!(matches!(told.try_recv(), Ok(Action::LoginExpired)));
+    assert!(told.try_recv().is_err());
+
+    let new = OAuthToken {
+        access_token: "new".into(),
+        refresh_token: "another".into(),
+        expires_at: Instant::now() + Duration::from_secs(3600),
+        token_type: String::new(),
+        scopes: vec![],
+    };
+    auth.accept(new).await;
+    assert!(get(&auth, "/me").await.is_ok());
+    assert_eq!(server.seen()[2], "GET /me new");
 }
 
 #[tokio::test]

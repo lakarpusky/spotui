@@ -149,7 +149,7 @@ impl Runtime {
                 Some(action) = rx.recv() => {
                     waited += idle.elapsed();
                     // A browser login prints its URL over the screen; repaint it all.
-                    if matches!(action, Action::Connection(_)) {
+                    if matches!(action, Action::Connection(_) | Action::LoggedIn | Action::PortFailed(Effect::Login, _)) {
                         // A screen that can't be cleared can't be drawn: seen below.
                         let _ = terminal.clear();
                         self.viewports.covers.resend();
@@ -387,6 +387,7 @@ async fn dispatch(effect: &Effect, api: &Arc<dyn SpotifyApi>, player: &Arc<dyn P
         Play { context, track, position_ms, paused } => fire(player.play(context, track, *position_ms, *paused).await),
         Preload { track } => fire(player.preload(track).await),
         Reconnect => fire(player.reconnect().await),
+        Login => api.log_in().await.map(|done| done.then_some(Action::LoggedIn)),
         Pause => fire(player.pause().await),
         Resume => fire(player.resume().await),
         Seek { position_ms } => fire(player.seek(*position_ms).await),

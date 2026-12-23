@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod auth;
+mod browser;
 pub mod disk_cache;
 pub mod find;
 pub mod paths;

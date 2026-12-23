@@ -11,7 +11,7 @@ use super::model::{Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchC
 
 #[derive(Debug, thiserror::Error)]
 pub enum PortError {
-    #[error("Spotify login expired; restart spotui to log in again")]
+    #[error("Spotify login expired; press R to log in again")]
     Unauthorized,
     #[error("network: {0}")]
     Network(String),
@@ -125,6 +125,9 @@ pub trait SpotifyApi: Send + Sync {
     async fn remove_from_library(&self, uri: &Uri) -> PortResult<()>;
     /// Whether the user saved this album (or liked, followed…). One call.
     async fn in_library(&self, uri: &Uri) -> PortResult<bool>;
+    /// Log in again in the browser, after `Unauthorized`. `false` when a newer
+    /// call took its place.
+    async fn log_in(&self) -> PortResult<bool>;
     /// Decode an album-art thumbnail from its URL.
     async fn cover(&self, url: &Uri) -> PortResult<Cover>;
 }

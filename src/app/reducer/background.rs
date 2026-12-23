@@ -6,7 +6,7 @@ use super::*;
 /// cursor, in the library list on screen, whose extra info isn't cached or
 /// has gone stale.
 pub(super) fn next_background(state: &mut AppState) -> Vec<Effect> {
-    if state.background.is_some() || !state.updates.is_empty() {
+    if state.background.is_some() || !state.updates.is_empty() || state.web_login != WebLogin::Good {
         return vec![];
     }
     let (job, effect) = match state.lib_mode {
@@ -54,6 +54,11 @@ pub(super) fn playlist_length_page(
         return vec![];
     }
     let length = match page {
+        // Refused login: nothing was learned, so ask again once logged in.
+        None if state.web_login != WebLogin::Good => {
+            state.background = None;
+            return vec![];
+        }
         None => None,
         Some(page) => {
             if let Some(p) = state.playlists.items.iter_mut().find(|p| p.uri == uri) {

@@ -21,7 +21,6 @@ use librespot::core::session::Session;
 use librespot::core::spotify_id::SpotifyId;
 use librespot::core::SpotifyUri;
 use librespot::metadata::audio::AudioItem;
-use librespot::oauth::OAuthClientBuilder;
 use librespot::playback::audio_backend;
 use librespot::playback::config::{AudioFormat, Bitrate, PlayerConfig};
 use librespot::playback::mixer::{self, Mixer, MixerConfig};
@@ -34,13 +33,13 @@ use crate::app::ports::{Player, PortError, PortResult};
 use crate::app::settings::{Quality, Settings};
 use crate::app::Action;
 
+use super::browser::{self, Login};
 use super::vault::Vault;
 
 /// librespot's keymaster id — the only client Spotify's access point accepts for
 /// streaming. Accepts any 127.0.0.1 loopback redirect, so no app registration.
 const KEYMASTER_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const SESSION_REDIRECT: &str = "http://127.0.0.1:8888/login";
-const SESSION_ADDRESS: &str = "127.0.0.1:8888";
 const SESSION_SCOPES: &[&str] = &["streaming", "user-read-email", "user-read-private"];
 
 /// Owns the librespot player and mixer. Implements the `Player` port by driving
@@ -68,9 +67,6 @@ pub struct Controller {
 /// Seconds to wait before each automatic reconnect attempt (about 50s in
 /// all) before telling the user.
 const RETRY_DELAYS: [u64; 4] = [0, 5, 15, 30];
-
-/// How long a browser login may take before it's called off.
-const LOGIN_WAIT: Duration = Duration::from_secs(3 * 60);
 
 /// How long one connection attempt may take: librespot waits forever for an
 /// answer to its login, and R can't help until the attempt ends.
@@ -140,25 +136,17 @@ impl Controller {
         Ok(())
     }
 
-    /// Up to `LOGIN_WAIT`, or until R asks again: the page may have been closed,
-    /// and librespot would wait for it forever.
+    /// Given up on after a while, or when R asks again.
     async fn browser_login(&self) -> Result<String> {
         self.report(Connection::LoggingIn);
-        let login = keymaster_login();
-        tokio::pin!(login);
-        tokio::select! {
-            token = &mut login => return token,
-            _ = self.login_again.notified() => self.starting_over.store(true, Relaxed),
-            _ = tokio::time::sleep(LOGIN_WAIT) => {}
+        let login =
+            browser::log_in_for_a_while(KEYMASTER_ID, SESSION_REDIRECT, SESSION_SCOPES, &self.login_again).await;
+        match login.context("session login failed")? {
+            Login::Done(token) => return Ok(token.access_token),
+            Login::CalledOff => self.starting_over.store(true, Relaxed),
+            Login::Unanswered => {}
         }
-        // Only a connection ends its wait, and until then its port is taken.
-        loop {
-            let _ = std::net::TcpStream::connect(SESSION_ADDRESS);
-            tokio::select! {
-                _ = &mut login => return Err(anyhow!("no answer from the browser")),
-                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
-            }
-        }
+        Err(anyhow!("no answer from the browser"))
     }
 
     /// After a drop (network, sleep, server restart): a few attempts, then
@@ -400,13 +388,6 @@ impl Controller {
 }
 
 async fn keymaster_login() -> Result<String> {
-    let client = OAuthClientBuilder::new(KEYMASTER_ID, SESSION_REDIRECT, SESSION_SCOPES.to_vec())
-        .open_in_browser()
-        .build()
-        .context("building session OAuth client")?;
-    // It blocks its thread while it waits for the browser.
-    let tokio = tokio::runtime::Handle::current();
-    let login = tokio::task::spawn_blocking(move || tokio.block_on(client.get_access_token_async()));
-    let token = login.await?.context("session login failed")?;
-    Ok(token.access_token)
+    let token = browser::log_in(KEYMASTER_ID, SESSION_REDIRECT, SESSION_SCOPES).await;
+    Ok(token.context("session login failed")?.access_token)
 }

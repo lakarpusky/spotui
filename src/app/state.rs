@@ -39,6 +39,14 @@ pub enum LibraryMode {
     Albums,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebLogin {
+    Good,
+    Expired,
+    /// Waiting for the user there.
+    InBrowser,
+}
+
 impl LibraryMode {
     const ORDER: [Self; 3] = [Self::Playlists, Self::Artists, Self::Albums];
 
@@ -774,6 +782,8 @@ pub struct AppState {
     pub retried: bool,
     pub deck: Deck,
     pub connection: Connection,
+    /// The Web API's login, apart from the stream's.
+    pub web_login: WebLogin,
     /// When R last went out.
     pub reconnected_at: Option<Instant>,
     /// Songs keep failing though the connection looks fine.
@@ -893,6 +903,7 @@ impl AppState {
             playing_name: None,
             deck: Deck::Empty,
             connection: Connection::Online,
+            web_login: WebLogin::Good,
             reconnected_at: None,
             stream_failing: false,
             resume_on_reconnect: false,
@@ -1044,8 +1055,13 @@ impl AppState {
         None
     }
 
-    /// A fresh connection can help, and none is on its way.
+    /// R can help: the Web API login was refused, or the stream needs it.
     pub fn needs_reconnect(&self) -> bool {
+        self.web_login != WebLogin::Good || self.stream_needs_reconnect()
+    }
+
+    /// A fresh connection can help, and none is on its way.
+    pub fn stream_needs_reconnect(&self) -> bool {
         match self.connection {
             Connection::Online => self.stream_failing,
             Connection::Reconnecting | Connection::NoSound => false,
