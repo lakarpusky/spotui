@@ -98,7 +98,11 @@ remove song:<name> in:<playlist>   out of one of your own playlists
 go:artist / go:album   open the artist or album of the song under the cursor (Esc comes back to it)
 refresh         load again what the active panel couldn't load, or pick up changes made
                 to your playlists and Liked Songs in other apps (every 30 s at most)
-settings        shuffle, repeat, library width and audio quality, on a page (Esc closes it)
+settings        shuffle, repeat, library width, audio quality and both views' layouts, on a page
+                (Esc closes it)
+view:list       a track list with the artist under each title; an artist page's cards one per row
+view:compact    one line per song, without the artist (track lists)
+view:grid       an artist page's cards side by side (the default there)
 vol <0-100>     set volume
 play / pause
 shuffle / repeat

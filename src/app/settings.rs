@@ -24,6 +24,16 @@ impl Quality {
     }
 }
 
+/// How the main panel lays out what it shows (`:view:…`). A track list is a
+/// list or compact (a line per song, no artist); an artist page a grid or a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewMode {
+    List,
+    Grid,
+    Compact,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -33,11 +43,21 @@ pub struct Settings {
     pub repeat: RepeatMode,
     pub lib_width: u16,
     pub quality: Quality,
+    pub track_view: ViewMode,
+    pub artist_view: ViewMode,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 100, shuffle: false, repeat: RepeatMode::Off, lib_width: 26, quality: Quality::default() }
+        Self {
+            volume: 100,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            lib_width: 26,
+            quality: Quality::default(),
+            track_view: ViewMode::List,
+            artist_view: ViewMode::Grid,
+        }
     }
 }
 
@@ -46,6 +66,12 @@ impl Settings {
     pub fn in_range(mut self) -> Self {
         self.volume = self.volume.min(100);
         self.lib_width = fit_width(self.lib_width.into());
+        if self.track_view == ViewMode::Grid {
+            self.track_view = ViewMode::List;
+        }
+        if self.artist_view == ViewMode::Compact {
+            self.artist_view = ViewMode::Grid;
+        }
         self
     }
 }
@@ -61,10 +87,13 @@ pub enum Row {
     Repeat,
     LibraryWidth,
     Quality,
+    TrackView,
+    ArtistView,
 }
 
 impl Row {
-    pub const ALL: [Self; 4] = [Self::Shuffle, Self::Repeat, Self::LibraryWidth, Self::Quality];
+    pub const ALL: [Self; 6] =
+        [Self::Shuffle, Self::Repeat, Self::LibraryWidth, Self::Quality, Self::TrackView, Self::ArtistView];
 }
 
 pub struct SettingsPage {

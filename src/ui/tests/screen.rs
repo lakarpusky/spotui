@@ -3,7 +3,7 @@
 use super::{screen, screen_sized};
 use crate::app::model::{Cover, Loadable, Release, ReleaseKind, SearchCategory, SearchResults, Track};
 use crate::app::ports::Page;
-use crate::app::settings::SettingsPage;
+use crate::app::settings::{SettingsPage, ViewMode};
 use crate::app::state::{ArtistPage, Overlay, View};
 use crate::app::{reduce, Action, AppState};
 
@@ -67,7 +67,8 @@ fn with_everything_loaded() -> Vec<AppState> {
         s.cover_cache.insert("cover".into(), Cover { side: 1, pixels: vec![(1, 2, 3)], from_disk: false });
     }
     let mut page = ArtistPage::new("spotify:artist:x".into(), "x".into());
-    page.add_releases(None, Page { items: vec![release; 30], offset: 0, total: 30, skipped: 0 });
+    let releases = vec![release; 30];
+    page.add_releases(None, Page { items: releases.clone(), offset: 0, total: 30, skipped: 0 });
     page.selected = 29;
     views[1].view = View::Artist(page);
     views[2].overlay = Overlay::Search {
@@ -80,5 +81,16 @@ fn with_everything_loaded() -> Vec<AppState> {
         loading_more: true,
     };
     views[3].confirm = Some(("p".into(), "Press Enter again to delete it, or Esc to cancel.".into()));
+    // The other layout of each: compact songs, and an artist page as a list.
+    let mut compact = AppState::new();
+    compact.tracks.absorb(Page { items: views[0].tracks.items.clone(), offset: 0, total: 30, skipped: 0 });
+    compact.track_view = ViewMode::Compact;
+    let mut rows = AppState::new();
+    let mut page = ArtistPage::new("spotify:artist:x".into(), "x".into());
+    page.add_releases(None, Page { items: releases, offset: 0, total: 30, skipped: 0 });
+    page.selected = 29;
+    rows.view = View::Artist(page);
+    rows.artist_view = ViewMode::List;
+    views.extend([compact, rows]);
     views
 }

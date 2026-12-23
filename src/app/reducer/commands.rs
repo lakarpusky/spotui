@@ -74,6 +74,7 @@ pub(super) fn submit_command(state: &mut AppState) -> Vec<Effect> {
         "refresh" => refresh_command(state),
         "add" => add_command(state, &parts[1..].join(" ")),
         cmd if cmd == "go" || cmd.starts_with("go:") => go_command(state, &line),
+        cmd if cmd == "view" || cmd.starts_with("view:") => view_command(state, &line),
         cmd @ ("like" | "save" | "follow") => {
             if parts.len() > 1 {
                 set_error(state, format!("Usage: :{cmd} (no arguments)"));
@@ -86,6 +87,25 @@ pub(super) fn submit_command(state: &mut AppState) -> Vec<Effect> {
             vec![]
         }
     }
+}
+
+/// `:view:list` / `:view:compact` on a track list, `:view:grid` / `:view:list`
+/// on an artist page.
+fn view_command(state: &mut AppState, line: &str) -> Vec<Effect> {
+    let view = match line.strip_prefix("view:") {
+        Some("grid") => ViewMode::Grid,
+        Some("list") => ViewMode::List,
+        Some("compact") => ViewMode::Compact,
+        _ => return fail(state, "Usage: :view:list, :view:grid or :view:compact"),
+    };
+    match (&state.view, view) {
+        (View::Tracks, ViewMode::List | ViewMode::Compact) => state.track_view = view,
+        (View::Artist(_), ViewMode::List | ViewMode::Grid) => state.artist_view = view,
+        (_, ViewMode::Grid) => return fail(state, ":view:grid is only available on an artist page."),
+        (_, ViewMode::Compact) => return fail(state, ":view:compact is only available inside a playlist or album."),
+        (View::Settings(_), ViewMode::List) => return fail(state, "The settings have no list view."),
+    }
+    vec![]
 }
 
 /// Between two `:refresh`.

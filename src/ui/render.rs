@@ -9,7 +9,7 @@ use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::model::{Connection, Cover, Loadable, Release, RepeatMode, SearchCategory, SearchResults};
-use crate::app::settings::{Quality, Row, SettingsPage};
+use crate::app::settings::{Quality, Row, SettingsPage, ViewMode};
 use crate::app::state::{ArtistPage, LibraryMode, Overlay, Paged, Pane, View};
 use crate::app::AppState;
 
@@ -332,6 +332,16 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
                 ];
                 ("Audio quality", rates)
             }
+            Row::TrackView => {
+                let is = |view| state.track_view == view;
+                let views = vec![choice("list", is(ViewMode::List)), dot(), choice("compact", is(ViewMode::Compact))];
+                ("Track view", views)
+            }
+            Row::ArtistView => {
+                let is = |view| state.artist_view == view;
+                let views = vec![choice("grid", is(ViewMode::Grid)), dot(), choice("list", is(ViewMode::List))];
+                ("Artist view", views)
+            }
         };
         let cursor = state.focus == Pane::Tracks && i == page.selected;
         let style = if cursor { theme::selected() } else { theme::white() };
@@ -346,8 +356,11 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
 /// The track list with its column header.
 fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usize) {
     let focused = state.focus == Pane::Tracks;
+    // The artist goes under the title, unless compact.
+    let with_artist = state.track_view != ViewMode::Compact;
+    let row_h = if with_artist { 2 } else { 1 };
     // Below the column header and its rule.
-    let visible = list_area.height.saturating_sub(2) as usize;
+    let visible = (list_area.height.saturating_sub(2) as usize / row_h).max(1);
     let filter = state.tracks_filter.as_str();
     let hits = state.tracks.matching(filter);
     let at = hits.iter().position(|&i| i == state.tracks.selected).unwrap_or(0);
@@ -359,17 +372,16 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
     let time_w = 6;
     let rest = w.saturating_sub(num_w + time_w);
     // Even columns; the title takes what doesn't divide.
-    let (album_w, artist_w) = (rest / 3, rest / 3);
-    let title_w = rest - album_w - artist_w;
+    let album_w = rest / 2;
+    let title_w = rest - album_w;
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(Span::styled(
         format!(
-            "{}{}{}{}{}",
+            "{}{}{}{}",
             cell("#", num_w),
             column("TITLE", title_w),
             column("ALBUM", album_w),
-            column("ARTIST", artist_w),
             rcell("TIME", time_w),
         ),
         theme::dim(),
@@ -381,24 +393,32 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
         let t = &state.tracks.items[i];
         let is_playing = Some(t.uri.as_str()) == playing;
         let is_sel = focused && i == state.tracks.selected;
-        let style = if is_playing {
-            theme::playing()
-        } else if is_sel {
-            theme::selected()
-        } else {
-            theme::white()
+        // The cursor's row lights up. The current song has a green title, and its
+        // number turns into ▶ while it sounds.
+        let text = if is_sel { theme::lit_row() } else { theme::white() };
+        let text = if t.playable { text } else { text.patch(theme::dim()) };
+        let title_style = if is_playing { text.fg(theme::GREEN) } else { text };
+        let sounding = is_playing && state.playback.is_playing;
+        let num = if sounding || (is_sel && t.playable) { "▶".to_string() } else { format!("{}", n + 1) };
+        let num_style = match (is_sel, is_playing) {
+            (true, _) => text,
+            (false, true) => theme::green(),
+            (false, false) => theme::dim(),
         };
-        let style = if t.playable { style } else { style.patch(theme::dim()) };
-        let num = if is_playing { "▶".to_string() } else { format!("{}", n + 1) };
-        let num_style = if is_playing || is_sel { style } else { theme::dim() };
-        let row = format!(
-            "{}{}{}{}",
-            column(&t.title, title_w),
-            column(or_placeholder(&t.album), album_w),
-            column(or_placeholder(&t.artist_line()), artist_w),
-            rcell(&fmt_duration(t.duration), time_w),
-        );
-        lines.push(Line::from(vec![Span::styled(cell(&num, num_w), num_style), Span::styled(row, style)]));
+        let time_style = if is_sel && t.playable { text.fg(theme::ROW_TIME) } else { text.patch(theme::dim()) };
+        lines.push(Line::from(vec![
+            Span::styled(cell(&num, num_w), num_style),
+            Span::styled(column(&t.title, title_w), title_style),
+            Span::styled(column(or_placeholder(&t.album), album_w), text),
+            Span::styled(rcell(&fmt_duration(t.duration), time_w), time_style),
+        ]));
+        if with_artist {
+            // Dimmed on every row; only the cursor's ground shows under it.
+            let artist_style = text.fg(theme::FAINT);
+            // Padded to the end, so a highlight covers both lines alike.
+            let artist = cell(&column(or_placeholder(&t.artist_line()), title_w), w.saturating_sub(num_w));
+            lines.push(Line::from(vec![Span::styled(cell("", num_w), num_style), Span::styled(artist, artist_style)]));
+        }
     }
 
     if state.tracks.loading {
@@ -440,9 +460,12 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
     let focused = state.focus == Pane::Tracks;
     let playing = state.playback.track.as_ref();
     let w = area.width as usize;
-    let cols = grid_cols(w);
+    // As a list: the same cards, one per row, at full width.
+    let list = state.artist_view == ViewMode::List;
+    let cols = if list { 1 } else { grid_cols(w) };
     *cols_out = cols as u16;
-    let text_w = CARD_W.min(w).saturating_sub(COVER_COLS as usize + 1);
+    let card_w = if list { w } else { CARD_W.min(w) };
+    let text_w = card_w.saturating_sub(COVER_COLS as usize + 1);
     let (cover_w, cover_h) = (COVER_COLS as usize, COVER_ROWS as usize);
     let gap = " ".repeat(CARD_GAP);
     let blank_cover = Style::default().bg(Color::Rgb(32, 32, 32));

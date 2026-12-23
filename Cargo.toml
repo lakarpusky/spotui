@@ -1,6 +1,6 @@
 [package]
 name = "spotui"
-version = "0.21.33"
+version = "0.22.0"
 edition = "2021"
 description = "A commander-style terminal Spotify client"
 repository = "https://github.com/lakarpusky/spotui"

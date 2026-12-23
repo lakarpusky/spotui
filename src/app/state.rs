@@ -11,7 +11,7 @@ use super::model::{
     SearchResults, Track, Uri, LIKED_URI,
 };
 use super::ports::Page;
-use super::settings::{Quality, Settings, SettingsPage};
+use super::settings::{Quality, Settings, SettingsPage, ViewMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
@@ -672,6 +672,8 @@ pub struct AppState {
     /// The library pane's width (columns), resizable.
     pub lib_width: u16,
     pub quality: Quality,
+    pub track_view: ViewMode,
+    pub artist_view: ViewMode,
     /// Cards per row as last drawn (`Action::ArtistColumns`).
     pub artist_cols: u16,
 
@@ -813,6 +815,8 @@ impl AppState {
             lib_filters: Default::default(),
             lib_width: 26,
             quality: Quality::default(),
+            track_view: ViewMode::List,
+            artist_view: ViewMode::Grid,
             artist_cols: 1,
             playlists: Paged::default(),
             recheck: None,
@@ -886,6 +890,8 @@ impl AppState {
         state.playback.repeat = settings.repeat;
         state.lib_width = settings.lib_width;
         state.quality = settings.quality;
+        state.track_view = settings.track_view;
+        state.artist_view = settings.artist_view;
         state
     }
 
@@ -897,6 +903,8 @@ impl AppState {
             repeat: self.playback.repeat,
             lib_width: self.lib_width,
             quality: self.quality,
+            track_view: self.track_view,
+            artist_view: self.artist_view,
         }
     }
 

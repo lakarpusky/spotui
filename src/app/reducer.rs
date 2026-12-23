@@ -18,7 +18,7 @@ use super::filter::{plain, shows};
 use super::lookup::{self, Added, Listed, Lookup, Request};
 use super::model::{self, Connection, Loadable, RepeatMode, SearchResults, Track, Uri};
 use super::ports::{LengthPage, Page};
-use super::settings::{fit_width, Row, SettingsPage};
+use super::settings::{fit_width, Row, SettingsPage, ViewMode};
 use super::state::{
     step, AppState, ArtistPage, Background, CachedTracks, Deck, LibraryMode, Overlay, Paged, Pane, Recheck, Typing,
     Update, View,

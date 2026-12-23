@@ -1,6 +1,8 @@
 //! The `:` command line: `:new`, and names that look like filters.
 
+use super::artist_page::{on_artist_page, release};
 use super::*;
+use crate::app::settings::ViewMode;
 
 #[test]
 fn a_new_playlist_joins_the_library_under_liked_songs_at_no_cost() {
@@ -37,4 +39,18 @@ fn player_commands_do_what_their_keys_do() {
     command(&mut s, "shuffle");
     let next = s.shuffle_order[1];
     assert_eq!(s.queue[0].uri, track(next).uri, "the next song shown is the one that plays");
+}
+
+#[test]
+fn each_view_takes_its_own_layouts_and_keeps_them() {
+    let mut s = state_with(3, 3, 0);
+    command(&mut s, "view:compact");
+    command(&mut s, "view:grid");
+    assert_eq!(s.settings().track_view, ViewMode::Compact, "no grid of songs");
+
+    let mut s = on_artist_page(vec![release("a", model::ReleaseKind::Album)], 1);
+    command(&mut s, "view:list");
+    command(&mut s, "view:compact");
+    assert_eq!(s.settings().artist_view, ViewMode::List, "no compact artist page");
+    assert_eq!(s.settings().track_view, ViewMode::List, "each keeps its own");
 }

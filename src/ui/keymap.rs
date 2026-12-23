@@ -5,6 +5,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::model::SearchCategory;
+use crate::app::settings::ViewMode;
 use crate::app::state::{Overlay, Pane, View};
 use crate::app::{Action, AppState};
 
@@ -67,7 +68,12 @@ fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
 
 /// Left/right belong to the page shown instead of seeking.
 fn takes_across(state: &AppState) -> bool {
-    state.focus == Pane::Tracks && matches!(state.view, View::Artist(_) | View::Settings(_))
+    let across = match state.view {
+        View::Artist(_) => state.artist_view == ViewMode::Grid,
+        View::Settings(_) => true,
+        View::Tracks => false,
+    };
+    state.focus == Pane::Tracks && across
 }
 
 fn search_keys(key: KeyEvent, category: SearchCategory) -> Option<Action> {

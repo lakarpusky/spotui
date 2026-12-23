@@ -284,6 +284,12 @@ pub(super) fn change_setting(state: &mut AppState, row: Row, delta: i32) -> Vec<
         }
         Row::LibraryWidth => state.lib_width = fit_width(i32::from(state.lib_width) + 2 * delta),
         Row::Quality => state.quality = state.quality.other(),
+        Row::TrackView => {
+            state.track_view = if state.track_view == ViewMode::List { ViewMode::Compact } else { ViewMode::List };
+        }
+        Row::ArtistView => {
+            state.artist_view = if state.artist_view == ViewMode::Grid { ViewMode::List } else { ViewMode::Grid };
+        }
     }
     vec![]
 }
