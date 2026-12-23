@@ -3,6 +3,10 @@ name = "spotui"
 version = "0.21.33"
 edition = "2021"
 description = "A commander-style terminal Spotify client"
+repository = "https://github.com/lakarpusky/spotui"
+license = "MIT"
+# What the newest dependency (and `File::try_lock`) asks for.
+rust-version = "1.89"
 
 [dependencies]
 # Core (always)

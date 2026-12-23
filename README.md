@@ -220,6 +220,10 @@ hold only the fields used, so Spotify dropping a field doesn't break us.
 **Swapping the backend** is implementing two traits (`SpotifyApi`, `Player`);
 nothing in `app/` changes.
 
+## License
+
+[MIT](LICENSE)
+
 ---
 
 Made w/ Claude - Opus 5.6
