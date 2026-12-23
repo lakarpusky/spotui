@@ -742,6 +742,8 @@ pub struct AppState {
     pub checking: HashSet<Uri>,
     /// When `:refresh` last went out: it's allowed every 30 s.
     pub refreshed_at: Option<Instant>,
+    /// Quit was asked for while a library change was on its way.
+    pub quitting: Option<Instant>,
     pub should_quit: bool,
 }
 
@@ -808,6 +810,7 @@ impl AppState {
             saved: HashMap::new(),
             checking: HashSet::new(),
             refreshed_at: None,
+            quitting: None,
             should_quit: false,
         }
     }

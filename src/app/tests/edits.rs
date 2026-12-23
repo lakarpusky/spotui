@@ -761,3 +761,24 @@ fn g_doesnt_bring_back_the_playing_song_once_removed() {
     let kept = s.track_cache.peek(model::LIKED_URI).expect("Liked Songs in memory");
     assert!(kept.items.iter().all(|t| t.uri != track(49).uri));
 }
+
+#[test]
+fn quitting_waits_for_a_change_on_its_way_but_not_for_long() {
+    let quits = |then: fn(&mut AppState)| {
+        let mut s = in_playlist(&[]);
+        command(&mut s, "like");
+        command(&mut s, "q");
+        reduce(&mut s, Action::Tick);
+        assert!(!s.should_quit, "the like would be lost");
+        then(&mut s);
+        reduce(&mut s, Action::Tick);
+        s.should_quit
+    };
+    assert!(quits(|s| drop(reduce(s, Action::Edited(Edit::Like(track(1)))))), "it went through");
+    assert!(quits(|s| drop(reduce(s, Action::Quit))), "asked twice");
+    assert!(quits(|s| s.quitting = s.quitting.map(|t| t - Duration::from_secs(5))), "no answer");
+
+    let mut s = in_playlist(&[]);
+    reduce(&mut s, Action::Quit);
+    assert!(s.should_quit, "nothing to wait for");
+}

@@ -41,6 +41,9 @@ const ARTIST_PAGES_CAP: usize = 16;
 /// Tracks that may fail to load in a row before playback stops.
 const MAX_FAILED_IN_ROW: u8 = 3;
 
+/// How long quitting waits for a library change on its way.
+const QUIT_WAIT: Duration = Duration::from_secs(5);
+
 pub(super) fn set_error(state: &mut AppState, msg: String) {
     let msg = if msg.trim().is_empty() { "Something went wrong, and Spotify gave no details.".into() } else { msg };
     state.last_error = Some(msg);
@@ -441,6 +444,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 state.last_error = None;
                 state.notice = None;
             }
+            if state.quitting.is_some_and(|since| !state.changing || since.elapsed() >= QUIT_WAIT) {
+                state.should_quit = true;
+            }
             let mut fx = due_search(state);
             if let Some((_, list)) = state.page_due.take_if(|(due, _)| Instant::now() >= *due) {
                 // Not for another list the keys have moved to since.
@@ -489,10 +495,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             set_error(state, msg);
             vec![]
         }
-        Quit => {
-            state.should_quit = true;
-            vec![]
-        }
+        Quit => quit(state),
     }
 }
 
@@ -1611,10 +1614,7 @@ fn submit_command(state: &mut AppState) -> Vec<Effect> {
         }
         "shuffle" => reduce(state, Action::ToggleShuffle),
         "repeat" => reduce(state, Action::CycleRepeat),
-        "quit" | "q" => {
-            state.should_quit = true;
-            vec![]
-        }
+        "quit" | "q" => quit(state),
         "remove" => {
             let fx = remove_command(state, &parts[1..].join(" "), confirmed);
             if state.confirm.is_some() {
@@ -1990,6 +1990,18 @@ fn change_refused(state: &mut AppState) -> Option<&'static str> {
 fn send_change(state: &mut AppState, change: Effect) -> Vec<Effect> {
     state.changing = true;
     vec![change]
+}
+
+/// At once, unless a library change is on its way: that would be lost. Asked
+/// again, it doesn't wait.
+fn quit(state: &mut AppState) -> Vec<Effect> {
+    if state.changing && state.quitting.is_none() {
+        state.quitting = Some(Instant::now());
+        set_notice(state, "…", "Finishing your last change. Press Ctrl+C to quit now.".into());
+    } else {
+        state.should_quit = true;
+    }
+    vec![]
 }
 
 fn fail(state: &mut AppState, msg: &str) -> Vec<Effect> {
