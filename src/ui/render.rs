@@ -507,13 +507,11 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
             }
 
             let on = playing.is_some_and(|p| !r.name.is_empty() && p.album == r.name);
-            let (title_st, meta_st) = if on {
-                (theme::playing(), theme::playing())
-            } else if focused && selected {
-                (theme::selected(), theme::selected())
-            } else {
-                (theme::white(), theme::dim())
-            };
+            // As a track row: the cursor lights the ground, what's playing has a
+            // green title, and the second line stays dim.
+            let text = if focused && selected { theme::lit_row() } else { theme::white() };
+            let title_st = if on { text.fg(theme::GREEN) } else { text };
+            let meta_st = text.fg(theme::DIM);
             let title = if on { format!("▶ {}", r.name) } else { r.name.clone() };
             let meta = match r.year {
                 Some(y) => format!("{y} · {}", release_type(r)),

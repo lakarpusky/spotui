@@ -45,9 +45,6 @@ pub fn selected() -> Style {
 pub fn lit_row() -> Style {
     Style::default().fg(ROW_FG).bg(ROW_BG)
 }
-pub fn playing() -> Style {
-    Style::default().fg(Color::Rgb(91, 255, 91)).bg(SEL_BG)
-}
 pub fn border(focused: bool) -> Style {
     Style::default().fg(if focused { GREEN } else { BORDER })
 }
