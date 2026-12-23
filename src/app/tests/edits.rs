@@ -777,6 +777,7 @@ fn quitting_waits_for_a_change_on_its_way_but_not_for_long() {
     };
     assert!(quits(|s| drop(reduce(s, Action::Edited(Edit::Like(track(1)))))), "it went through");
     assert!(quits(|s| drop(reduce(s, Action::Quit))), "asked twice");
+    assert!(!quits(|s| drop(reduce(s, Action::Terminate))), "a signal isn't asking twice");
     assert!(quits(|s| s.quitting = s.quitting.map(|t| t - Duration::from_secs(5))), "no answer");
 
     let mut s = in_playlist(&[]);

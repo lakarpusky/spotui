@@ -508,7 +508,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             set_error(state, msg);
             vec![]
         }
-        Quit => quit(state),
+        // Unlike a second Ctrl+C, another one from the system doesn't cut the wait short.
+        Terminate if state.quitting.is_some() => vec![],
+        Quit | Terminate => quit(state),
     }
 }
 

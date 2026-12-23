@@ -52,6 +52,22 @@ fn wait_label(secs: u64) -> String {
     }
 }
 
+/// A `kill` or a closed window quits as Ctrl+C does, so the terminal is given
+/// back and a library change on its way still finishes.
+#[cfg(unix)]
+fn quit_on_signals(tx: &UnboundedSender<Action>) -> std::io::Result<()> {
+    use tokio::signal::unix::{signal, SignalKind};
+    for kind in [SignalKind::terminate(), SignalKind::hangup()] {
+        let (mut signals, tx) = (signal(kind)?, tx.clone());
+        tokio::spawn(async move {
+            while signals.recv().await.is_some() {
+                let _ = tx.send(Action::Terminate);
+            }
+        });
+    }
+    Ok(())
+}
+
 pub struct Runtime {
     state: AppState,
     api: Arc<dyn SpotifyApi>,
@@ -85,6 +101,8 @@ impl Runtime {
             self.spawn(effect);
         }
 
+        #[cfg(unix)]
+        quit_on_signals(&self.tx)?;
         let mut events = EventStream::new();
         let mut tick = time::interval(TICK);
 
@@ -94,10 +112,13 @@ impl Runtime {
         // Time spent waiting since the last key. Drawing doesn't count, so a
         // paste reads as one even when the screen is slow.
         let mut waited = Duration::ZERO;
+        // Why the screen or the keys stopped working (a closed window). Nothing
+        // more is read or drawn, but a library change on its way still finishes.
+        let mut lost: Option<std::io::Error> = None;
         loop {
             let idle = time::Instant::now();
             tokio::select! {
-                maybe_event = events.next() => {
+                maybe_event = events.next(), if lost.is_none() => {
                     waited += idle.elapsed();
                     match maybe_event {
                         Some(Ok(Event::Key(key))) => {
@@ -112,7 +133,8 @@ impl Runtime {
                             }
                         }
                         Some(Ok(Event::Resize(_, _))) => {}
-                        Some(Err(_)) | None => break,
+                        Some(Err(e)) => lost = Some(e),
+                        None => lost = Some(std::io::ErrorKind::UnexpectedEof.into()),
                         _ => {}
                     }
                 }
@@ -120,12 +142,16 @@ impl Runtime {
                     waited += idle.elapsed();
                     // A browser login prints its URL over the screen; repaint it all.
                     if matches!(action, Action::Connection(_)) {
-                        terminal.clear()?;
+                        // A screen that can't be cleared can't be drawn: seen below.
+                        let _ = terminal.clear();
                     }
                     self.apply(action).await
                 }
                 _ = tick.tick() => {
                     waited += idle.elapsed();
+                    if lost.is_some() {
+                        self.apply(Action::Terminate).await;
+                    }
                     self.apply(Action::Tick).await;
                     self.save_settings();
                 }
@@ -134,11 +160,18 @@ impl Runtime {
             if self.state.should_quit {
                 break;
             }
-            terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports))?;
-            self.sync_columns().await;
+            if lost.is_none() {
+                match terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports)) {
+                    Ok(_) => self.sync_columns().await,
+                    Err(e) => lost = Some(e),
+                }
+            }
         }
         self.save_settings();
-        Ok(())
+        lost.map_or(Ok(()), |e| {
+            tracing::warn!(%e, "lost the terminal");
+            Err(e.into())
+        })
     }
 
     /// On each tick rather than each change, so a held volume key writes a few

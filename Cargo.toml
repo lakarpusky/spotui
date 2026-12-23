@@ -1,12 +1,12 @@
 [package]
 name = "spotui"
-version = "0.21.27"
+version = "0.21.28"
 edition = "2021"
 description = "A commander-style terminal Spotify client"
 
 [dependencies]
 # Core (always)
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 ratatui = "0.29"
 crossterm = { version = "0.28", features = ["event-stream"] }
 futures-util = "0.3"

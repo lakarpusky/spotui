@@ -60,6 +60,8 @@ fn main() -> Result<()> {
     tokio.shutdown_timeout(QUIT_WAIT);
 
     restore_terminal();
+    // Its drop only shows the cursor again, and panics saying so if the window is gone.
+    std::mem::forget(terminal);
     result
 }
 

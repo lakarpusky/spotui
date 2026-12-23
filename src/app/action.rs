@@ -111,6 +111,8 @@ pub enum Action {
     CheckedSaved(Uri, Option<bool>),
 
     Quit,
+    /// The system or a closed window asks to quit.
+    Terminate,
 }
 
 impl Effect {
