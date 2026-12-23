@@ -6,6 +6,7 @@
 //! back. Web API calls are paced by `gate::RateGate` at the HTTP layer; this
 //! file marks background effects for it and retries short rate limits.
 
+use std::future::Future;
 use std::io::Stdout;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -27,6 +28,9 @@ use crate::app::state::Overlay;
 use crate::app::{bootstrap_effects, reduce, Action, AppState, Effect};
 use crate::gate::{retrying, OnRetry, RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, ON_RETRY, UPDATE};
 use crate::ui::{keymap, render};
+
+#[cfg(test)]
+mod tests;
 
 const TICK: Duration = Duration::from_millis(250);
 
@@ -245,57 +249,68 @@ impl Runtime {
         };
 
         let task = BACKGROUND.scope(background, async move {
-            let mut backoff = 2u64;
-            let mut retries = 0;
-            loop {
-                // A crash in here counts as a failure, or what waits for the
-                // answer would wait for good.
+            // A crash in there counts as a failure, or what waits for the
+            // answer would wait for good.
+            let call = || async {
                 let run = AssertUnwindSafe(dispatch(&effect, &api, &player)).catch_unwind().await;
-                let mut outcome = run.unwrap_or_else(|_| {
+                run.unwrap_or_else(|_| {
                     Err(PortError::Other("Something went wrong inside spotui. The details are in its log.".into()))
-                });
-                if let Err(PortError::RateLimited { retry_after }) = outcome {
-                    // Spotify's Retry-After when it sends one, else our backoff.
-                    let wait = retry_after.unwrap_or(backoff);
-                    gate.penalize(wait).await;
-                    // Spotify's guidance: a few retries, then treat it as failed.
-                    if retries < MAX_RETRIES && wait <= MAX_RETRY_WAIT {
-                        retries += 1;
-                        backoff *= 2;
-                        retrying(&PortError::RateLimited { retry_after }, retries as usize, MAX_RETRIES as usize);
-                        time::sleep(jitter()).await;
-                        continue;
-                    }
-                    // One the user asked for says so instead (`UpdateTracks`).
-                    if matches!(effect, Effect::FetchPlaylistLengths { .. }) {
-                        // The lane stays parked on this job: nothing more is
-                        // fetched in the background this session.
-                        tracing::warn!(?effect, "background call dropped after rate limits");
-                        return;
-                    }
-                    outcome = Err(PortError::Other(format!(
-                        "Spotify is limiting how often spotui can call it. Try again in {}.",
-                        wait_label(wait)
-                    )));
+                })
+            };
+            let Some(outcome) = wait_out_limits(&effect, &gate, call).await else { return };
+            let action = match outcome {
+                Ok(action) => action,
+                Err(e) => {
+                    tracing::warn!(?effect, %e, "port call failed");
+                    let said = e.explain(effect.doing());
+                    Some(Action::PortFailed(effect, said))
                 }
-                let action = match outcome {
-                    Ok(action) => action,
-                    Err(e) => {
-                        tracing::warn!(?effect, %e, "port call failed");
-                        let said = e.explain(effect.doing());
-                        Some(Action::PortFailed(effect, said))
-                    }
-                };
-                if told.load(Ordering::Relaxed) {
-                    let _ = tx.send(Action::Retrying(id, None));
-                }
-                if let Some(action) = action {
-                    let _ = tx.send(action);
-                }
-                return;
+            };
+            if told.load(Ordering::Relaxed) {
+                let _ = tx.send(Action::Retrying(id, None));
+            }
+            if let Some(action) = action {
+                let _ = tx.send(action);
             }
         });
         tokio::spawn(ON_RETRY.scope(tell, task));
+    }
+}
+
+/// Run `call` for `effect`, trying again after a short rate limit. `None` when
+/// a background job gives up without a word.
+async fn wait_out_limits<F, Fut>(effect: &Effect, gate: &RateGate, mut call: F) -> Option<Outcome>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Outcome>,
+{
+    let mut backoff = 2u64;
+    let mut retries = 0;
+    loop {
+        let outcome = call().await;
+        let Err(PortError::RateLimited { retry_after }) = outcome else { return Some(outcome) };
+        // Spotify's Retry-After when it sends one, else our backoff.
+        let wait = retry_after.unwrap_or(backoff);
+        gate.penalize(wait).await;
+        // Spotify's guidance: a few retries, then treat it as failed.
+        if retries < MAX_RETRIES && wait <= MAX_RETRY_WAIT {
+            retries += 1;
+            backoff *= 2;
+            retrying(&PortError::RateLimited { retry_after }, retries as usize, MAX_RETRIES as usize);
+            time::sleep(jitter()).await;
+            continue;
+        }
+        // One the user asked for says so instead (`UpdateTracks`).
+        if matches!(effect, Effect::FetchPlaylistLengths { .. }) {
+            // The lane stays parked on this job: nothing more is fetched in the
+            // background this session.
+            tracing::warn!(?effect, "background call dropped after rate limits");
+            return None;
+        }
+        return Some(Err(PortError::Other(format!(
+            "Spotify is limiting how often spotui can call it. Try again in {}.",
+            wait_label(wait)
+        ))));
     }
 }
 

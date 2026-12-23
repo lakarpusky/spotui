@@ -88,7 +88,7 @@ async fn reuse_or_login(client_id: &str, vault: &Vault) -> Result<(OAuthToken, b
     // A refresh keeps the scopes of the login it came from, so a new scope
     // needs a browser login once.
     if let Some(refresh) = vault.refresh_token(WEB_SCOPES) {
-        match refresh_token(&http_client(), client_id, &refresh).await {
+        match refresh_token(&http_client(), TOKEN_URL, client_id, &refresh).await {
             Ok(tok) => {
                 log_refreshed(&refresh, &tok);
                 return Ok((tok, false));
@@ -139,9 +139,9 @@ fn no_network(e: reqwest::Error) -> PortError {
 
 /// Our own call, not librespot's: that one has no timeout, and can't tell a
 /// refused login from no network.
-async fn refresh_token(http: &Client, client_id: &str, refresh: &str) -> PortResult<OAuthToken> {
+async fn refresh_token(http: &Client, url: &str, client_id: &str, refresh: &str) -> PortResult<OAuthToken> {
     let form = [("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", client_id)];
-    let resp = http.post(TOKEN_URL).form(&form).send().await.map_err(no_network)?;
+    let resp = http.post(url).form(&form).send().await.map_err(no_network)?;
     let status = resp.status();
     read_refresh(status, &resp.text().await.map_err(no_network)?, refresh)
 }
@@ -200,6 +200,10 @@ pub struct WebAuth {
     /// Paces every call (shared with the runtime, which applies 429 backoff).
     gate: Arc<RateGate>,
     disk: DiskCache,
+    /// Spotify's addresses and our waits; tests answer in its place.
+    api_base: String,
+    token_url: String,
+    server_retries: [Duration; 3],
 }
 
 impl Drop for WebAuth {
@@ -325,7 +329,19 @@ impl WebAuth {
             calls: Default::default(),
             gate,
             disk: DiskCache::open(&dir.join("cache")),
+            api_base: API_BASE.into(),
+            token_url: TOKEN_URL.into(),
+            server_retries: SERVER_RETRIES,
         }
+    }
+
+    /// Ask `server` instead of Spotify, with no wait before another try.
+    #[cfg(test)]
+    pub(super) fn answered_by(mut self, server: &str) -> Self {
+        self.api_base = server.into();
+        self.token_url = format!("{server}/token");
+        self.server_retries = [Duration::ZERO; 3];
+        self
     }
 
     /// Tally the call, logging the session's totals every 25 calls, so the
@@ -461,7 +477,7 @@ impl WebAuth {
         query: &[(&str, String)],
         body: Option<serde_json::Value>,
     ) -> PortResult<serde_json::Value> {
-        let url = format!("{API_BASE}{path}");
+        let url = format!("{}{path}", self.api_base);
         let endpoint = endpoint(path);
         if let Some(left) = self.blocked_for(&endpoint) {
             tracing::debug!(endpoint, "skipped: blocked by Spotify");
@@ -470,7 +486,7 @@ impl WebAuth {
         self.refresh_if_due().await;
         self.count(&endpoint);
         tracing::debug!(%method, endpoint, "web api call");
-        let (mut refreshed, mut waits) = (false, SERVER_RETRIES.iter());
+        let (mut refreshed, mut waits) = (false, self.server_retries.iter());
         loop {
             self.gate.wait().await;
             let token = self.token.read().await.clone();
@@ -496,7 +512,7 @@ impl WebAuth {
             if let Some(&wait) = again.then(|| waits.next()).flatten() {
                 tracing::warn!(path, status = status.as_u16(), ?wait, "server error, trying again");
                 let failed = PortError::Http { status: status.as_u16(), message: String::new() };
-                retrying(&failed, SERVER_RETRIES.len() - waits.len(), SERVER_RETRIES.len());
+                retrying(&failed, self.server_retries.len() - waits.len(), self.server_retries.len());
                 self.count(&endpoint);
                 tokio::time::sleep(wait).await;
                 continue;
@@ -553,7 +569,7 @@ impl WebAuth {
     /// Hold `refreshing` while it runs.
     async fn refresh(&self) -> PortResult<()> {
         let refresh = self.refresh_token.read().await.clone();
-        let tok = refresh_token(&self.http, &self.client_id, &refresh)
+        let tok = refresh_token(&self.http, &self.token_url, &self.client_id, &refresh)
             .await
             .inspect_err(|e| self.log_refusal(e, &refresh))?;
         log_refreshed(&refresh, &tok);
