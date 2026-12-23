@@ -38,6 +38,17 @@ fn named_songs(names: &[&str]) -> model::SearchResults {
 }
 
 #[test]
+fn a_song_played_from_search_keeps_no_loading_state_of_the_last_list() {
+    let mut s = state_with(3, 10, 0);
+    s.tracks.loading = true;
+    search_for(&mut s, "ab");
+    reduce(&mut s, loaded_search("ab", model::SearchCategory::Songs, 0, songs(50..51), 1));
+    reduce(&mut s, Action::ActivateSelection);
+    assert_eq!(s.active_context.as_deref(), Some("spotui:search"));
+    assert!(!s.tracks.loading && !s.tracks.failed, "it would never clear");
+}
+
+#[test]
 fn closing_a_failed_search_clears_its_error() {
     let mut s = AppState::new();
     search_for(&mut s, "ab");

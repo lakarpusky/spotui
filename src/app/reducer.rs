@@ -1230,10 +1230,10 @@ fn activate(state: &mut AppState) -> Vec<Effect> {
                     state.search_query = Some(query);
                     state.back.clear();
                     remember(state, false);
-                    state.tracks.items = tracks.clone();
-                    state.tracks.total = tracks.len() as u32;
-                    state.tracks.selected = selected;
                     state.tracks_duration = tracks.iter().map(|t| t.duration).sum();
+                    // A new list: nothing of the last one's loading state.
+                    let total = tracks.len() as u32;
+                    state.tracks = Paged { items: tracks, total, selected, ..Default::default() };
                     state.active_context = Some("spotui:search".into());
                     state.tracks_filter.clear();
                     state.overlay = Overlay::None;
