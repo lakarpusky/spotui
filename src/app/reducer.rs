@@ -547,7 +547,7 @@ fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Track>) -> Vec<Effect> 
     let mut fx = if for_view { find_song(state) } else { vec![] };
     if for_queue && state.pending_advance {
         state.pending_advance = false;
-        fx.extend(advance(state));
+        fx.extend(next_in_queue(state));
     }
     fx
 }
@@ -924,7 +924,6 @@ fn play_list(state: &mut AppState, context: Uri, list: Paged<Track>, back: Vec<U
     state.playing_name = state.context_name(&context);
     state.playing_context = Some(context.clone());
     state.play_queue = list;
-    state.pending_advance = false;
     if state.playback.shuffle {
         rebuild_shuffle_order(state);
     }
@@ -935,6 +934,8 @@ fn play_list(state: &mut AppState, context: Uri, list: Paged<Track>, back: Vec<U
 fn play_at(state: &mut AppState, context: Uri, at: usize) -> Vec<Effect> {
     let Some(t) = state.play_queue.items.get(at).cloned() else { return vec![] };
     state.play_queue.selected = at;
+    // A page still on its way for `n` mustn't move on from here.
+    state.pending_advance = false;
     start_track(state, context, t)
 }
 
@@ -1081,6 +1082,13 @@ fn advance(state: &mut AppState) -> Vec<Effect> {
             return start_track(state, ctx, t);
         }
     }
+    next_in_queue(state)
+}
+
+/// The song after this one, whatever the repeat mode says about this one: the
+/// next page first if it isn't here yet.
+fn next_in_queue(state: &mut AppState) -> Vec<Effect> {
+    let Some(ctx) = state.playing_context.clone() else { return vec![] };
     if let Some(turn) = turn_at(state, 1) {
         return play_turn(state, ctx, turn);
     }

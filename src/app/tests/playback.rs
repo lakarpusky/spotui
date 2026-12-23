@@ -530,6 +530,24 @@ fn failures_with_songs_played_between_dont_stop_playback() {
 }
 
 #[test]
+fn previous_calls_off_a_next_waiting_for_its_page() {
+    let mut s = state_with(3, 10, 2);
+    assert_eq!(fetched_tracks_at(&reduce(&mut s, Action::Next)), Some(3));
+    reduce(&mut s, Action::Previous);
+    let next = page_at((3..6).map(track).collect(), 10, 3);
+    assert_eq!(played(&reduce(&mut s, Action::LoadedTracks(CTX.into(), next))), None);
+}
+
+#[test]
+fn next_past_the_loaded_songs_moves_on_under_repeat_one() {
+    let mut s = state_with(3, 10, 2);
+    s.playback.repeat = RepeatMode::Track;
+    reduce(&mut s, Action::Next);
+    let next = page_at((3..6).map(track).collect(), 10, 3);
+    assert_eq!(played(&reduce(&mut s, Action::LoadedTracks(CTX.into(), next))), Some("spotify:track:3"));
+}
+
+#[test]
 fn a_song_ending_as_n_is_pressed_doesnt_skip_the_next_one() {
     let mut s = state_with(3, 3, 0);
     s.playback.is_playing = true;
