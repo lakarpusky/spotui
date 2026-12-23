@@ -710,6 +710,9 @@ pub struct AppState {
     pub quality: Quality,
     pub track_view: ViewMode,
     pub artist_view: ViewMode,
+    /// The track list's columns that can be hidden (`:col`).
+    pub album_column: bool,
+    pub time_column: bool,
     /// Cards per row as last drawn (`Action::ArtistColumns`).
     pub artist_cols: u16,
 
@@ -855,6 +858,8 @@ impl AppState {
             quality: Quality::default(),
             track_view: ViewMode::List,
             artist_view: ViewMode::Grid,
+            album_column: true,
+            time_column: true,
             artist_cols: 1,
             playlists: Paged::default(),
             recheck: None,
@@ -931,6 +936,8 @@ impl AppState {
         state.quality = settings.quality;
         state.track_view = settings.track_view;
         state.artist_view = settings.artist_view;
+        state.album_column = settings.album_column;
+        state.time_column = settings.time_column;
         state
     }
 
@@ -944,6 +951,8 @@ impl AppState {
             quality: self.quality,
             track_view: self.track_view,
             artist_view: self.artist_view,
+            album_column: self.album_column,
+            time_column: self.time_column,
         }
     }
 

@@ -45,6 +45,8 @@ pub struct Settings {
     pub quality: Quality,
     pub track_view: ViewMode,
     pub artist_view: ViewMode,
+    pub album_column: bool,
+    pub time_column: bool,
 }
 
 impl Default for Settings {
@@ -57,6 +59,8 @@ impl Default for Settings {
             quality: Quality::default(),
             track_view: ViewMode::List,
             artist_view: ViewMode::Grid,
+            album_column: true,
+            time_column: true,
         }
     }
 }
@@ -89,11 +93,21 @@ pub enum Row {
     Quality,
     TrackView,
     ArtistView,
+    AlbumColumn,
+    TimeColumn,
 }
 
 impl Row {
-    pub const ALL: [Self; 6] =
-        [Self::Shuffle, Self::Repeat, Self::LibraryWidth, Self::Quality, Self::TrackView, Self::ArtistView];
+    pub const ALL: [Self; 8] = [
+        Self::Shuffle,
+        Self::Repeat,
+        Self::LibraryWidth,
+        Self::Quality,
+        Self::TrackView,
+        Self::ArtistView,
+        Self::AlbumColumn,
+        Self::TimeColumn,
+    ];
 }
 
 pub struct SettingsPage {

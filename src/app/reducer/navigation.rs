@@ -304,6 +304,8 @@ pub(super) fn change_setting(state: &mut AppState, row: Row, delta: i32) -> Vec<
         Row::ArtistView => {
             state.artist_view = if state.artist_view == ViewMode::Grid { ViewMode::List } else { ViewMode::Grid };
         }
+        Row::AlbumColumn => state.album_column = !state.album_column,
+        Row::TimeColumn => state.time_column = !state.time_column,
     }
     vec![]
 }

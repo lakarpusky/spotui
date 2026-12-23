@@ -304,6 +304,7 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
     const NAME_W: usize = 17;
     let choice = |text: &'static str, on: bool| Span::styled(text, if on { theme::green() } else { theme::dim() });
     let dot = || Span::styled(" · ", theme::dim());
+    let shown = |on: bool| vec![choice("shown", on), dot(), choice("hidden", !on)];
     let rows = Row::ALL.iter().enumerate().map(|(i, row)| {
         let (name, value) = match row {
             Row::Shuffle => {
@@ -342,6 +343,8 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
                 let views = vec![choice("grid", is(ViewMode::Grid)), dot(), choice("list", is(ViewMode::List))];
                 ("Artist view", views)
             }
+            Row::AlbumColumn => ("Album column", shown(state.album_column)),
+            Row::TimeColumn => ("Time column", shown(state.time_column)),
         };
         let cursor = state.focus == Pane::Tracks && i == page.selected;
         let style = if cursor { theme::selected() } else { theme::white() };
@@ -369,21 +372,16 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
 
     let w = list_area.width as usize;
     let num_w = 4;
-    let time_w = 6;
+    let time_w = if state.time_column { 6 } else { 0 };
     let rest = w.saturating_sub(num_w + time_w);
-    // Even columns; the title takes what doesn't divide.
-    let album_w = rest / 2;
+    // Even columns; the title takes what doesn't divide, and a hidden one's room.
+    let album_w = if state.album_column { rest / 2 } else { 0 };
     let title_w = rest - album_w;
+    let timed = |text: &str| if state.time_column { rcell(text, time_w) } else { String::new() };
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(Span::styled(
-        format!(
-            "{}{}{}{}",
-            cell("#", num_w),
-            column("TITLE", title_w),
-            column("ALBUM", album_w),
-            rcell("TIME", time_w),
-        ),
+        format!("{}{}{}{}", cell("#", num_w), column("TITLE", title_w), column("ALBUM", album_w), timed("TIME"),),
         theme::dim(),
     )));
     lines.push(Line::from(Span::styled("─".repeat(w), theme::dim())));
@@ -410,7 +408,7 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
             Span::styled(cell(&num, num_w), num_style),
             Span::styled(column(&t.title, title_w), title_style),
             Span::styled(column(or_placeholder(&t.album), album_w), text),
-            Span::styled(rcell(&fmt_duration(t.duration), time_w), time_style),
+            Span::styled(timed(&fmt_duration(t.duration)), time_style),
         ]));
         if with_artist {
             // Dimmed on every row; only the cursor's ground shows under it.

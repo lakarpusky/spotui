@@ -55,7 +55,7 @@ fn what_changes_is_what_gets_saved() {
     assert_eq!(s.settings(), Settings { volume: 40, ..Default::default() });
     reduce(&mut s, Action::VolumeBy(-5));
     command(&mut s, "settings");
-    for change in [1, -1, 1, 1, 1, 1] {
+    for change in [1, -1, 1, 1, 1, 1, 1, 1] {
         reduce(&mut s, Action::MoveAcross(change));
         reduce(&mut s, Action::MoveSelection(1));
     }
@@ -67,6 +67,8 @@ fn what_changes_is_what_gets_saved() {
         quality: Quality::Kbps320,
         track_view: ViewMode::Compact,
         artist_view: ViewMode::List,
+        album_column: false,
+        time_column: false,
     };
     assert_eq!(s.settings(), saved);
 }

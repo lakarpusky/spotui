@@ -85,6 +85,8 @@ fn with_everything_loaded() -> Vec<AppState> {
     let mut compact = AppState::new();
     compact.tracks.absorb(Page { items: views[0].tracks.items.clone(), offset: 0, total: 30, skipped: 0 });
     compact.track_view = ViewMode::Compact;
+    compact.album_column = false;
+    compact.time_column = false;
     let mut rows = AppState::new();
     let mut page = ArtistPage::new("spotify:artist:x".into(), "x".into());
     page.add_releases(None, Page { items: releases, offset: 0, total: 30, skipped: 0 });

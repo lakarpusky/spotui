@@ -76,6 +76,7 @@ pub(super) fn submit_command(state: &mut AppState) -> Vec<Effect> {
         cmd if cmd == "go" || cmd.starts_with("go:") => go_command(state, &line),
         cmd if cmd == "view" || cmd.starts_with("view:") => view_command(state, &line),
         cmd if cmd == "sort" || cmd.starts_with("sort:") => sort_command(state, &line),
+        cmd if cmd == "col" || cmd.starts_with("col:") => column_command(state, &line),
         cmd @ ("like" | "save" | "follow") => {
             if parts.len() > 1 {
                 set_error(state, format!("Usage: :{cmd} (no arguments)"));
@@ -107,6 +108,19 @@ fn view_command(state: &mut AppState, line: &str) -> Vec<Effect> {
         (View::Settings(_), ViewMode::List) => return fail(state, "The settings have no list view."),
     }
     vec![]
+}
+
+/// `:col:album` / `:col:time`: hide that column of the track list, or show it.
+fn column_command(state: &mut AppState, line: &str) -> Vec<Effect> {
+    let row = match line.strip_prefix("col:") {
+        Some("album") => Row::AlbumColumn,
+        Some("time") => Row::TimeColumn,
+        _ => return fail(state, "Usage: :col:album or :col:time"),
+    };
+    if !matches!(state.view, View::Tracks) {
+        return fail(state, ":col is only available inside a playlist or album.");
+    }
+    change_setting(state, row, 1)
 }
 
 /// `:sort:title|album|artist|time` on a track list, `:sort:title|year` on an
