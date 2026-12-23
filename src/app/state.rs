@@ -12,7 +12,7 @@ use super::model::{
     SearchResults, Track, Uri, LIKED_URI,
 };
 use super::ports::Page;
-use super::settings::{Quality, Settings, SettingsPage, ViewMode};
+use super::settings::{CoverEra, Quality, Settings, SettingsPage, ViewMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
@@ -710,6 +710,7 @@ pub struct AppState {
     pub quality: Quality,
     pub track_view: ViewMode,
     pub artist_view: ViewMode,
+    pub cover_era: CoverEra,
     /// The track list's columns that can be hidden (`:col`).
     pub album_column: bool,
     pub time_column: bool,
@@ -858,6 +859,7 @@ impl AppState {
             quality: Quality::default(),
             track_view: ViewMode::List,
             artist_view: ViewMode::Grid,
+            cover_era: CoverEra::default(),
             album_column: true,
             time_column: true,
             artist_cols: 1,
@@ -938,6 +940,7 @@ impl AppState {
         state.artist_view = settings.artist_view;
         state.album_column = settings.album_column;
         state.time_column = settings.time_column;
+        state.cover_era = settings.cover_era;
         state
     }
 
@@ -953,6 +956,7 @@ impl AppState {
             artist_view: self.artist_view,
             album_column: self.album_column,
             time_column: self.time_column,
+            cover_era: self.cover_era,
         }
     }
 

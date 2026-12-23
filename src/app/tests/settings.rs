@@ -1,7 +1,7 @@
 //! The settings page (`:settings`): the list behind it must stay untouched.
 
 use super::*;
-use crate::app::settings::{Quality, Settings, ViewMode};
+use crate::app::settings::{CoverEra, Quality, Settings, ViewMode};
 
 #[test]
 fn keys_and_commands_on_the_page_never_reach_the_list_behind_it() {
@@ -55,7 +55,7 @@ fn what_changes_is_what_gets_saved() {
     assert_eq!(s.settings(), Settings { volume: 40, ..Default::default() });
     reduce(&mut s, Action::VolumeBy(-5));
     command(&mut s, "settings");
-    for change in [1, -1, 1, 1, 1, 1, 1, 1] {
+    for change in [1, -1, 1, 1, 1, 1, 1, 1, 1] {
         reduce(&mut s, Action::MoveAcross(change));
         reduce(&mut s, Action::MoveSelection(1));
     }
@@ -69,6 +69,7 @@ fn what_changes_is_what_gets_saved() {
         artist_view: ViewMode::List,
         album_column: false,
         time_column: false,
+        cover_era: CoverEra::Semi,
     };
     assert_eq!(s.settings(), saved);
 }

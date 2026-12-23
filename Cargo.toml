@@ -1,6 +1,6 @@
 [package]
 name = "spotui"
-version = "0.24.0"
+version = "0.25.0"
 edition = "2021"
 description = "A commander-style terminal Spotify client"
 repository = "https://github.com/lakarpusky/spotui"
@@ -34,6 +34,7 @@ keyring = { version = "3", features = ["apple-native", "sync-secret-service", "c
 # Pin vergen to avoid the librespot 0.8.0 build-script conflict
 # (two incompatible vergen_lib versions otherwise get pulled in).
 vergen = "=9.0.6"
+ratatui-image = { version = "=8.1.1", default-features = false, features = ["crossterm"] }
 
 [profile.release]
 lto = true

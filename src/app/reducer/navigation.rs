@@ -306,6 +306,7 @@ pub(super) fn change_setting(state: &mut AppState, row: Row, delta: i32) -> Vec<
         }
         Row::AlbumColumn => state.album_column = !state.album_column,
         Row::TimeColumn => state.time_column = !state.time_column,
+        Row::CoverEra => state.cover_era = state.cover_era.step(delta),
     }
     vec![]
 }

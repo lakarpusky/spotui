@@ -27,6 +27,7 @@ use crate::app::settings::Settings;
 use crate::app::state::Overlay;
 use crate::app::{bootstrap_effects, reduce, Action, AppState, Effect};
 use crate::gate::{retrying, OnRetry, RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, ON_RETRY, UPDATE};
+use crate::ui::covers::Covers;
 use crate::ui::{keymap, render};
 
 #[cfg(test)]
@@ -108,6 +109,8 @@ impl Runtime {
 
         #[cfg(unix)]
         quit_on_signals(&self.tx)?;
+        // Before the events: it reads the terminal's answers itself.
+        self.viewports.covers = Covers::query();
         let mut events = EventStream::new();
         let mut tick = time::interval(TICK);
 
@@ -149,6 +152,7 @@ impl Runtime {
                     if matches!(action, Action::Connection(_)) {
                         // A screen that can't be cleared can't be drawn: seen below.
                         let _ = terminal.clear();
+                        self.viewports.covers.resend();
                     }
                     self.apply(action).await
                 }

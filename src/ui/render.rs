@@ -8,11 +8,12 @@ use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::model::{Connection, Cover, Loadable, Release, RepeatMode, SearchCategory, SearchResults};
-use crate::app::settings::{Quality, Row, SettingsPage, ViewMode};
+use crate::app::model::{Connection, Cover, Loadable, Release, RepeatMode, SearchCategory, SearchResults, Uri};
+use crate::app::settings::{CoverEra, Quality, Row, SettingsPage, ViewMode};
 use crate::app::state::{ArtistPage, LibraryMode, Overlay, Paged, Pane, View};
 use crate::app::AppState;
 
+use super::covers::Covers;
 use super::labels::{
     album_info, catalog_label, empty_filter_label, filter_label, list_name, play_modes, playlist_info, release_type,
 };
@@ -83,16 +84,24 @@ const COVER_COLS: u16 = 6;
 /// The reusable "media row": a square cover aligned bottom-left, with its text
 /// lines stacked at the bottom to its right. Used for both the queue entry and
 /// the now-playing song block.
-fn media_row(f: &mut Frame, area: Rect, cover: Option<&Cover>, rows: &[(String, Style)]) {
+fn media_row(
+    f: &mut Frame,
+    area: Rect,
+    cover: Option<(&Uri, &Cover)>,
+    era: CoverEra,
+    covers: &mut Covers,
+    rows: &[(String, Style)],
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
     let ch = COVER_ROWS.min(area.height);
     let cw = if cover.is_some() { COVER_COLS.min(area.width) } else { 0 };
 
-    if let (Some(cover), true) = (cover, cw >= 2) {
+    if let (Some((url, cover)), true) = (cover, cw >= 2) {
         let cover_area = Rect { x: area.x, y: area.bottom() - ch, width: cw, height: ch };
-        let lines: Vec<Line> = cover_lines(cover, cw as usize, ch as usize).into_iter().map(Line::from).collect();
+        let art = covers.lines(url, cover, era, cw as usize, ch as usize);
+        let lines: Vec<Line> = art.into_iter().map(Line::from).collect();
         f.render_widget(Paragraph::new(lines), cover_area);
     }
 
@@ -290,17 +299,17 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
     let np_area = parts[1];
 
     match &state.view {
-        View::Artist(page) => artist_page(f, list_area, state, page, &mut view.artist, &mut view.artist_cols),
+        View::Artist(page) => artist_page(f, list_area, state, page, view),
         View::Tracks => track_list(f, list_area, state, &mut view.tracks),
-        View::Settings(page) => settings_page(f, list_area, state, page),
+        View::Settings(page) => settings_page(f, list_area, state, page, view.covers.images()),
     }
-    now_playing_bar(f, np_area, state);
+    now_playing_bar(f, np_area, state, &mut view.covers);
     list_area
 }
 
 /// One row per setting, in two groups: its name, then its value, or every
 /// choice with the current one in green.
-fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPage) {
+fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPage, images: bool) {
     const NAME_W: usize = 17;
     let choice = |text: &'static str, on: bool| Span::styled(text, if on { theme::green() } else { theme::dim() });
     let dot = || Span::styled(" · ", theme::dim());
@@ -357,6 +366,20 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
             }
             Row::AlbumColumn => ("Album column", shown(state.album_column)),
             Row::TimeColumn => ("Time column", shown(state.time_column)),
+            Row::CoverEra => {
+                let is = |era| state.cover_era == era;
+                let mut eras = vec![
+                    choice("1985", is(CoverEra::Pixeled)),
+                    dot(),
+                    choice("1995", is(CoverEra::Semi)),
+                    dot(),
+                    choice("today", is(CoverEra::Clear)),
+                ];
+                if !images {
+                    eras.push(Span::styled("      this terminal shows blocks", theme::dim()));
+                }
+                ("Cover era", eras)
+            }
         };
         let cursor = state.focus == Pane::Tracks && i == page.selected;
         let text = if cursor { theme::lit_row() } else { theme::white() };
@@ -475,14 +498,14 @@ fn grid_cols(width: usize) -> usize {
 }
 
 /// Reports its column count, which the reducer's up/down needs.
-fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, offset: &mut usize, cols_out: &mut u16) {
+fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, view: &mut Viewports) {
     let focused = state.focus == Pane::Tracks;
     let playing = state.playback.track.as_ref();
     let w = area.width as usize;
     // As a list: the same cards, one per row, at full width.
     let list = state.artist_view == ViewMode::List;
     let cols = if list { 1 } else { grid_cols(w) };
-    *cols_out = cols as u16;
+    view.artist_cols = cols as u16;
     let card_w = if list { w } else { CARD_W.min(w) };
     let text_w = card_w.saturating_sub(COVER_COLS as usize + 1);
     let (cover_w, cover_h) = (COVER_COLS as usize, COVER_ROWS as usize);
@@ -518,8 +541,8 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
                 None => release_type(r).to_string(),
             };
 
-            let art = match r.cover_url.as_deref().and_then(|u| state.cover_cache.get(u)) {
-                Some(cover) => cover_lines(cover, cover_w, cover_h),
+            let art = match r.cover_url.as_deref().and_then(|u| state.cover_cache.get_key_value(u)) {
+                Some((url, cover)) => view.covers.lines(url, cover, state.cover_era, cover_w, cover_h),
                 None => vec![vec![Span::styled(" ".repeat(cover_w), blank_cover)]; cover_h],
             };
             let text = [(title, title_st), (meta, meta_st)];
@@ -549,10 +572,10 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, o
     }
 
     let visible = area.height as usize;
-    let mut start = scroll(offset, sel_bottom, lines.len(), visible);
+    let mut start = scroll(&mut view.artist, sel_bottom, lines.len(), visible);
     if start > sel_top {
         start = sel_top;
-        *offset = start;
+        view.artist = start;
     }
     let lines: Vec<Line> = lines.into_iter().skip(start).take(visible).collect();
     f.render_widget(Paragraph::new(lines), area);
@@ -577,33 +600,13 @@ fn toast(f: &mut Frame, area: Rect, icon: &str, msg: &str, style: Style) {
     f.render_widget(Paragraph::new(lines), rect);
 }
 
-/// Render a square cover as half-block rows: each cell packs two vertical
-/// pixels (fg = upper, bg = lower) via nearest-neighbour sampling.
-fn cover_lines(cover: &Cover, cols: usize, rows: usize) -> Vec<Vec<Span<'static>>> {
-    let side = cover.side as usize;
-    let th = rows * 2;
-    let at = |tx: usize, ty: usize| -> Color {
-        let sx = (tx * side / cols).min(side.saturating_sub(1));
-        let sy = (ty * side / th).min(side.saturating_sub(1));
-        let (r, g, b) = cover.pixels.get(sy * side + sx).copied().unwrap_or((0, 0, 0));
-        Color::Rgb(r, g, b)
-    };
-    (0..rows)
-        .map(|row| {
-            (0..cols)
-                .map(|col| Span::styled("▀", Style::default().fg(at(col, row * 2)).bg(at(col, row * 2 + 1))))
-                .collect()
-        })
-        .collect()
-}
-
-fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
+fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Covers) {
     let block = Block::default().borders(Borders::TOP).border_style(theme::border(false));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
     let track = state.playback.track.as_ref();
-    let cover = track.and_then(|t| t.cover_url.as_deref()).and_then(|u| state.cover_cache.get(u));
+    let cover = track.and_then(|t| t.cover_url.as_deref()).and_then(|u| state.cover_cache.get_key_value(u));
 
     let (title, artist) = match track {
         Some(t) => (t.title.clone(), t.artist_line()),
@@ -620,7 +623,7 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState) {
         .constraints([Constraint::Length(left_w), Constraint::Min(12)])
         .split(inner);
 
-    media_row(f, cols[0], cover, &song);
+    media_row(f, cols[0], cover, state.cover_era, covers, &song);
 
     let right = cols[1];
     let rw = right.width as usize;
@@ -834,6 +837,8 @@ pub struct Viewports {
     /// Cards per row on the artist page, as last drawn.
     artist_cols: u16,
     search: usize,
+    /// What the terminal can draw, and the images it holds.
+    pub covers: Covers,
 }
 
 impl Viewports {

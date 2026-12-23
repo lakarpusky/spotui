@@ -34,6 +34,26 @@ pub enum ViewMode {
     Compact,
 }
 
+/// The look of cover art: half-blocks, a coarse image, or the image as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CoverEra {
+    #[default]
+    Pixeled,
+    Semi,
+    Clear,
+}
+
+impl CoverEra {
+    const ORDER: [Self; 3] = [Self::Pixeled, Self::Semi, Self::Clear];
+
+    /// The era `dir` steps away, wrapping.
+    pub fn step(self, dir: i32) -> Self {
+        let i = Self::ORDER.iter().position(|era| *era == self).unwrap_or(0) as i32;
+        Self::ORDER[(i + dir).rem_euclid(3) as usize]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -47,6 +67,7 @@ pub struct Settings {
     pub artist_view: ViewMode,
     pub album_column: bool,
     pub time_column: bool,
+    pub cover_era: CoverEra,
 }
 
 impl Default for Settings {
@@ -61,6 +82,7 @@ impl Default for Settings {
             artist_view: ViewMode::Grid,
             album_column: true,
             time_column: true,
+            cover_era: CoverEra::default(),
         }
     }
 }
@@ -95,10 +117,11 @@ pub enum Row {
     ArtistView,
     AlbumColumn,
     TimeColumn,
+    CoverEra,
 }
 
 impl Row {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Shuffle,
         Self::Repeat,
         Self::Quality,
@@ -107,6 +130,7 @@ impl Row {
         Self::ArtistView,
         Self::AlbumColumn,
         Self::TimeColumn,
+        Self::CoverEra,
     ];
 }
 
