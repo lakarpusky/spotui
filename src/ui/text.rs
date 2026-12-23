@@ -115,6 +115,27 @@ pub fn truncate(s: &str, max: usize) -> String {
     out
 }
 
+/// The end of `s` in at most `max` columns, starting with `…` when cut, so what
+/// is being typed stays in sight.
+pub fn truncate_start(s: &str, max: usize) -> String {
+    if s.width() <= max {
+        return s.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut used = 0;
+    let mut from = s.len();
+    for (i, c) in s.char_indices().rev() {
+        used += c.width().unwrap_or(0);
+        if used > max - 1 {
+            break;
+        }
+        from = i;
+    }
+    format!("…{}", &s[from..])
+}
+
 /// A long span in words-ish form: "2h 41m", "45m", "<1m".
 pub fn fmt_length(d: Duration) -> String {
     let mins = d.as_secs() / 60;

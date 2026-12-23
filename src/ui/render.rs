@@ -17,7 +17,7 @@ use super::covers::Covers;
 use super::labels::{
     album_info, catalog_label, empty_filter_label, filter_label, list_name, play_modes, playlist_info, release_type,
 };
-use super::text::{cell, column, fmt_duration, or_placeholder, rcell, scroll, truncate, wrap};
+use super::text::{cell, column, fmt_duration, or_placeholder, rcell, scroll, truncate, truncate_start, wrap};
 
 use super::theme;
 
@@ -954,9 +954,11 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usiz
 
 fn command_line(f: &mut Frame, area: Rect, input: &str) {
     f.render_widget(Clear, area);
+    // Room for ": " and the cursor.
+    let shown = truncate_start(input, usize::from(area.width).saturating_sub(3));
     let line = Line::from(vec![
         Span::styled(": ", theme::green_bold()),
-        Span::styled(input.to_string(), theme::white()),
+        Span::styled(shown, theme::white()),
         Span::styled("▊", theme::green()),
     ]);
     f.render_widget(Paragraph::new(line), area);
