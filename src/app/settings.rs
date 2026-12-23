@@ -89,8 +89,8 @@ pub fn fit_width(width: i32) -> u16 {
 pub enum Row {
     Shuffle,
     Repeat,
-    LibraryWidth,
     Quality,
+    LibraryWidth,
     TrackView,
     ArtistView,
     AlbumColumn,
@@ -101,8 +101,8 @@ impl Row {
     pub const ALL: [Self; 8] = [
         Self::Shuffle,
         Self::Repeat,
-        Self::LibraryWidth,
         Self::Quality,
+        Self::LibraryWidth,
         Self::TrackView,
         Self::ArtistView,
         Self::AlbumColumn,

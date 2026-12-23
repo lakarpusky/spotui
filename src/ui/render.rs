@@ -2,7 +2,7 @@
 //! is its own small function so the layout stays readable.
 
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use ratatui::Frame;
@@ -298,18 +298,26 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
     list_area
 }
 
-/// One row per setting: its name, then its value, or every choice with the
-/// current one in green.
+/// One row per setting, in two groups: its name, then its value, or every
+/// choice with the current one in green.
 fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPage) {
     const NAME_W: usize = 17;
     let choice = |text: &'static str, on: bool| Span::styled(text, if on { theme::green() } else { theme::dim() });
     let dot = || Span::styled(" · ", theme::dim());
     let shown = |on: bool| vec![choice("shown", on), dot(), choice("hidden", !on)];
-    let rows = Row::ALL.iter().enumerate().map(|(i, row)| {
+    let heading = |text: &'static str| Line::from(Span::styled(text, theme::white().add_modifier(Modifier::BOLD)));
+    let mut lines = vec![Line::from("")];
+    let mut cursor_line = 0;
+    for (i, row) in Row::ALL.iter().enumerate() {
+        match row {
+            Row::Shuffle => lines.push(heading("Playback")),
+            Row::LibraryWidth => lines.extend([Line::from(""), heading("Layout")]),
+            _ => {}
+        }
         let (name, value) = match row {
             Row::Shuffle => {
                 let on = state.playback.shuffle;
-                ("Shuffle", vec![choice(if on { "on" } else { "off" }, on)])
+                ("Shuffle", vec![choice("on", on), dot(), choice("off", !on)])
             }
             Row::Repeat => {
                 let is = |mode| state.playback.repeat == mode;
@@ -322,7 +330,10 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
                 ];
                 ("Repeat", modes)
             }
-            Row::LibraryWidth => ("Library width", vec![Span::styled(state.lib_width.to_string(), theme::green())]),
+            Row::LibraryWidth => {
+                let width = Span::styled(state.lib_width.to_string(), theme::green());
+                ("Library width", vec![Span::styled("‹ ", theme::dim()), width, Span::styled(" ›", theme::dim())])
+            }
             Row::Quality => {
                 let is = |quality| state.quality == quality;
                 let rates = vec![
@@ -330,6 +341,7 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
                     dot(),
                     choice("320", is(Quality::Kbps320)),
                     Span::styled(" kbps", theme::dim()),
+                    Span::styled("      from the next start", theme::dim()),
                 ];
                 ("Audio quality", rates)
             }
@@ -347,13 +359,22 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
             Row::TimeColumn => ("Time column", shown(state.time_column)),
         };
         let cursor = state.focus == Pane::Tracks && i == page.selected;
-        let style = if cursor { theme::selected() } else { theme::white() };
-        let mut spans = vec![Span::styled(cell(name, NAME_W), style)];
+        let text = if cursor { theme::lit_row() } else { theme::white() };
+        let mut spans = vec![Span::styled(format!("  {}", cell(name, NAME_W)), text)];
         spans.extend(value);
-        Line::from(spans)
-    });
-    let lines: Vec<Line> = std::iter::once(Line::from("")).chain(rows).collect();
-    f.render_widget(Paragraph::new(lines), area);
+        if cursor {
+            // The same ground as a track row's, to the end of the line.
+            spans.iter_mut().for_each(|span| span.style = span.style.bg(theme::ROW_BG));
+            let used: usize = spans.iter().map(|span| span.width()).sum();
+            spans.push(Span::styled(cell("", (area.width as usize).saturating_sub(used)), text));
+            cursor_line = lines.len();
+        }
+        lines.push(Line::from(spans));
+    }
+    lines.extend([Line::from(""), Line::from(Span::styled("↑↓ pick · ←→ change · Esc close", theme::dim()))]);
+    // A short screen scrolls to keep the cursor's row on it.
+    let scrolled = (cursor_line + 1).saturating_sub(area.height as usize) as u16;
+    f.render_widget(Paragraph::new(lines).scroll((scrolled, 0)), area);
 }
 
 /// The track list with its column header.
