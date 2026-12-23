@@ -540,6 +540,16 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         // The background lane's failures are never shown.
         PortFailed(Effect::FetchPlaylistLengths { uri, offset }, _) => playlist_length_page(state, uri, offset, None),
+        Retrying(id, said) => {
+            state.retrying.retain(|(call, _)| *call != id);
+            if let Some(said) = said {
+                // Newer than whatever is up.
+                state.last_error = None;
+                state.notice = None;
+                state.retrying.push((id, said));
+            }
+            vec![]
+        }
         PortFailed(effect, msg) => {
             request_failed(state, &effect);
             set_error(state, msg);

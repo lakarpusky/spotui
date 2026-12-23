@@ -10,6 +10,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::app::ports::PortError;
+
 /// Minimum time between any two calls.
 const SPACING: Duration = Duration::from_millis(300);
 /// Background calls wait until the user's own calls have been quiet this long.
@@ -39,13 +41,27 @@ pub const LENGTHS: Pace = Pace { budget: BUDGET, apart: SPACING };
 /// together, and none on top of a busy half minute.
 pub const UPDATE: Pace = Pace { budget: 5, apart: Duration::from_secs(6) };
 
+/// Told of each new try of a call: what failed, which try, out of how many.
+pub type OnRetry = Box<dyn Fn(&PortError, usize, usize) + Send + Sync>;
+
 tokio::task_local! {
     /// Set by the runtime on each effect's task; `None` for the user's own.
     pub static BACKGROUND: Option<Pace>;
+    /// Set by the runtime, so a wait for another try doesn't go unexplained.
+    pub static ON_RETRY: OnRetry;
+}
+
+pub fn retrying(failed: &PortError, attempt: usize, of: usize) {
+    let _ = ON_RETRY.try_with(|tell| tell(failed, attempt, of));
 }
 
 fn background_pace() -> Option<Pace> {
     BACKGROUND.try_with(|b| *b).unwrap_or(None)
+}
+
+/// Whether the call being made is one nobody asked for.
+pub fn in_background() -> bool {
+    background_pace().is_some()
 }
 
 pub struct RateGate(tokio::sync::Mutex<GateState>);

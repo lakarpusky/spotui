@@ -773,6 +773,8 @@ pub struct AppState {
     pub last_sync: Instant,
 
     pub last_error: Option<String>,
+    /// What to say of each call being tried again, newest last.
+    pub retrying: Vec<(u64, String)>,
     /// When `last_error` or `notice` was set; hidden after `ERROR_TTL`.
     pub error_at: Instant,
     /// A confirmation (`:like` …): its action icon and text. An error replaces it.
@@ -861,6 +863,7 @@ impl AppState {
             playback: Playback { volume: 100, ..Default::default() },
             last_sync: Instant::now(),
             last_error: None,
+            retrying: Vec::new(),
             error_at: Instant::now(),
             notice: None,
             changing: false,

@@ -23,7 +23,7 @@ use serde::Deserialize;
 use tokio::sync::RwLock;
 
 use crate::app::ports::{PortError, PortResult};
-use crate::gate::RateGate;
+use crate::gate::{in_background, retrying, RateGate};
 
 use super::disk_cache::{DiskCache, Fresh};
 
@@ -56,6 +56,9 @@ pub async fn login(client_id: &str, gate: Arc<RateGate>, vault: Arc<Vault>) -> R
     keep_fresh(&auth);
     Ok(auth)
 }
+
+/// Waits before each new try of a read that got a server error.
+const SERVER_RETRIES: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(5), Duration::from_secs(7)];
 
 /// Refresh the Web API token this long before it expires, so no call ever
 /// meets an expired one.
@@ -166,8 +169,7 @@ pub(super) fn read_refresh(status: StatusCode, body: &str, refresh: &str) -> Por
         }
         return Err(PortError::Http { status: status.as_u16(), message: format!("status {} {why}", status.as_u16()) });
     }
-    let token: Token =
-        serde_json::from_str(body).map_err(|e| PortError::Other(format!("unreadable login reply: {e}")))?;
+    let token: Token = serde_json::from_str(body).map_err(|e| PortError::Unreadable(format!("login: {e}")))?;
     Ok(OAuthToken {
         access_token: token.access_token,
         refresh_token: token.refresh_token.filter(|t| !t.is_empty()).unwrap_or_else(|| refresh.to_string()),
@@ -225,7 +227,7 @@ pub(super) fn cache_key(path: &str, query: &[(&str, String)]) -> String {
 /// defaults cover both ways Spotify leaves one out.
 pub(super) fn parse<T: DeserializeOwned>(mut reply: serde_json::Value) -> PortResult<T> {
     drop_nulls(&mut reply);
-    serde_json::from_value(reply).map_err(|e| PortError::Network(format!("json parse error: {e}")))
+    serde_json::from_value(reply).map_err(|e| PortError::Unreadable(e.to_string()))
 }
 
 fn drop_nulls(v: &mut serde_json::Value) {
@@ -468,7 +470,8 @@ impl WebAuth {
         self.refresh_if_due().await;
         self.count(&endpoint);
         tracing::debug!(%method, endpoint, "web api call");
-        for attempt in 0..2u8 {
+        let (mut refreshed, mut waits) = (false, SERVER_RETRIES.iter());
+        loop {
             self.gate.wait().await;
             let token = self.token.read().await.clone();
             let mut rb = self.http.request(method.clone(), &url).query(query).bearer_auth(&token);
@@ -482,8 +485,20 @@ impl WebAuth {
             let resp = rb.send().await.map_err(no_network)?;
             let status = resp.status();
 
-            if status == StatusCode::UNAUTHORIZED && attempt == 0 {
+            if status == StatusCode::UNAUTHORIZED && !refreshed {
                 self.refresh_after(&token).await?;
+                refreshed = true;
+                continue;
+            }
+            // A read the user asked for is tried again. Never a write, which
+            // may have gone through: it would add or create twice.
+            let again = method == Method::GET && matches!(status.as_u16(), 500 | 502..=504) && !in_background();
+            if let Some(&wait) = again.then(|| waits.next()).flatten() {
+                tracing::warn!(path, status = status.as_u16(), ?wait, "server error, trying again");
+                let failed = PortError::Http { status: status.as_u16(), message: String::new() };
+                retrying(&failed, SERVER_RETRIES.len() - waits.len(), SERVER_RETRIES.len());
+                self.count(&endpoint);
+                tokio::time::sleep(wait).await;
                 continue;
             }
             if status == StatusCode::TOO_MANY_REQUESTS {
@@ -521,10 +536,9 @@ impl WebAuth {
             }
             return serde_json::from_str(&text).map_err(|e| {
                 tracing::warn!(path, %e, body = %clip(&text), "web api reply isn't json");
-                PortError::Network(format!("json parse error: {e}"))
+                PortError::Unreadable(e.to_string())
             });
         }
-        Err(PortError::Unauthorized)
     }
 
     /// `used` was refused. Another call may have replaced it meanwhile.

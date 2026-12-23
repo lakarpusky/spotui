@@ -99,6 +99,9 @@ pub enum Action {
     Tick,
     /// The effect that failed, and why.
     PortFailed(Effect, String),
+    /// A call is being tried again, and what to say; `None` once it's over. The
+    /// number tells the calls apart.
+    Retrying(u64, Option<String>),
     /// `:new` went through.
     CreatedPlaylist(Playlist),
     /// A library change went through.
@@ -122,6 +125,31 @@ impl Effect {
     /// what the user is doing or push it into Spotify's rate limit.
     pub fn is_background(&self) -> bool {
         matches!(self, Self::FetchPlaylistLengths { .. } | Self::UpdateTracks { .. })
+    }
+
+    /// For "Couldn't …" when it fails.
+    pub fn doing(&self) -> &'static str {
+        match self {
+            Self::FetchPlaylists { .. } => "load your playlists",
+            Self::RecheckPlaylists | Self::RecheckList { .. } => "check for changes",
+            Self::FetchArtists { .. } => "load your artists",
+            Self::FetchAlbums { .. } => "load your albums",
+            Self::FetchTracks { .. } | Self::UpdateTracks { .. } => "load the songs",
+            Self::FetchReleases { .. } => "load the releases",
+            Self::Search { .. } => "search",
+            Self::CreatePlaylist { .. } => "create the playlist",
+            Self::ReadAdded(_) | Self::CheckSaved { .. } => "check your library",
+            Self::Edit(edit) => edit.doing(),
+            Self::Reconnect => "reconnect",
+            Self::Play { .. }
+            | Self::Preload { .. }
+            | Self::Pause
+            | Self::Resume
+            | Self::Seek { .. }
+            | Self::SetVolume(_) => "play the song",
+            // Their failures are never shown.
+            Self::PeekReleases { .. } | Self::FetchPlaylistLengths { .. } | Self::FetchCover { .. } => "load that",
+        }
     }
 
     /// Commands to the player, which have to reach it in order. Not
@@ -157,6 +185,20 @@ pub enum Edit {
 }
 
 impl Edit {
+    fn doing(&self) -> &'static str {
+        match self {
+            Self::Like(_) => "like the song",
+            Self::Unlike(_) => "remove the song from Liked Songs",
+            Self::Save(_) => "save the album",
+            Self::Unsave(_) => "remove the album",
+            Self::Follow(_) => "follow the artist",
+            Self::Unfollow(_) => "unfollow the artist",
+            Self::Remove(_) => "remove the playlist",
+            Self::Add { .. } => "add the song to the playlist",
+            Self::TakeOut { .. } => "remove the song from the playlist",
+        }
+    }
+
     pub fn uri(&self) -> &str {
         match self {
             Self::Like(t) | Self::Unlike(t) | Self::Add { track: t, .. } | Self::TakeOut { track: t, .. } => &t.uri,

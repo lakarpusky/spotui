@@ -22,8 +22,38 @@ pub enum PortError {
     /// A non-success Web API response; displays Spotify's own message only.
     #[error("{message}")]
     Http { status: u16, message: String },
+    #[error("unreadable reply: {0}")]
+    Unreadable(String),
+    /// Already a sentence for the user.
     #[error("{0}")]
     Other(String),
+}
+
+impl PortError {
+    /// What to tell the user when `doing` failed. `Other`, a usage block and an
+    /// expired login say it all by themselves.
+    pub fn explain(&self, doing: &str) -> String {
+        let why = match self {
+            Self::Other(said) | Self::Http { status: 429, message: said } => return said.clone(),
+            Self::Unauthorized => return self.to_string(),
+            Self::RateLimited { .. } => "Spotify is limiting how often spotui can call it.".into(),
+            Self::Network(_) => "can't reach Spotify. Check your internet connection.".into(),
+            Self::Unreadable(_) => "Spotify sent a reply spotui couldn't read.".into(),
+            Self::Http { status: status @ 500.., .. } => format!("Spotify had a server error ({status}). Try again."),
+            Self::Http { status, message } => format!("Spotify said \"{message}\" ({status})."),
+        };
+        format!("Couldn't {doing}: {why}")
+    }
+
+    /// What to say while the same call is tried again, after a server error or a
+    /// rate limit.
+    pub fn retrying(&self, doing: &str, attempt: usize, of: usize) -> String {
+        let why = match self {
+            Self::Http { status, .. } => format!("Spotify had a server error ({status})"),
+            _ => "Spotify is limiting how often spotui can call it".into(),
+        };
+        format!("Couldn't {doing} yet: {why}. Trying again ({attempt} of {of})…")
+    }
 }
 
 pub type PortResult<T> = Result<T, PortError>;

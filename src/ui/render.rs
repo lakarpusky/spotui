@@ -41,6 +41,8 @@ pub fn draw(f: &mut Frame, state: &AppState, view: &mut Viewports) {
         toast(f, list_area, "⚠", &msg, theme::amber());
     } else if let Some((icon, msg)) = &state.notice {
         toast(f, list_area, icon, msg, theme::green());
+    } else if let Some((_, msg)) = state.retrying.last() {
+        toast(f, list_area, "⚠", msg, theme::amber());
     }
 }
 

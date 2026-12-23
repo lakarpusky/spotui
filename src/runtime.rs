@@ -8,6 +8,7 @@
 
 use std::io::Stdout;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +25,7 @@ use crate::app::ports::{Player, PortError, PortResult, SpotifyApi, PAGE};
 use crate::app::settings::Settings;
 use crate::app::state::Overlay;
 use crate::app::{bootstrap_effects, reduce, Action, AppState, Effect};
-use crate::gate::{RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, UPDATE};
+use crate::gate::{retrying, OnRetry, RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, ON_RETRY, UPDATE};
 use crate::ui::{keymap, render};
 
 const TICK: Duration = Duration::from_millis(250);
@@ -211,7 +212,8 @@ impl Runtime {
     async fn control(&self, effect: Effect) {
         if let Err(e) = dispatch(&effect, &self.api, &self.player).await {
             tracing::warn!(?effect, %e, "player command failed");
-            let _ = self.tx.send(Action::PortFailed(effect, e.to_string()));
+            let said = e.explain(effect.doing());
+            let _ = self.tx.send(Action::PortFailed(effect, said));
         }
     }
 
@@ -228,7 +230,21 @@ impl Runtime {
             other => other.is_background().then_some(LENGTHS),
         };
 
-        tokio::spawn(BACKGROUND.scope(background, async move {
+        static TASKS: AtomicU64 = AtomicU64::new(0);
+        let id = TASKS.fetch_add(1, Ordering::Relaxed);
+        // Whether the user was told of a new try, so it's taken down after.
+        let told = Arc::new(AtomicBool::new(false));
+        let tell: OnRetry = {
+            let (tx, told, doing) = (tx.clone(), told.clone(), effect.doing());
+            Box::new(move |failed, attempt, of| {
+                if background.is_none() {
+                    told.store(true, Ordering::Relaxed);
+                    let _ = tx.send(Action::Retrying(id, Some(failed.retrying(doing, attempt, of))));
+                }
+            })
+        };
+
+        let task = BACKGROUND.scope(background, async move {
             let mut backoff = 2u64;
             let mut retries = 0;
             loop {
@@ -246,6 +262,7 @@ impl Runtime {
                     if retries < MAX_RETRIES && wait <= MAX_RETRY_WAIT {
                         retries += 1;
                         backoff *= 2;
+                        retrying(&PortError::RateLimited { retry_after }, retries as usize, MAX_RETRIES as usize);
                         time::sleep(jitter()).await;
                         continue;
                     }
@@ -265,15 +282,20 @@ impl Runtime {
                     Ok(action) => action,
                     Err(e) => {
                         tracing::warn!(?effect, %e, "port call failed");
-                        Some(Action::PortFailed(effect, e.to_string()))
+                        let said = e.explain(effect.doing());
+                        Some(Action::PortFailed(effect, said))
                     }
                 };
+                if told.load(Ordering::Relaxed) {
+                    let _ = tx.send(Action::Retrying(id, None));
+                }
                 if let Some(action) = action {
                     let _ = tx.send(action);
                 }
                 return;
             }
-        }));
+        });
+        tokio::spawn(ON_RETRY.scope(tell, task));
     }
 }
 
