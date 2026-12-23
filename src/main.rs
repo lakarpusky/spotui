@@ -33,6 +33,8 @@ const QUIT_WAIT: Duration = Duration::from_secs(1);
 
 fn main() -> Result<()> {
     init_tracing();
+    // Until the process ends.
+    let _only_one = adapters::paths::lock(&adapters::paths::config_dir()?)?;
     let tokio = tokio::runtime::Runtime::new()?;
 
     let (tx, rx) = mpsc::unbounded_channel();

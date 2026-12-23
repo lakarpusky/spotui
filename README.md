@@ -147,6 +147,7 @@ Everything is in `~/.config/spotui`, which only you can open:
 | `cache/` | Spotify's replies, so lists open without asking again. Safe to delete, but they're then read from Spotify again |
 | `rate_limits.json` | what Spotify has paused for this app, and until when |
 | `spotui.log` | the log. Start with `RUST_LOG=spotui=debug` for more |
+| `lock` | held while spotui runs: only one copy can run at a time |
 
 To log out, delete the `spotui` entry from the system keychain.
 

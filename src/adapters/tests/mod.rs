@@ -2,6 +2,7 @@
 
 mod disk_cache;
 mod find;
+mod instance;
 mod pages;
 mod releases;
 mod replies;

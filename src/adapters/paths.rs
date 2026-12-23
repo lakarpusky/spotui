@@ -1,9 +1,24 @@
 //! Where spotui keeps its cache, settings and log. The logins are in the
 //! system keychain (`vault`).
 
-use std::path::PathBuf;
+use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
+
+/// Held while spotui runs: a second copy would have its own call budget and
+/// write over this one's login and settings. The system lets go of it however
+/// the process ends.
+pub fn lock(dir: &Path) -> Result<File> {
+    let file = File::options().create(true).truncate(false).write(true).open(dir.join("lock"))?;
+    match file.try_lock() {
+        Err(TryLockError::WouldBlock) => return Err(anyhow!("spotui is already running.")),
+        // A folder that can't be locked mustn't keep spotui from starting.
+        Err(TryLockError::Error(e)) => tracing::warn!(%e, "couldn't lock the config folder"),
+        Ok(()) => {}
+    }
+    Ok(file)
+}
 
 /// `~/.config/spotui`, created if missing.
 pub fn config_dir() -> Result<PathBuf> {
