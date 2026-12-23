@@ -202,6 +202,10 @@ impl Runtime {
         if cols != self.state.artist_cols {
             self.apply(Action::ArtistColumns(cols)).await;
         }
+        let (library_max, one_pane) = self.viewports.layout();
+        if (library_max, one_pane) != (self.state.lib_max, self.state.one_pane) {
+            self.apply(Action::Layout { library_max, one_pane }).await;
+        }
     }
 
     async fn apply(&mut self, action: Action) {

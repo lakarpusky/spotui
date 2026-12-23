@@ -4,7 +4,7 @@ use super::{screen, screen_sized};
 use crate::app::model::{Cover, Loadable, Release, ReleaseKind, SearchCategory, SearchResults, Track};
 use crate::app::ports::Page;
 use crate::app::settings::{SettingsPage, ViewMode};
-use crate::app::state::{ArtistPage, Overlay, View};
+use crate::app::state::{ArtistPage, Overlay, Pane, View};
 use crate::app::{reduce, Action, AppState};
 
 #[test]
@@ -27,9 +27,11 @@ fn every_terminal_size_draws() {
     reduce(&mut views[4], Action::OpenCommand);
     views[5].last_error = Some("a long message that has to wrap over a few lines".into());
     views[6].keys_open = true;
+    // A narrow window shows the library alone, with the player in it.
+    views[0].focus = Pane::Library;
     views.extend(with_everything_loaded());
     for view in &views {
-        for width in [0, 1, 2, 3, 20, 27, 28, 29, 50, 80] {
+        for width in [0, 1, 2, 3, 20, 27, 28, 29, 50, 59, 60, 80] {
             (0..9).for_each(|height| drop(screen_sized(view, width, height)));
         }
     }

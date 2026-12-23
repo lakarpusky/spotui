@@ -84,11 +84,11 @@ pub fn playlist_info(p: &Playlist, length: Option<Duration>) -> String {
 pub fn play_modes(p: &Playback) -> Vec<Span<'static>> {
     let shuffle = Span::styled("⇄", if p.shuffle { theme::green() } else { theme::dim() });
     let repeat = match p.repeat {
-        RepeatMode::Off => Span::styled("↻ ", theme::dim()),
-        RepeatMode::Context => Span::styled("↻ ", theme::green()),
+        RepeatMode::Off => Span::styled("↻", theme::dim()),
+        RepeatMode::Context => Span::styled("↻", theme::green()),
         RepeatMode::Track => Span::styled("↻₁", theme::green()),
     };
-    vec![shuffle, Span::raw("  "), repeat, Span::raw("   ")]
+    vec![shuffle, Span::raw("  "), repeat]
 }
 
 pub fn release_type(r: &Release) -> &'static str {

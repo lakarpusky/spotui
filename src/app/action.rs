@@ -18,6 +18,12 @@ pub enum Action {
     MoveAcross(i32),
     /// Cards per row on the artist page, reported after each draw.
     ArtistColumns(u16),
+    /// What the window as last drawn has room for: the library pane's widest,
+    /// and whether only the focused pane shows.
+    Layout {
+        library_max: u16,
+        one_pane: bool,
+    },
     ActivateSelection,
     /// Ctrl+Enter: play the selected album on an artist page without opening
     /// it. Elsewhere the same as Enter.

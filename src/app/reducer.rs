@@ -18,7 +18,7 @@ use super::filter::{plain, shows, Sort, SortBy};
 use super::lookup::{self, Added, Listed, Lookup, Request};
 use super::model::{self, Connection, Loadable, RepeatMode, SearchResults, Track, Uri};
 use super::ports::{LengthPage, Page};
-use super::settings::{fit_width, Row, SettingsPage, ViewMode};
+use super::settings::{Row, SettingsPage, ViewMode};
 use super::state::{
     step, AppState, ArtistPage, Background, CachedTracks, Deck, LibraryMode, Overlay, Paged, Pane, Recheck, Typing,
     Update, View, WebLogin,
@@ -150,9 +150,15 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         ResizePane(delta) => {
-            if state.focus == Pane::Library {
-                state.lib_width = fit_width(i32::from(state.lib_width) + delta);
+            // With one pane there's no edge to move.
+            if state.focus == Pane::Library && !state.one_pane {
+                state.resize_library(delta);
             }
+            vec![]
+        }
+        Layout { library_max, one_pane } => {
+            state.lib_max = library_max;
+            state.one_pane = one_pane;
             vec![]
         }
         MoveSelection(delta) => move_selection(state, delta),

@@ -107,6 +107,19 @@ pub fn fit_width(width: i32) -> u16 {
     width.clamp(14, 60) as u16
 }
 
+/// Fits `[Artists Playlists]`, the longest pair of list names, with the pane's
+/// borders and padding.
+const NAMES_W: u16 = 23;
+
+/// The widest the library pane is shown in a window: a third, so the songs
+/// keep the rest, but never too narrow for the list names.
+pub fn library_max(window: u16) -> u16 {
+    fit_width(i32::from((window / 3).max(NAMES_W)))
+}
+
+/// A window narrower than this shows one pane, the focused one.
+pub const TWO_PANES: u16 = 60;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     Shuffle,

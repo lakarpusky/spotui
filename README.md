@@ -109,6 +109,7 @@ sort:<column>   sort a playlist, album or Liked Songs by title, album, artist or
                 :asc or :desc (sort:title:desc) sets the direction; sort alone gives
                 Spotify's order back
 col:album       hide the album column of a track list, or show it again
+                (shown only in windows 100 columns or wider)
 col:time        the same for the time column
 vol <0-100>     set volume
 play / pause

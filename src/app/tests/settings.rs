@@ -50,6 +50,22 @@ fn esc_returns_to_the_artist_page_without_a_call() {
 }
 
 #[test]
+fn a_small_window_never_forgets_the_chosen_library_width() {
+    let mut s = AppState::with_settings(Settings { lib_width: 42, ..Default::default() });
+    s.focus = Pane::Library;
+    let window = |s: &mut AppState, library_max, one_pane| reduce(s, Action::Layout { library_max, one_pane });
+    window(&mut s, 26, false);
+    reduce(&mut s, Action::ResizePane(2));
+    assert_eq!((s.library_width(), s.settings().lib_width), (26, 42), "nothing wider to show");
+    window(&mut s, 60, true);
+    reduce(&mut s, Action::ResizePane(-2));
+    assert_eq!(s.library_width(), 42, "one pane has no edge to move");
+    window(&mut s, 26, false);
+    reduce(&mut s, Action::ResizePane(-2));
+    assert_eq!(s.settings().lib_width, 24, "narrower from what's on screen");
+}
+
+#[test]
 fn what_changes_is_what_gets_saved() {
     let mut s = AppState::with_settings(Settings { volume: 40, ..Default::default() });
     assert_eq!(s.settings(), Settings { volume: 40, ..Default::default() });

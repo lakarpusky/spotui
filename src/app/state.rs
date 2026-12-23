@@ -12,7 +12,7 @@ use super::model::{
     SearchResults, Track, Uri, LIKED_URI,
 };
 use super::ports::Page;
-use super::settings::{CoverEra, Quality, Settings, SettingsPage, ViewMode};
+use super::settings::{fit_width, CoverEra, Quality, Settings, SettingsPage, ViewMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
@@ -715,6 +715,10 @@ pub struct AppState {
 
     /// The library pane's width (columns), resizable.
     pub lib_width: u16,
+    /// The most this window shows of it (`Action::Layout`).
+    pub lib_max: u16,
+    /// Too narrow for both panes: the focused one shows.
+    pub one_pane: bool,
     pub quality: Quality,
     pub track_view: ViewMode,
     pub artist_view: ViewMode,
@@ -866,6 +870,8 @@ impl AppState {
             keys_open: false,
             lib_filters: Default::default(),
             lib_width: 26,
+            lib_max: fit_width(i32::MAX),
+            one_pane: false,
             quality: Quality::default(),
             track_view: ViewMode::List,
             artist_view: ViewMode::Grid,
@@ -1053,6 +1059,22 @@ impl AppState {
             return self.tracks.items.first().map(|t| t.album.clone()).filter(|a| !a.is_empty());
         }
         None
+    }
+
+    /// The library pane's width on screen. A small window shows less than was
+    /// chosen, without forgetting it.
+    pub fn library_width(&self) -> u16 {
+        self.lib_width.min(self.lib_max)
+    }
+
+    /// Wider or narrower than what's shown. Pushing past what the window
+    /// allows changes nothing.
+    pub fn resize_library(&mut self, by: i32) {
+        let shown = self.library_width();
+        let next = fit_width(i32::from(shown) + by).min(self.lib_max);
+        if next != shown {
+            self.lib_width = next;
+        }
     }
 
     /// R can help: the Web API login was refused, or the stream needs it.
