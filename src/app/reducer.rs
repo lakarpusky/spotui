@@ -2280,9 +2280,9 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
             }
             state.pending_album.take_if(|(uri, _)| uri == context);
         }
-        Effect::FetchReleases { uri, .. } => {
+        Effect::FetchReleases { uri, group, .. } => {
             if let Some(page) = artist_page_mut(state, uri) {
-                page.stop_loading();
+                page.stop_loading(*group);
             }
         }
         Effect::Search { query: q, cat, .. } => {

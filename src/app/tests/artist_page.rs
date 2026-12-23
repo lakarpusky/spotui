@@ -496,6 +496,20 @@ fn a_failed_read_on_leaves_more_to_ask_for() {
 }
 
 #[test]
+fn a_failed_filter_doesnt_make_the_other_list_load_twice() {
+    use model::ReleaseKind::*;
+    let mut s = on_artist_page(vec![release("a1", Album), release("a2", Album)], 25);
+    let filter = command(&mut s, "compilations").remove(0);
+    command(&mut s, "all");
+    reduce(&mut s, Action::FocusPane(Pane::Tracks));
+    reduce(&mut s, Action::MoveSelection(1));
+    assert_eq!(api_calls(&settle(&mut s)).len(), 1);
+    reduce(&mut s, Action::PortFailed(filter, "offline".into()));
+    reduce(&mut s, Action::MoveSelection(1));
+    assert!(api_calls(&settle(&mut s)).is_empty(), "that page is still on its way");
+}
+
+#[test]
 fn a_kind_is_all_in_once_a_later_kind_is_loaded() {
     use model::ReleaseKind::*;
     // Spotify lists albums, then singles, then compilations.

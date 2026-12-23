@@ -298,9 +298,12 @@ impl ArtistPage {
         self.source().is_none_or(|kind| !self.seeded.contains(&kind))
     }
 
-    pub fn stop_loading(&mut self) {
-        self.releases.loading = false;
-        for (list, _) in self.groups.values_mut() {
+    pub fn stop_loading(&mut self, group: Option<ReleaseKind>) {
+        let list = match group {
+            None => Some(&mut self.releases),
+            Some(kind) => self.groups.get_mut(&kind).map(|(list, _)| list),
+        };
+        if let Some(list) = list {
             list.loading = false;
         }
     }
