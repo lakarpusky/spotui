@@ -399,6 +399,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         PreloadNext => preload_next(state),
+        // Only a restart helps then, whatever a reconnect on its way comes to.
+        Connection(_) if state.connection == model::Connection::NoSound => vec![],
         Connection(c) => connection_changed(state, c),
         Reconnect if !state.needs_reconnect() => vec![],
         Reconnect => {

@@ -165,7 +165,8 @@ impl Controller {
     /// explain what's wrong and wait for R.
     async fn recover(&self) {
         let _one_at_a_time = self.reconnecting.lock().await;
-        if !self.session_lost() || self.gave_up.load(Relaxed) {
+        // With no player left, a new session has nothing to play on.
+        if !self.session_lost() || self.gave_up.load(Relaxed) || self.player.is_invalid() {
             return;
         }
         self.report(Connection::Reconnecting);
@@ -306,10 +307,13 @@ pub fn forward_player_events(mut events: PlayerEventChannel, tx: UnboundedSender
             };
             if let Some(action) = action {
                 if tx.send(action).is_err() {
-                    break;
+                    return;
                 }
             }
         }
+        // Its thread crashed: no sound device to open, say.
+        tracing::error!("the player stopped working");
+        controller.report(Connection::NoSound);
     });
 }
 

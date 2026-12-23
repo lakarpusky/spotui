@@ -916,7 +916,7 @@ impl AppState {
     pub fn needs_reconnect(&self) -> bool {
         match self.connection {
             Connection::Online => self.stream_failing,
-            Connection::Reconnecting => false,
+            Connection::Reconnecting | Connection::NoSound => false,
             Connection::LoggingIn | Connection::Offline(_) => true,
         }
     }

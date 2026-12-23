@@ -191,6 +191,8 @@ pub enum Connection {
     LoggingIn,
     /// The attempts failed. Why, and what to do, for the user.
     Offline(String),
+    /// The player itself is gone; only a restart brings it back.
+    NoSound,
 }
 
 /// Authoritative playback snapshot, owned by the reducer.

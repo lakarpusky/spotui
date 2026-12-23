@@ -470,6 +470,17 @@ fn r_reconnects_only_when_it_can_help_and_every_30_seconds() {
 }
 
 #[test]
+fn a_reconnect_that_ends_late_cant_hide_that_the_player_is_gone() {
+    let mut s = state_with(3, 3, 0);
+    s.playback.is_playing = true;
+    reduce(&mut s, Action::Connection(Connection::NoSound));
+    for late in [Connection::Online, Connection::Reconnecting, Connection::Offline("no network".into())] {
+        assert!(reduce(&mut s, Action::Connection(late)).is_empty());
+        assert_eq!(s.connection, Connection::NoSound);
+    }
+}
+
+#[test]
 fn songs_known_to_be_unavailable_are_passed_over_both_ways() {
     let mut s = state_with(8, 8, 0);
     (1..6).for_each(|i| s.play_queue.items[i].playable = false);

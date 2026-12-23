@@ -49,6 +49,7 @@ fn connection_notice(state: &AppState) -> Option<String> {
     let wait = state.reconnect_wait().map(|left| left.as_secs() + 1);
     Some(match (&state.connection, wait) {
         (Connection::Online, _) => return None,
+        (Connection::NoSound, _) => "The sound output stopped working, so songs can't play. Restart spotui.".into(),
         (Connection::Reconnecting, _) => "Lost the connection to Spotify. Reconnecting…".into(),
         (Connection::LoggingIn, Some(_)) => "Log in to Spotify in your browser.".into(),
         (Connection::LoggingIn, None) => {
