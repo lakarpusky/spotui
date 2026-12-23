@@ -17,7 +17,7 @@ fn fail_current(s: &mut AppState) -> Vec<Effect> {
 #[test]
 fn advance_plays_next_track() {
     let mut s = state_with(3, 3, 0);
-    let fx = reduce(&mut s, Action::TrackEnded);
+    let fx = song_ends(&mut s);
     assert_eq!(played(&fx), Some("spotify:track:1"));
 }
 
@@ -25,7 +25,7 @@ fn advance_plays_next_track() {
 fn advance_stops_at_end_with_repeat_off() {
     let mut s = state_with(3, 3, 2);
     s.playback.is_playing = true;
-    let fx = reduce(&mut s, Action::TrackEnded);
+    let fx = song_ends(&mut s);
     assert!(fx.is_empty());
     assert!(!s.playback.is_playing);
 }
@@ -34,7 +34,7 @@ fn advance_stops_at_end_with_repeat_off() {
 fn advance_replays_with_repeat_track() {
     let mut s = state_with(3, 3, 1);
     s.playback.repeat = RepeatMode::Track;
-    let fx = reduce(&mut s, Action::TrackEnded);
+    let fx = song_ends(&mut s);
     assert_eq!(played(&fx), Some("spotify:track:1"));
 }
 
@@ -42,14 +42,14 @@ fn advance_replays_with_repeat_track() {
 fn advance_wraps_with_repeat_context() {
     let mut s = state_with(3, 3, 2);
     s.playback.repeat = RepeatMode::Context;
-    let fx = reduce(&mut s, Action::TrackEnded);
+    let fx = song_ends(&mut s);
     assert_eq!(played(&fx), Some("spotify:track:0"));
 }
 
 #[test]
 fn advance_across_page_boundary_fetches_then_plays() {
     let mut s = state_with(3, 5, 2);
-    let fx = reduce(&mut s, Action::TrackEnded);
+    let fx = song_ends(&mut s);
     assert_eq!(fetched_tracks_at(&fx), Some(3));
     assert!(s.pending_advance);
 
@@ -122,7 +122,7 @@ fn shuffle_advance_follows_order() {
     let mut s = state_with(10, 10, 0);
     reduce(&mut s, Action::ToggleShuffle);
     let expected = format!("spotify:track:{}", s.shuffle_order[1]);
-    let fx = reduce(&mut s, Action::TrackEnded);
+    let fx = song_ends(&mut s);
     assert_eq!(played(&fx), Some(expected.as_str()));
 }
 
@@ -184,7 +184,7 @@ fn stale_tracks_page_is_ignored() {
 #[test]
 fn stale_tracks_page_is_ignored_during_pending_advance() {
     let mut s = state_with(3, 5, 2);
-    reduce(&mut s, Action::TrackEnded);
+    song_ends(&mut s);
     assert!(s.pending_advance);
     s.active_context = Some("spotify:playlist:other".into());
     s.tracks = Default::default();
@@ -252,7 +252,7 @@ fn a_finished_track_resets_the_failure_count() {
     let mut s = state_with(6, 6, 0);
     fail_current(&mut s);
     fail_current(&mut s);
-    reduce(&mut s, Action::TrackEnded);
+    song_ends(&mut s);
     assert!(played(&fail_current(&mut s)).is_some(), "count started over");
 }
 
@@ -282,7 +282,7 @@ fn browsing_another_list_keeps_playing_the_queue() {
     reduce(&mut s, Action::LoadedTracks(other.into(), page(vec![track(10), track(11)], 2)));
     assert_eq!(s.tracks.items.len(), 2, "the other list is on screen");
 
-    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:1"));
+    assert_eq!(played(&song_ends(&mut s)), Some("spotify:track:1"));
     assert_eq!(played(&reduce(&mut s, Action::Next)), Some("spotify:track:2"));
     assert_eq!(played(&reduce(&mut s, Action::Previous)), Some("spotify:track:1"));
 }
@@ -297,7 +297,7 @@ fn playing_from_a_list_makes_it_the_queue() {
     s.focus = Pane::Tracks;
     reduce(&mut s, Action::ActivateSelection);
     assert_eq!(s.playing_context.as_deref(), Some(other));
-    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:11"));
+    assert_eq!(played(&song_ends(&mut s)), Some("spotify:track:11"));
 }
 
 #[test]
@@ -327,15 +327,15 @@ fn a_song_in_the_list_twice_plays_on_from_the_copy_that_was_playing() {
     assert_eq!(s.tracks.selected, 2, "g goes to the copy playing");
 
     assert_eq!(played(&reduce(&mut s, Action::Previous)), Some("spotify:track:2"));
-    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:1"));
-    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:3"));
-    assert!(reduce(&mut s, Action::TrackEnded).is_empty(), "the end");
+    assert_eq!(played(&song_ends(&mut s)), Some("spotify:track:1"));
+    assert_eq!(played(&song_ends(&mut s)), Some("spotify:track:3"));
+    assert!(song_ends(&mut s).is_empty(), "the end");
 }
 
 #[test]
 fn repeat_all_goes_round_shuffled_or_not_and_n_does_too() {
     for shuffle in [false, true] {
-        for next in [|| Action::TrackEnded, || Action::Next] {
+        for next in [song_ends, |s: &mut AppState| reduce(s, Action::Next)] {
             let mut s = state_with(4, 4, 0);
             reduce(&mut s, Action::CycleRepeat);
             if shuffle {
@@ -344,7 +344,7 @@ fn repeat_all_goes_round_shuffled_or_not_and_n_does_too() {
             let mut heard = Vec::new();
             for _ in 0..12 {
                 let shown = s.queue.first().map(|t| t.uri.clone());
-                let fx = reduce(&mut s, next());
+                let fx = next(&mut s);
                 assert_eq!(played(&fx), shown.as_deref(), "what Next shows is what plays");
                 heard.push(shown.unwrap());
             }
@@ -363,7 +363,7 @@ fn space_plays_an_ended_song_again_and_does_nothing_without_one() {
 
     let mut s = state_with(2, 2, 1);
     s.playback.is_playing = true;
-    reduce(&mut s, Action::TrackEnded);
+    song_ends(&mut s);
     assert!(reduce(&mut s, Action::SeekBy(5)).is_empty(), "nothing loaded to seek in");
     assert_eq!(played(&reduce(&mut s, Action::TogglePlay)), Some("spotify:track:1"), "loaded again, not resumed");
     assert!(matches!(&reduce(&mut s, Action::TogglePlay)[..], [Effect::Pause]));
@@ -375,7 +375,7 @@ fn a_page_that_fails_after_the_last_loaded_song_stops_playback() {
     for (ended, stays_playing) in [(true, false), (false, true)] {
         let mut s = state_with(3, 5, 2);
         s.playback.is_playing = true;
-        let asked = reduce(&mut s, if ended { Action::TrackEnded } else { Action::Next }).remove(0);
+        let asked = if ended { song_ends(&mut s) } else { reduce(&mut s, Action::Next) }.remove(0);
         reduce(&mut s, Action::PortFailed(asked, "offline".into()));
         assert_eq!(s.playback.is_playing, stays_playing, "ended: {ended}");
     }
@@ -401,11 +401,11 @@ fn the_song_made_ready_is_the_one_that_plays_next() {
     for _ in 0..3 {
         let next = ready(&mut s);
         assert!(next.is_some());
-        assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), next.as_deref());
+        assert_eq!(played(&song_ends(&mut s)), next.as_deref());
     }
     reduce(&mut s, Action::ToggleShuffle);
     let next = ready(&mut s);
-    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), next.as_deref(), "shuffled");
+    assert_eq!(played(&song_ends(&mut s)), next.as_deref(), "shuffled");
 
     let mut s = state_with(5, 9, 4);
     assert_eq!(ready(&mut s), None, "the next page isn't read early");
@@ -473,7 +473,7 @@ fn r_reconnects_only_when_it_can_help_and_every_30_seconds() {
 fn songs_known_to_be_unavailable_are_passed_over_both_ways() {
     let mut s = state_with(8, 8, 0);
     (1..6).for_each(|i| s.play_queue.items[i].playable = false);
-    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:6"));
+    assert_eq!(played(&song_ends(&mut s)), Some("spotify:track:6"));
     assert_eq!(played(&reduce(&mut s, Action::Previous)), Some("spotify:track:0"));
     assert_eq!(s.queue.first().map(|t| t.title.as_str()), Some("t6"), "what's next");
     assert!(s.last_error.is_none());
@@ -504,5 +504,13 @@ fn songs_found_to_be_unavailable_are_tried_once_and_never_stop_playback() {
     // The next song, found out while this one plays.
     let mut s = state_with(3, 3, 0);
     assert!(reduce(&mut s, Action::Unavailable(track(1).uri)).is_empty());
-    assert_eq!(played(&reduce(&mut s, Action::TrackEnded)), Some("spotify:track:2"));
+    assert_eq!(played(&song_ends(&mut s)), Some("spotify:track:2"));
+}
+
+#[test]
+fn a_song_ending_as_n_is_pressed_doesnt_skip_the_next_one() {
+    let mut s = state_with(3, 3, 0);
+    s.playback.is_playing = true;
+    assert_eq!(played(&reduce(&mut s, Action::Next)), Some("spotify:track:1"));
+    assert_eq!(played(&reduce(&mut s, Action::TrackEnded(track(0).uri))), None, "that was the song before");
 }

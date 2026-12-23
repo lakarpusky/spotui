@@ -75,8 +75,8 @@ pub enum Action {
         offset: u32,
         page: SearchPage,
     },
-    /// The librespot player finished the current track → advance.
-    TrackEnded,
+    /// The librespot player finished this track → advance.
+    TrackEnded(Uri),
     /// librespot couldn't play or preload this track, and why.
     PlaybackFailed(Uri, String),
     /// The same, because Spotify doesn't have it here: trying again can't help.

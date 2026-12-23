@@ -379,7 +379,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             None => vec![],
         },
-        TrackEnded => {
+        // `n` came first: another song is starting already.
+        TrackEnded(uri) if state.playback.track.as_ref().is_none_or(|t| t.uri != uri) => vec![],
+        TrackEnded(_) => {
             state.failed_in_row = 0;
             // The bar stays full while the next page is read.
             state.playback.progress = state.display_progress();

@@ -652,7 +652,7 @@ fn playing_liked() -> (AppState, Vec<Track>) {
 
 /// The song ends: Spotify answers with its list as it is now.
 fn next_page_plays(s: &mut AppState, server: &[Track]) -> Option<String> {
-    let at = fetched_tracks_at(&reduce(s, Action::TrackEnded)).expect("the next page") as usize;
+    let at = fetched_tracks_at(&song_ends(s)).expect("the next page") as usize;
     let rest = page_at(server[at..].to_vec(), server.len() as u32, at as u32);
     let fx = reduce(s, Action::LoadedTracks(model::LIKED_URI.into(), rest));
     assert!(!s.play_queue.has_more());
@@ -726,7 +726,7 @@ fn a_change_while_the_next_page_loads_neither_repeats_nor_skips_a_song() {
         for playing_on in [true, false] {
             let (mut s, _) = playing_liked();
             let asked = if playing_on {
-                reduce(&mut s, Action::TrackEnded)
+                song_ends(&mut s)
             } else {
                 reduce(&mut s, Action::MoveSelection(1));
                 settle(&mut s)

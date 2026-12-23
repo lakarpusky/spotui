@@ -272,7 +272,7 @@ pub fn forward_player_events(mut events: PlayerEventChannel, tx: UnboundedSender
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
             let action = match event {
-                PlayerEvent::EndOfTrack { .. } => Some(Action::TrackEnded),
+                PlayerEvent::EndOfTrack { track_id, .. } => Some(Action::TrackEnded(track_id.to_string())),
                 // The connection dropped: recover now. The reducer reloads
                 // the track once it's back, instead of skipping through the list.
                 PlayerEvent::Unavailable { .. } | PlayerEvent::Stopped { .. } if controller.session_lost() => {

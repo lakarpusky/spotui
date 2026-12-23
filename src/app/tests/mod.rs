@@ -89,6 +89,11 @@ fn load(s: &mut AppState, uri: &str, n: usize) {
 
 const ARTIST: &str = "spotify:artist:x";
 
+fn song_ends(s: &mut AppState) -> Vec<Effect> {
+    let uri = s.playback.track.as_ref().expect("a song").uri.clone();
+    reduce(s, Action::TrackEnded(uri))
+}
+
 /// The cursor rests: a page request queued by moving goes out on this Tick.
 fn settle(s: &mut AppState) -> Vec<Effect> {
     if let Some(due) = &mut s.page_due {
