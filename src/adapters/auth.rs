@@ -119,11 +119,15 @@ fn http_client() -> Client {
         .unwrap_or_else(|_| Client::new())
 }
 
+/// Without the request's address, which means nothing to the user.
+fn no_network(e: reqwest::Error) -> PortError {
+    PortError::Network(e.without_url().to_string())
+}
+
 /// Our own call, not librespot's: that one has no timeout, and can't tell a
 /// refused login from no network.
 async fn refresh_token(http: &Client, client_id: &str, refresh: &str) -> PortResult<OAuthToken> {
     let form = [("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", client_id)];
-    let no_network = |e: reqwest::Error| PortError::Network(e.without_url().to_string());
     let resp = http.post(TOKEN_URL).form(&form).send().await.map_err(no_network)?;
     let status = resp.status();
     read_refresh(status, &resp.text().await.map_err(no_network)?, refresh)
@@ -415,12 +419,12 @@ impl WebAuth {
 
     /// Fetch raw bytes from an absolute URL (album art on i.scdn.co — no auth).
     pub async fn get_bytes(&self, url: &str) -> PortResult<Vec<u8>> {
-        let resp = self.http.get(url).send().await.map_err(|e| PortError::Network(e.to_string()))?;
+        let resp = self.http.get(url).send().await.map_err(no_network)?;
         // A 429 too: the image CDN's limits aren't the Web API's.
         if !resp.status().is_success() {
             return Err(PortError::Network(format!("status {}", resp.status().as_u16())));
         }
-        resp.bytes().await.map(|b| b.to_vec()).map_err(|e| PortError::Network(e.to_string()))
+        resp.bytes().await.map(|b| b.to_vec()).map_err(no_network)
     }
 
     async fn request(
@@ -450,7 +454,7 @@ impl WebAuth {
                 // 411 Length Required; send an explicit zero length.
                 rb = rb.header(reqwest::header::CONTENT_LENGTH, "0");
             }
-            let resp = rb.send().await.map_err(|e| PortError::Network(e.to_string()))?;
+            let resp = rb.send().await.map_err(no_network)?;
             let status = resp.status();
 
             if status == StatusCode::UNAUTHORIZED && attempt == 0 {
@@ -486,12 +490,14 @@ impl WebAuth {
                 tracing::warn!(%method, path, status = status.as_u16(), body = %clip(&body), "web api error");
                 return Err(PortError::Http { status: status.as_u16(), message: error_message(&body, status) });
             }
-            let text = resp.text().await.map_err(|e| PortError::Network(e.to_string()))?;
+            let text = resp.text().await.map_err(no_network)?;
             if text.trim().is_empty() {
                 return Ok(serde_json::Value::Null);
             }
-            return serde_json::from_str(&text)
-                .map_err(|e| PortError::Network(format!("json parse error: {e} — body: {}", clip(&text))));
+            return serde_json::from_str(&text).map_err(|e| {
+                tracing::warn!(path, %e, body = %clip(&text), "web api reply isn't json");
+                PortError::Network(format!("json parse error: {e}"))
+            });
         }
         Err(PortError::Unauthorized)
     }
