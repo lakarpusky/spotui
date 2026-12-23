@@ -356,8 +356,6 @@ impl ArtistPage {
         }
     }
 
-    /// Indexes into `shown()` in display order: albums, singles & EPs,
-    /// compilations; filtered, only what the filter keeps.
     /// A release on this page, from any list read.
     pub fn release(&self, uri: &str) -> Option<&Release> {
         let groups = self.groups.values().flat_map(|(list, _)| &list.items);
@@ -373,6 +371,8 @@ impl ArtistPage {
         }
     }
 
+    /// Indexes into `shown()` in display order: albums, singles & EPs,
+    /// compilations; filtered, only what the filter keeps.
     pub fn choices(&self) -> Vec<usize> {
         let Some(list) = self.shown() else { return vec![] };
         let keeps = |r: &Release| self.filter.keeps(r) && shows(r, &self.name_filter);

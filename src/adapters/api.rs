@@ -1,7 +1,6 @@
 //! Live Web API adapter over reqwest. Parses only the fields spotui uses, so
 //! Spotify's periodic field restrictions (e.g. `popularity`) never break it.
-//! Read side is `LiveApi`; playback control is `LivePlayer`, targeting our
-//! librespot device by id.
+//! Reads and library changes; playback is librespot's, in `player.rs`.
 
 use std::sync::Arc;
 use std::time::Duration;
