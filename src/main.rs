@@ -56,11 +56,18 @@ fn main() -> Result<()> {
     result
 }
 
+/// A log this big is set aside at the next start, over the one before it.
+const LOG_MAX: u64 = 1024 * 1024;
+
 /// Logs go to `~/.config/spotui/spotui.log`, never stderr: anything printed to
 /// the terminal paints over the TUI. No log file means no logging.
 fn init_tracing() {
     let Ok(dir) = adapters::paths::config_dir() else { return };
-    let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("spotui.log")) else {
+    let log = dir.join("spotui.log");
+    if std::fs::metadata(&log).is_ok_and(|m| m.len() > LOG_MAX) {
+        let _ = std::fs::rename(&log, dir.join("spotui.old.log"));
+    }
+    let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(log) else {
         return;
     };
     let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "spotui=info,librespot=warn".into());
