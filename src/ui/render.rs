@@ -670,10 +670,23 @@ fn key_panel(f: &mut Frame, area: Rect, state: &AppState) {
     if area.height == 0 {
         return;
     }
-    let line: Vec<Span> = legend_keys(state).into_iter().flat_map(|(k, d)| key_hint(k, d)).collect();
-    let rect = Rect { y: area.bottom() - 1, height: 1, ..area };
+    // As many lines as the keys need, a key never parted from its action.
+    let mut lines = vec![Line::default()];
+    for (key, desc) in legend_keys(state) {
+        let hint = key_hint(key, desc);
+        let width: usize = hint.iter().map(Span::width).sum();
+        let line = lines.last().map_or(0, Line::width);
+        if line > 0 && line + width > usize::from(area.width) {
+            lines.push(Line::default());
+        }
+        if let Some(line) = lines.last_mut() {
+            line.spans.extend(hint);
+        }
+    }
+    let height = (lines.len() as u16).min(area.height);
+    let rect = Rect { y: area.bottom() - height, height, ..area };
     f.render_widget(Clear, rect);
-    f.render_widget(Paragraph::new(Line::from(line)).alignment(Alignment::Center), rect);
+    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), rect);
 }
 
 fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usize) {
