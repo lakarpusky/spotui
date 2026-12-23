@@ -9,6 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use reqwest::Method;
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::app::model::{
     Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, SearchResults, Track, Uri, LIKED_URI,
@@ -290,14 +291,47 @@ pub(crate) fn assemble_pages<T>(
     first: Option<(Vec<T>, u32)>,
     next: impl Fn(&[T]) -> Option<(Vec<T>, u32)>,
 ) -> Option<Page<T>> {
+    assemble_from(0, first, next)
+}
+
+/// The same from `offset` on.
+fn assemble_from<T>(
+    offset: u32,
+    first: Option<(Vec<T>, u32)>,
+    next: impl Fn(&[T]) -> Option<(Vec<T>, u32)>,
+) -> Option<Page<T>> {
     let (mut items, total) = first?;
-    while (items.len() as u32) < total {
+    while offset + (items.len() as u32) < total {
         match next(&items).filter(|(more, _)| !more.is_empty()) {
             Some((more, _)) => items.extend(more),
             None => break,
         }
     }
-    Some(Page { items, offset: 0, total, skipped: 0 })
+    Some(Page { items, offset, total, skipped: 0 })
+}
+
+fn playlist_songs(p: Paging<PlaylistItem>) -> (Vec<Option<Track>>, u32) {
+    (p.items.into_iter().map(|i| i.item.map(to_track)).collect(), p.total)
+}
+
+/// A playlist reply from `offset` as the pages opening it would have got.
+pub(super) fn split_pages(reply: &serde_json::Value, offset: u32) -> Vec<(u32, serde_json::Value)> {
+    let Some(items) = reply["items"].as_array() else { return vec![] };
+    let pages = items.chunks(PAGE as usize).enumerate();
+    pages.map(|(i, rows)| (offset + i as u32 * PAGE, json!({ "total": reply["total"], "items": rows }))).collect()
+}
+
+/// Why Spotify refused a playlist's songs.
+fn cant_open(e: PortError) -> PortError {
+    match e {
+        PortError::Http { status: 403, .. } => {
+            PortError::Other("Spotify only lets this app open playlists you own or collaborate on.".into())
+        }
+        PortError::Http { status: 404, .. } => {
+            PortError::Other("Spotify doesn't let this app open its own editorial playlists.".into())
+        }
+        e => e,
+    }
 }
 
 fn to_artists(res: Followed) -> (Vec<Artist>, u32) {
@@ -496,6 +530,44 @@ impl LiveApi {
         }
     }
 
+    async fn liked_row(&self, fresh: Fresh<'_>) -> PortResult<Playlist> {
+        let liked = Liked::read(self.auth.get_json("/me/tracks", &page_query(0, 1), fresh).await?);
+        let (track_count, version) = (liked.total, Some(liked.tag()));
+        if let Ok(mut known) = self.liked.lock() {
+            *known = Some(liked);
+        }
+        Ok(Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), track_count, owned: true, version })
+    }
+
+    /// One page of the user's playlists: those that can open, then how many
+    /// Spotify sent and has.
+    async fn playlist_rows(
+        &self,
+        me: &str,
+        offset: u32,
+        limit: u32,
+        fresh: Fresh<'_>,
+    ) -> PortResult<(Vec<Playlist>, u32, u32)> {
+        let page: Paging<WirePlaylist> = self.auth.get_json("/me/playlists", &page_query(offset, limit), fresh).await?;
+        let got = page.items.len() as u32;
+        if let Ok(mut snaps) = self.snapshots.lock() {
+            for p in &page.items {
+                if let Some(s) = &p.snapshot_id {
+                    snaps.insert(p.id.clone(), s.clone());
+                }
+            }
+        }
+        let mine = |p: &WirePlaylist| p.owner.id.as_deref() == Some(me);
+        let rows = page.items.into_iter().filter(|p| p.collaborative || mine(p)).map(|p| Playlist {
+            owned: mine(&p),
+            uri: format!("spotify:playlist:{}", p.id),
+            name: p.name,
+            track_count: p.items.total.max(p.tracks.total),
+            version: p.snapshot_id,
+        });
+        Ok((rows.collect(), got, page.total))
+    }
+
     async fn me_id(&self) -> PortResult<&str> {
         self.me
             .get_or_try_init(|| async {
@@ -529,49 +601,44 @@ impl SpotifyApi for LiveApi {
     /// Development-mode apps can open only playlists the user owns or
     /// collaborates on, so followed playlists are left out. Filtering breaks
     /// offset paging, so the whole (small) list is returned as one page.
-    async fn playlists(&self, _offset: u32, limit: u32) -> PortResult<Page<Playlist>> {
+    async fn playlists(&self, _offset: u32, limit: u32, again: bool) -> PortResult<Page<Playlist>> {
         let me = self.me_id().await?.to_string();
-        let fresh = if self.library_changed.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        let fresh = if self.library_changed.swap(false, std::sync::atomic::Ordering::Relaxed) || again {
             Fresh::Refetch
         } else {
             LIBRARY
         };
         // One cheap call so Liked Songs shows its count like the others.
-        let liked = Liked::read(self.auth.get_json("/me/tracks", &page_query(0, 1), fresh).await?);
-        let track_count = liked.total;
-        if let Ok(mut known) = self.liked.lock() {
-            *known = Some(liked);
-        }
-        let mut items = vec![Playlist { uri: LIKED_URI.into(), name: "Liked Songs".into(), track_count, owned: true }];
+        let mut items = vec![self.liked_row(fresh).await?];
         let mut api_offset = 0;
         loop {
-            let page: Paging<WirePlaylist> =
-                self.auth.get_json("/me/playlists", &page_query(api_offset, limit), fresh).await?;
-            let got = page.items.len() as u32;
-            if let Ok(mut snaps) = self.snapshots.lock() {
-                for p in &page.items {
-                    if let Some(s) = &p.snapshot_id {
-                        snaps.insert(p.id.clone(), s.clone());
-                    }
-                }
-            }
-            items.extend(
-                page.items.into_iter().filter(|p| p.collaborative || p.owner.id.as_deref() == Some(me.as_str())).map(
-                    |p| Playlist {
-                        owned: p.owner.id.as_deref() == Some(me.as_str()),
-                        uri: format!("spotify:playlist:{}", p.id),
-                        name: p.name,
-                        track_count: p.items.total.max(p.tracks.total),
-                    },
-                ),
-            );
+            let (rows, got, total) = self.playlist_rows(&me, api_offset, limit, fresh).await?;
+            items.extend(rows);
             api_offset += got;
-            if got == 0 || api_offset >= page.total || api_offset >= PLAYLISTS_MAX {
+            if got == 0 || api_offset >= total || api_offset >= PLAYLISTS_MAX {
                 break;
             }
         }
         let total = items.len() as u32;
         Ok(Page { items, offset: 0, total, skipped: 0 })
+    }
+
+    async fn playlist_now(&self, uri: &Uri) -> PortResult<Option<Playlist>> {
+        if uri == LIKED_URI {
+            return self.liked_row(Fresh::Refetch).await.map(Some);
+        }
+        let me = self.me_id().await?.to_string();
+        let mut offset = 0;
+        loop {
+            let (rows, got, total) = self.playlist_rows(&me, offset, PAGE, Fresh::Refetch).await?;
+            if let Some(found) = rows.into_iter().find(|p| p.uri == *uri) {
+                return Ok(Some(found));
+            }
+            offset += got;
+            if got == 0 || offset >= total || offset >= PLAYLISTS_MAX {
+                return Ok(None);
+            }
+        }
     }
 
     async fn artists(&self, after: Option<&Uri>, limit: u32) -> PortResult<Page<Artist>> {
@@ -670,8 +737,7 @@ impl SpotifyApi for LiveApi {
             return Ok(Page { items, offset, total, skipped: 0 });
         }
         let path = format!("/playlists/{}/items", id_of(context));
-        let read =
-            |p: Paging<PlaylistItem>| (p.items.into_iter().map(|i| i.item.map(to_track)).collect::<Vec<_>>(), p.total);
+        let read = playlist_songs;
         let tag = self.list_tag(context).await;
         if offset == 0 {
             let stored =
@@ -683,16 +749,32 @@ impl SpotifyApi for LiveApi {
         // Development-mode apps may only read playlists the user owns or
         // collaborates on (403), and never Spotify's editorial ones (404).
         let page: Paging<PlaylistItem> =
-            self.auth.get_json(&path, &tracks_query(offset, limit), list_fresh(&tag)).await.map_err(|e| match e {
-                PortError::Http { status: 403, .. } => {
-                    PortError::Other("Spotify only lets this app open playlists you own or collaborate on.".into())
-                }
-                PortError::Http { status: 404, .. } => {
-                    PortError::Other("Spotify doesn't let this app open its own editorial playlists.".into())
-                }
-                e => e,
-            })?;
+            self.auth.get_json(&path, &tracks_query(offset, limit), list_fresh(&tag)).await.map_err(cant_open)?;
         let (items, total) = read(page);
+        Ok(available(Page { items, offset, total, skipped: 0 }))
+    }
+
+    async fn tracks_again(&self, context: &Uri, offset: u32) -> PortResult<Page<Track>> {
+        if !context.starts_with("spotify:playlist:") {
+            return self.tracks(context, offset, PAGE).await; // the most Spotify sends of Liked Songs
+        }
+        let path = format!("/playlists/{}/items", id_of(context));
+        let tag = self.list_tag(context).await;
+        let stored = |o: usize| {
+            let query = tracks_query(offset + o as u32, PAGE);
+            self.auth.cached_json(&path, &query, list_fresh(&tag)).map(playlist_songs)
+        };
+        // Read before a limit or a quit cut it short, or by scrolling.
+        if let Some(page) = assemble_from(offset, stored(0), |have| stored(have.len())) {
+            return Ok(available(page));
+        }
+        // Twice what opening it reads, kept as the two pages that would.
+        let query = tracks_query(offset, PAGE * 2);
+        let reply = self.auth.send_json(Method::GET, &path, &query, None).await.map_err(cant_open)?;
+        let (items, total) = playlist_songs(parse(reply.clone())?);
+        for (at, page) in split_pages(&reply, offset) {
+            self.auth.store(&path, &tracks_query(at, PAGE), list_fresh(&tag), &page);
+        }
         Ok(available(Page { items, offset, total, skipped: 0 }))
     }
 
@@ -770,10 +852,16 @@ impl SpotifyApi for LiveApi {
         // Dropped from disk too: the next start must list it.
         self.forget_playlists();
         let made: WirePlaylist = parse(reply)?;
-        if let (Some(snap), Ok(mut snaps)) = (made.snapshot_id, self.snapshots.lock()) {
+        if let (Some(snap), Ok(mut snaps)) = (made.snapshot_id.clone(), self.snapshots.lock()) {
             snaps.insert(made.id.clone(), snap);
         }
-        Ok(Playlist { uri: format!("spotify:playlist:{}", made.id), name: name.into(), track_count: 0, owned: true })
+        Ok(Playlist {
+            uri: format!("spotify:playlist:{}", made.id),
+            name: name.into(),
+            track_count: 0,
+            owned: true,
+            version: made.snapshot_id,
+        })
     }
 
     async fn artist_releases(

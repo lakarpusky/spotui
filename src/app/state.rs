@@ -473,6 +473,8 @@ pub struct CachedTracks {
     pub duration: Duration,
     /// When its first page was fetched; freshness is measured from here.
     stored: Instant,
+    /// Changed in another app since: `g` and Esc still show it, opening it reads it again.
+    outdated: bool,
 }
 
 impl CachedTracks {
@@ -491,7 +493,11 @@ impl From<CachedTracks> for Paged<Track> {
 impl Paged<Track> {
     /// The same songs as a list of their own, cursor on the first.
     pub fn songs(&self) -> Self {
-        Self { items: self.items.clone(), total: self.total, skipped: self.skipped, ..Default::default() }
+        self.songs_at(0)
+    }
+
+    pub fn songs_at(&self, selected: usize) -> Self {
+        Self { items: self.items.clone(), total: self.total, skipped: self.skipped, selected, ..Default::default() }
     }
 }
 
@@ -519,7 +525,7 @@ impl TrackCache {
 
     pub fn fresh(&mut self, uri: &str) -> Option<&CachedTracks> {
         let entry = self.entries.get(uri)?;
-        if Self::ttl(uri).is_some_and(|ttl| entry.stored.elapsed() >= ttl) {
+        if entry.outdated || Self::ttl(uri).is_some_and(|ttl| entry.stored.elapsed() >= ttl) {
             self.remove(uri);
             return None;
         }
@@ -530,9 +536,9 @@ impl TrackCache {
     /// Store the list's current state. `fetched_now` restarts its freshness
     /// (a first page just arrived); otherwise the original fetch time is kept.
     pub fn put(&mut self, uri: &str, tracks: &Paged<Track>, duration: Duration, fetched_now: bool) {
-        let stored = match self.entries.get(uri) {
-            Some(old) if !fetched_now => old.stored,
-            _ => Instant::now(),
+        let (stored, outdated) = match self.entries.get(uri) {
+            Some(old) if !fetched_now => (old.stored, old.outdated),
+            _ => (Instant::now(), false),
         };
         let entry = CachedTracks {
             items: tracks.items.clone(),
@@ -541,6 +547,7 @@ impl TrackCache {
             selected: tracks.selected,
             duration,
             stored,
+            outdated,
         };
         self.entries.insert(uri.to_string(), entry);
         self.touch(uri);
@@ -548,6 +555,16 @@ impl TrackCache {
             if let Some(old) = self.order.pop_front() {
                 self.entries.remove(&old);
             }
+        }
+    }
+
+    pub fn is_outdated(&self, uri: &str) -> bool {
+        self.entries.get(uri).is_some_and(|e| e.outdated)
+    }
+
+    pub fn outdate(&mut self, uri: &str) {
+        if let Some(entry) = self.entries.get_mut(uri) {
+            entry.outdated = true;
         }
     }
 
@@ -600,6 +617,26 @@ impl AppState {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct Recheck {
+    /// The library was edited here meanwhile, so the answer may be from before.
+    pub edited: bool,
+}
+
+/// A list that changed in another app, read again page by page.
+pub struct Update {
+    pub uri: Uri,
+    pub new: Paged<Track>,
+}
+
+impl Update {
+    /// From the first page, once the one on its way is in.
+    pub fn restart(&mut self) {
+        let loading = self.new.loading;
+        self.new = Paged { loading, outdated: loading.then_some(0), ..Default::default() };
+    }
+}
+
 /// How the open `:` command is being entered.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Typing {
@@ -638,6 +675,10 @@ pub struct AppState {
     pub artist_cols: u16,
 
     pub playlists: Paged<Playlist>,
+    /// `:refresh` is asking what changed in other apps.
+    pub recheck: Option<Recheck>,
+    /// Read again in the background, the first one now.
+    pub updates: VecDeque<Update>,
     pub artists: Paged<Artist>,
     /// Each library list's name filter (`:/text`), by `LibraryMode::index`.
     pub lib_filters: [String; 3],
@@ -759,6 +800,8 @@ impl AppState {
             quality: Quality::default(),
             artist_cols: 1,
             playlists: Paged::default(),
+            recheck: None,
+            updates: VecDeque::new(),
             artists: Paged::default(),
             // Playlists can be edited elsewhere; release counts rarely change.
             // Long: opening a playlist refreshes it for free, so this only

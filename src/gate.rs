@@ -23,13 +23,29 @@ const WINDOW: Duration = Duration::from_secs(30);
 /// The longest a user's call waits on a 429 before giving up.
 pub const MAX_RETRY_WAIT: u64 = 32;
 
-tokio::task_local! {
-    /// Set by the runtime on a background effect's task.
-    pub static BACKGROUND: bool;
+/// How carefully a background job calls.
+#[derive(Clone, Copy)]
+pub struct Pace {
+    /// It goes only while the window holds fewer calls than this, whoever's.
+    budget: usize,
+    /// The least time since the last call, whoever's. Doubled by each 429.
+    apart: Duration,
 }
 
-fn is_background() -> bool {
-    BACKGROUND.try_with(|b| *b).unwrap_or(false)
+/// A playlist's length: a call or two per row.
+pub const LENGTHS: Pace = Pace { budget: BUDGET, apart: SPACING };
+/// Reading a changed list again: many calls nobody waits for. Spotify doesn't
+/// publish its limit, so this takes it to be very low: never two calls close
+/// together, and none on top of a busy half minute.
+pub const UPDATE: Pace = Pace { budget: 5, apart: Duration::from_secs(6) };
+
+tokio::task_local! {
+    /// Set by the runtime on each effect's task; `None` for the user's own.
+    pub static BACKGROUND: Option<Pace>;
+}
+
+fn background_pace() -> Option<Pace> {
+    BACKGROUND.try_with(|b| *b).unwrap_or(None)
 }
 
 pub struct RateGate(tokio::sync::Mutex<GateState>);
@@ -43,19 +59,28 @@ struct GateState {
     /// Spotify asked for quiet until then.
     held_until: Instant,
     background_paused_until: Instant,
+    /// 429s so far, several at once counted as one.
+    limited: u32,
 }
 
 impl GateState {
     fn new(now: Instant) -> Self {
-        Self { next: now, recent: VecDeque::new(), last_foreground: now, held_until: now, background_paused_until: now }
+        Self {
+            next: now,
+            recent: VecDeque::new(),
+            last_foreground: now,
+            held_until: now,
+            background_paused_until: now,
+            limited: 0,
+        }
     }
 
-    /// When the window has room for one more call.
-    fn budget_ready(&mut self, now: Instant) -> Instant {
+    /// When the window holds fewer than `budget` calls.
+    fn budget_ready(&mut self, now: Instant, budget: usize) -> Instant {
         while self.recent.front().is_some_and(|&t| t + WINDOW <= now) {
             self.recent.pop_front();
         }
-        match self.recent.len().checked_sub(BUDGET) {
+        match self.recent.len().checked_sub(budget) {
             Some(i) => self.recent[i] + WINDOW,
             None => now,
         }
@@ -68,10 +93,17 @@ impl GateState {
 
     /// Book the next slot for a user call; returns when it may go.
     fn book_foreground(&mut self, now: Instant) -> Instant {
-        let at = self.next.max(self.budget_ready(now)).max(now);
+        let at = self.next.max(self.budget_ready(now, BUDGET)).max(now);
         self.take(at);
         self.last_foreground = at;
         at
+    }
+
+    /// When a background call may go, unless a user's comes first.
+    fn background_ready(&mut self, now: Instant, pace: Pace) -> Instant {
+        let budget = self.budget_ready(now, pace.budget);
+        let apart = self.recent.back().map_or(now, |&last| last + pace.apart * 2u32.pow(self.limited.min(5)));
+        self.next.max(budget).max(apart).max(self.last_foreground + IDLE).max(self.background_paused_until)
     }
 
     /// Whether a 429 came while the call booked for `at` waited; it gives up
@@ -85,6 +117,9 @@ impl GateState {
     }
 
     fn penalize(&mut self, now: Instant, secs: u64) {
+        if now >= self.held_until {
+            self.limited += 1;
+        }
         // Several at once ask for the same quiet, so they don't add up.
         self.held_until = self.held_until.max(now + Duration::from_secs(secs.min(MAX_RETRY_WAIT)));
         self.next = self.next.max(self.held_until);
@@ -100,13 +135,12 @@ impl RateGate {
 
     /// Wait for this task's turn to make one call.
     pub async fn wait(&self) {
-        let background = is_background();
+        let background = background_pace();
         loop {
             let mut g = self.0.lock().await;
             let now = Instant::now();
-            if background {
-                let budget = g.budget_ready(now);
-                let ready = g.next.max(budget).max(g.last_foreground + IDLE).max(g.background_paused_until);
+            if let Some(pace) = background {
+                let ready = g.background_ready(now, pace);
                 if ready <= now {
                     g.take(now);
                     return;

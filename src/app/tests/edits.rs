@@ -26,6 +26,7 @@ fn in_playlist(liked: &[usize]) -> AppState {
             name: "Liked Songs".into(),
             track_count: liked.len() as u32,
             owned: true,
+            version: None,
         },
     );
     s.active_context = Some(P.into());

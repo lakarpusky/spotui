@@ -11,7 +11,7 @@ use librespot::oauth::OAuthToken;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 
-use crate::adapters::api::{releases_query, tracks_query, LiveApi};
+use crate::adapters::api::{releases_query, split_pages, tracks_query, LiveApi};
 use crate::adapters::auth::{cache_key, read_refresh, WebAuth};
 use crate::adapters::disk_cache::{DiskCache, Fresh};
 use crate::adapters::vault::Vault;
@@ -148,7 +148,7 @@ fn playlists_keep_their_counts_and_only_what_can_open() {
             {"id": "followed", "owner": null, "collaborative": null},
         ]}),
     );
-    let lists = now(r.api().playlists(0, PAGE)).items;
+    let lists = now(r.api().playlists(0, PAGE, false)).items;
     let got: Vec<_> = lists.iter().map(|p| (p.uri.as_str(), p.track_count, p.owned)).collect();
     assert_eq!(
         got,
@@ -159,6 +159,52 @@ fn playlists_keep_their_counts_and_only_what_can_open() {
             ("spotify:playlist:shared", 0, false),
         ]
     );
+}
+
+#[test]
+fn a_refresh_never_takes_a_stored_answer() {
+    let r = Replies::new("refresh");
+    r.store("/me", &[], json!({"id": "me"}));
+    r.store("/me/tracks", &page(1, 0), json!({"total": 7}));
+    let list = json!({"total": 1, "items": [{"id": "p", "owner": {"id": "me"}}]});
+    r.store("/me/playlists", &page(PAGE, 0), list);
+    let api = r.api();
+    assert_eq!(now(api.playlists(0, PAGE, false)).items.len(), 2, "stored");
+    // Asking Spotify is an error here.
+    assert!(api.playlists(0, PAGE, true).now_or_never().unwrap().is_err());
+    for uri in [LIKED_URI, "spotify:playlist:p"] {
+        assert!(api.playlist_now(&uri.to_string()).now_or_never().unwrap().is_err(), "{uri}");
+    }
+}
+
+#[test]
+fn an_update_cut_short_never_pays_twice_for_what_it_read() {
+    let r = Replies::new("update");
+    r.store("/me", &[], json!({"id": "me"}));
+    r.store("/me/tracks", &page(1, 0), json!({"total": 0}));
+    let list = json!({"total": 1, "items": [{"id": ID, "owner": {"id": "me"}, "snapshot_id": "v2"}]});
+    r.store("/me/playlists", &page(PAGE, 0), list);
+    let api = r.api();
+    now(api.playlists(0, PAGE, false));
+
+    // One call's 100 songs of 130, the 4th not available, kept for v2 of the list.
+    let song = |i: usize| if i == 3 { json!({"item": null}) } else { json!({"item": {"uri": format!("s{i}")}}) };
+    let reply = json!({"total": 130, "items": (0..100).map(song).collect::<Vec<_>>()});
+    let path = format!("/playlists/{ID}/items");
+    let pages = split_pages(&reply, 0);
+    assert_eq!(pages.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [0, 50]);
+    for (at, body) in pages {
+        let v2 = Fresh::While { tag: "v2", max: Duration::MAX };
+        r.disk.put(&cache_key(&path, &tracks_query(at, PAGE)), v2, &body);
+    }
+    // Asking Spotify is an error here, as in the middle of a limit.
+    let uri = format!("spotify:playlist:{ID}");
+    let got = now(api.tracks_again(&uri, 0));
+    assert_eq!((got.items.len(), got.skipped, got.total), (99, 1, 130));
+    assert_eq!(now(api.tracks(&uri, 0, PAGE)).items.len(), 99, "opening it finds them too");
+    let rest = now(api.tracks_again(&uri, 50));
+    assert_eq!((rest.items[0].uri.as_str(), rest.items.len(), rest.offset), ("s50", 50, 50));
+    assert!(api.tracks_again(&uri, 100).now_or_never().unwrap().is_err(), "only what's missing is asked for");
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Library lists and track lists: paging, cursor rules, the track cache.
 
 use super::*;
+use crate::app::action::Edit;
 
 fn paged_tracks(loaded: usize, total: u32) -> AppState {
     let mut s = state_with(loaded, total, 0);
@@ -362,4 +363,324 @@ fn a_page_waiting_for_the_cursor_to_rest_never_loads_the_other_panel() {
     reduce(&mut s, Action::MoveSelection(1));
     reduce(&mut s, Action::CyclePane);
     assert_eq!(fetched_tracks_at(&settle(&mut s)), None);
+}
+
+const GYM: &str = "spotify:playlist:gym";
+const LIKED: &str = model::LIKED_URI;
+
+fn lists(gym: &str, songs: u32) -> Vec<Playlist> {
+    let row = |uri: &str, version: &str| Playlist { version: Some(version.into()), ..playlist(uri) };
+    vec![row(model::LIKED_URI, "l"), Playlist { track_count: songs, ..row(GYM, gym) }, row("spotify:playlist:b", "b")]
+}
+
+/// Playlist b, then Gym (3 songs) opened, Gym on screen.
+fn on_gym() -> AppState {
+    let mut s = AppState::new();
+    reduce(&mut s, Action::LoadedPlaylists(page(lists("v1", 3), 3)));
+    for (row, uri) in [(2, "spotify:playlist:b"), (1, GYM)] {
+        open(&mut s, row);
+        load(&mut s, uri, 3);
+    }
+    s.focus = Pane::Tracks;
+    s
+}
+
+/// Which list `:refresh` asks about; "" for the library's rows.
+fn refreshes(s: &mut AppState) -> Option<String> {
+    match command(s, "refresh").pop() {
+        Some(Effect::RecheckList { uri }) => Some(uri),
+        Some(Effect::RecheckPlaylists) => Some(String::new()),
+        _ => None,
+    }
+}
+
+fn gym_now(s: &mut AppState, version: &str, songs: u32) -> Vec<Effect> {
+    let row = lists(version, songs).remove(1);
+    reduce(s, Action::RecheckedList(GYM.into(), Some(row)))
+}
+
+fn in_30_s(s: &mut AppState) {
+    s.refreshed_at = s.refreshed_at.map(|t| t - Duration::from_secs(30));
+}
+
+/// The page asked for in the background: which list, from where.
+fn updates(fx: &[Effect]) -> Option<(&str, u32)> {
+    match fx {
+        [] => None,
+        [e @ Effect::UpdateTracks { context, offset }] if e.is_background() => Some((context, *offset)),
+        _ => panic!("one background call at a time: {fx:?}"),
+    }
+}
+
+/// `n` of `now`'s songs from `at`, as Spotify sends them.
+fn songs_from(now: &[usize], at: u32, n: usize) -> Page<Track> {
+    let songs = now.iter().skip(at as usize).take(n).copied().map(track).collect();
+    page_at(songs, now.len() as u32, at)
+}
+
+/// An update reads as many as one call can bring.
+fn arrives(s: &mut AppState, uri: &str, now: &[usize], at: u32) -> Vec<Effect> {
+    let n = if uri == LIKED { 50 } else { 100 };
+    reduce(s, Action::UpdatedTracks(uri.into(), songs_from(now, at, n)))
+}
+
+/// `uri` opened with the first `loaded` songs of `was`, the cursor on `row`, then
+/// refreshed: elsewhere it became `now`. Answers for as long as it asks, and
+/// counts the calls.
+fn refreshed(uri: &str, was: &[usize], loaded: usize, row: usize, now: &[usize]) -> (AppState, usize) {
+    let mut s = AppState::new();
+    reduce(&mut s, Action::LoadedPlaylists(page(lists("v1", was.len() as u32), 3)));
+    open(&mut s, if uri == GYM { 1 } else { 0 });
+    let songs = was[..loaded].iter().copied().map(track).collect();
+    reduce(&mut s, Action::LoadedTracks(uri.into(), page(songs, was.len() as u32)));
+    s.focus = Pane::Tracks;
+    s.tracks.selected = row;
+    refreshes(&mut s);
+    let changed = Playlist { track_count: now.len() as u32, version: Some("v2".into()), ..playlist(uri) };
+    let mut fx = reduce(&mut s, Action::RecheckedList(uri.into(), Some(changed)));
+    let mut calls = 0;
+    while let Some((_, at)) = updates(&fx) {
+        assert_eq!((s.tracks.items.len(), s.tracks.selected, s.tracks.loading), (loaded, row, false), "untouched");
+        calls += 1;
+        fx = arrives(&mut s, uri, now, at);
+    }
+    assert!(s.updates.is_empty());
+    (s, calls)
+}
+
+fn ids(s: &AppState) -> Vec<usize> {
+    s.tracks.items.iter().map(|t| t.uri.rsplit(':').next().unwrap().parse().unwrap()).collect()
+}
+
+#[test]
+fn refresh_reads_the_songs_again_only_if_they_changed() {
+    let mut s = on_gym();
+    assert_eq!(refreshes(&mut s).as_deref(), Some(GYM), "only about this one");
+    assert_eq!(refreshes(&mut s), None, "one at a time");
+    assert!(gym_now(&mut s, "v1", 3).is_empty(), "unchanged");
+    assert_eq!(refreshes(&mut s), None, "every 30 seconds");
+
+    in_30_s(&mut s);
+    refreshes(&mut s);
+    assert_eq!(updates(&gym_now(&mut s, "v2", 4)), Some((GYM, 0)));
+    in_30_s(&mut s);
+    assert_eq!(refreshes(&mut s), None, "already being updated");
+    assert!(arrives(&mut s, GYM, &[9, 0, 1, 2], 0).is_empty());
+    assert_eq!(ids(&s), [9, 0, 1, 2]);
+    assert!(open(&mut s, 2).is_empty(), "b didn't change: from memory");
+    assert!(open(&mut s, 1).is_empty(), "and Gym is up to date");
+}
+
+#[test]
+fn an_update_reads_as_many_songs_as_were_loaded_and_keeps_the_cursor_on_its_song() {
+    let was: Vec<usize> = (0..200).collect();
+    let on_top: Vec<usize> = [900, 901].into_iter().chain(0..200).collect();
+    // All of it was loaded, so all of it is read: shuffle covers the whole list.
+    let (s, calls) = refreshed(GYM, &was, 200, 10, &on_top);
+    assert_eq!((s.tracks.selected, calls), (12, 3));
+    assert_eq!(ids(&s), on_top);
+    // Half of it was; row 99 moved to the next page.
+    for (row, calls) in [(10, 1), (99, 2)] {
+        let (s, sent) = refreshed(GYM, &was, 100, row, &on_top);
+        assert_eq!((s.tracks.selected, sent), (row + 2, calls), "from row {row}");
+    }
+    let gone: Vec<usize> = (0..200).filter(|i| *i != 99).collect();
+    let (s, calls) = refreshed(GYM, &was, 100, 99, &gone);
+    assert_eq!((s.tracks.selected, calls), (99, 1), "its song is gone: the same row, no search for it");
+}
+
+#[test]
+fn liked_songs_are_read_only_as_far_as_they_changed() {
+    let was: Vec<usize> = (0..788).collect();
+    let liked: Vec<usize> = [900].into_iter().chain(0..788).collect();
+    let unliked: Vec<usize> = (0..788).filter(|i| *i != 60).collect();
+    let both: Vec<usize> = [900].into_iter().chain((0..788).filter(|i| *i != 60)).collect();
+    for (now, most) in [(&liked, 1), (&unliked, 2), (&both, 2), (&was, 1)] {
+        let (s, calls) = refreshed(LIKED, &was, 788, 300, now);
+        assert_eq!((&ids(&s), s.tracks.total), (now, now.len() as u32));
+        assert_eq!(s.tracks.items[s.tracks.selected].uri, track(300).uri);
+        assert_eq!(calls, most);
+        // Partly loaded, the next page starts where the songs here end.
+        let (s, _) = refreshed(LIKED, &was, 150, 20, now);
+        assert_eq!(ids(&s), now[..s.tracks.items.len()]);
+        assert!(s.tracks.items.len() >= 149 && s.tracks.has_more());
+    }
+}
+
+#[test]
+fn an_update_keeps_the_cursor_on_the_same_copy_of_a_song() {
+    let was: Vec<usize> = (0..60).chain([3]).collect();
+    let now: Vec<usize> = [900].into_iter().chain(0..60).chain([3]).collect();
+    let (s, _) = refreshed(GYM, &was, 61, 60, &now);
+    assert_eq!(s.tracks.selected, 61, "the second copy, not the first");
+}
+
+#[test]
+fn an_update_goes_on_while_the_user_is_elsewhere() {
+    let mut s = on_gym();
+    s.tracks.selected = 1;
+    refreshes(&mut s);
+    gym_now(&mut s, "v2", 120);
+    assert!(open(&mut s, 2).is_empty());
+    assert!(open(&mut s, 1).is_empty(), "the songs here will do meanwhile");
+    assert_eq!(ids(&s), [0, 1, 2]);
+    open(&mut s, 2);
+    let now: Vec<usize> = (900..903).chain(0..117).collect();
+    assert_eq!(updates(&arrives(&mut s, GYM, &now, 0)), Some((GYM, 100)));
+    assert!(arrives(&mut s, GYM, &now, 100).is_empty());
+    assert_eq!(s.active_context.as_deref(), Some("spotify:playlist:b"), "nothing moves on screen");
+    assert!(open(&mut s, 1).is_empty(), "it's here already");
+    assert_eq!((ids(&s), s.tracks.selected), (now, 4));
+}
+
+#[test]
+fn updates_go_one_after_the_other_and_before_the_lengths() {
+    let mut s = on_gym();
+    refreshes(&mut s);
+    gym_now(&mut s, "v2", 4);
+    open(&mut s, 2);
+    in_30_s(&mut s);
+    s.focus = Pane::Tracks;
+    assert_eq!(refreshes(&mut s).as_deref(), Some("spotify:playlist:b"));
+    let b = Playlist { version: Some("b2".into()), ..playlist("spotify:playlist:b") };
+    assert!(reduce(&mut s, Action::RecheckedList(b.uri.clone(), Some(b))).is_empty(), "Gym is first");
+    assert!(reduce(&mut s, Action::Tick).is_empty(), "no lengths meanwhile");
+    assert_eq!(updates(&arrives(&mut s, GYM, &[0, 1, 2, 3], 0)), Some(("spotify:playlist:b", 0)));
+}
+
+#[test]
+fn an_update_that_fails_keeps_the_songs_and_can_be_tried_again() {
+    let mut s = on_gym();
+    refreshes(&mut s);
+    let sent = gym_now(&mut s, "v2", 4).remove(0);
+    reduce(&mut s, Action::PortFailed(sent, "offline".into()));
+    assert!(s.tracks.items.len() == 3 && s.updates.is_empty() && s.last_error.is_some());
+    in_30_s(&mut s);
+    refreshes(&mut s);
+    assert_eq!(updates(&gym_now(&mut s, "v2", 4)), Some((GYM, 0)), "not taken for up to date");
+}
+
+#[test]
+fn refresh_on_the_library_updates_its_rows_and_what_changed_is_read_when_opened() {
+    let mut s = on_gym();
+    open(&mut s, 2);
+    let mut now = lists("v2", 4);
+    now.insert(1, playlist("spotify:playlist:new"));
+    s.focus = Pane::Library;
+    assert_eq!(refreshes(&mut s).as_deref(), Some(""));
+    assert!(reduce(&mut s, Action::Rechecked(page(now.clone(), 4))).is_empty(), "b is on screen, unchanged");
+    assert_eq!((s.playlists.items.len(), s.playlists.selected), (4, 3), "the new one is in, the cursor on its row");
+    assert_eq!(fetched_tracks_at(&open(&mut s, 2)), Some(0), "Gym changed: read when opened");
+}
+
+#[test]
+fn a_list_that_changes_again_while_it_updates_is_read_from_the_start() {
+    let mut s = on_gym();
+    refreshes(&mut s);
+    gym_now(&mut s, "v2", 1);
+    in_30_s(&mut s);
+    s.focus = Pane::Library;
+    refreshes(&mut s);
+    assert!(reduce(&mut s, Action::Rechecked(page(lists("v3", 1), 3))).is_empty(), "one is on its way");
+    assert_eq!(updates(&arrives(&mut s, GYM, &[5], 0)), Some((GYM, 0)));
+    arrives(&mut s, GYM, &[6], 0);
+    assert_eq!(ids(&s), [6]);
+}
+
+#[test]
+fn refresh_never_undoes_a_change_made_here_meanwhile() {
+    let take_out = |i| Edit::TakeOut { playlist: playlist(GYM), track: track(i) };
+    // While it asks: the answer is dropped.
+    let mut s = on_gym();
+    refreshes(&mut s);
+    reduce(&mut s, Action::Edited(take_out(1)));
+    assert!(gym_now(&mut s, "v1", 3).is_empty());
+    assert_eq!(ids(&s), [0, 2]);
+    assert!(refreshes(&mut s).is_some(), "and it can be asked again at once");
+
+    // While its pages load: the one on its way is read again, those in follow the edit.
+    let mut s = on_gym();
+    refreshes(&mut s);
+    let mut now: Vec<usize> = (0..120).collect();
+    gym_now(&mut s, "v2", 120);
+    assert_eq!(updates(&arrives(&mut s, GYM, &now, 0)), Some((GYM, 100)));
+    s.changing = true;
+    reduce(&mut s, Action::Edited(take_out(1)));
+    let old = now.clone();
+    now.remove(1);
+    assert_eq!(updates(&arrives(&mut s, GYM, &old, 100)), Some((GYM, 99)));
+    // A page that comes before Spotify confirms waits for that, sending nothing.
+    s.changing = true;
+    assert!(arrives(&mut s, GYM, &now, 99).is_empty());
+    assert!(reduce(&mut s, Action::Tick).is_empty());
+    reduce(&mut s, Action::Edited(take_out(2)));
+    now.remove(1);
+    assert_eq!(updates(&reduce(&mut s, Action::Tick)), Some((GYM, 98)));
+    arrives(&mut s, GYM, &now, 98);
+    assert_eq!(ids(&s), now, "every song once, neither of those two");
+}
+
+#[test]
+fn scrolling_on_during_an_update_still_loads_at_once() {
+    let mut s = AppState::new();
+    reduce(&mut s, Action::LoadedPlaylists(page(lists("v1", 200), 3)));
+    open(&mut s, 1);
+    let songs: Vec<usize> = (0..200).collect();
+    reduce(&mut s, Action::LoadedTracks(GYM.into(), songs_from(&songs, 0, 100)));
+    refreshes(&mut s);
+    gym_now(&mut s, "v2", 200);
+    s.tracks.selected = 99;
+    reduce(&mut s, Action::MoveSelection(1));
+    assert_eq!(fetched_tracks_at(&settle(&mut s)), Some(100));
+    arrives(&mut s, GYM, &songs, 0);
+    assert!(s.tracks.loading, "that page still counts");
+    reduce(&mut s, Action::LoadedTracks(GYM.into(), songs_from(&songs, 100, 50)));
+    assert_eq!(ids(&s), songs[..150]);
+}
+
+#[test]
+fn a_playlist_emptied_elsewhere_is_read_again_only_once() {
+    let (mut s, calls) = refreshed(GYM, &[0, 1, 2], 3, 1, &[]);
+    assert_eq!((calls, s.tracks.items.len()), (1, 0));
+    in_30_s(&mut s);
+    refreshes(&mut s);
+    assert!(gym_now(&mut s, "v2", 0).is_empty(), "it's still empty");
+}
+
+#[test]
+fn refresh_says_so_when_nothing_changed_after_all() {
+    let said = |s: &AppState| s.notice.as_ref().map(|(_, msg)| msg.clone());
+    // An edit made here gives the playlist a new version, with the songs already here.
+    let (s, _) = refreshed(GYM, &[0, 1, 2], 3, 0, &[0, 1, 2]);
+    assert_eq!(said(&s).as_deref(), Some("Nothing changed"));
+    // Two of its five songs aren't available: the row counts the three that are.
+    let mut s = on_gym();
+    s.focus = Pane::Library;
+    refreshes(&mut s);
+    reduce(&mut s, Action::Rechecked(page(lists("v1", 5), 3)));
+    assert_eq!(said(&s).as_deref(), Some("Nothing changed"));
+    assert_eq!(s.playlists.items[1].track_count, 3);
+}
+
+#[test]
+fn a_refresh_never_leaves_the_cursor_on_a_row_the_filter_hides() {
+    let mut s = on_gym();
+    s.tracks.items[1].title = "match".into();
+    s.tracks_filter = "match".into();
+    s.tracks.selected = 1;
+    refreshes(&mut s);
+    gym_now(&mut s, "v2", 3);
+    let other = Track { title: "match too".into(), ..track(7) };
+    reduce(&mut s, Action::UpdatedTracks(GYM.into(), page(vec![track(0), track(5), other], 3)));
+    assert_eq!(s.tracks.selected, 2);
+
+    let mut s = on_gym();
+    s.focus = Pane::Library;
+    s.playlists.items.iter_mut().for_each(|p| p.name = p.uri.clone());
+    s.lib_filters[LibraryMode::Playlists.index()] = "playlist".into();
+    refreshes(&mut s);
+    // Gym is gone, and Liked Songs, which the filter hides, is on its row.
+    let now = [2, 0].map(|i| s.playlists.items[i].clone()).to_vec();
+    reduce(&mut s, Action::Rechecked(page(now, 2)));
+    assert_eq!(s.playlists.selected, 0);
 }

@@ -93,6 +93,8 @@ pub struct Playlist {
     pub track_count: u32,
     /// The user's own, not one shared with them (collaborative).
     pub owned: bool,
+    /// Another one means its songs changed since. None if Spotify left it out.
+    pub version: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

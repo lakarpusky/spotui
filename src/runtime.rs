@@ -24,7 +24,7 @@ use crate::app::ports::{Player, PortError, PortResult, SpotifyApi, PAGE};
 use crate::app::settings::Settings;
 use crate::app::state::Overlay;
 use crate::app::{bootstrap_effects, reduce, Action, AppState, Effect};
-use crate::gate::{RateGate, BACKGROUND, MAX_RETRY_WAIT};
+use crate::gate::{RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, UPDATE};
 use crate::ui::{keymap, render};
 
 const TICK: Duration = Duration::from_millis(250);
@@ -190,7 +190,10 @@ impl Runtime {
         let player = self.player.clone();
         let tx = self.tx.clone();
         let gate = self.gate.clone();
-        let background = effect.is_background();
+        let background = match &effect {
+            Effect::UpdateTracks { .. } => Some(UPDATE),
+            other => other.is_background().then_some(LENGTHS),
+        };
 
         tokio::spawn(BACKGROUND.scope(background, async move {
             let mut backoff = 2u64;
@@ -213,7 +216,8 @@ impl Runtime {
                         time::sleep(jitter()).await;
                         continue;
                     }
-                    if background {
+                    // One the user asked for says so instead (`UpdateTracks`).
+                    if matches!(effect, Effect::FetchPlaylistLengths { .. }) {
                         // The lane stays parked on this job: nothing more is
                         // fetched in the background this session.
                         tracing::warn!(?effect, "background call dropped after rate limits");
@@ -244,11 +248,16 @@ impl Runtime {
 async fn dispatch(effect: &Effect, api: &Arc<dyn SpotifyApi>, player: &Arc<dyn Player>) -> Outcome {
     use Effect::*;
     match effect {
-        FetchPlaylists { offset } => result(api.playlists(*offset, PAGE).await, Action::LoadedPlaylists),
+        FetchPlaylists { offset } => result(api.playlists(*offset, PAGE, false).await, Action::LoadedPlaylists),
+        RecheckList { uri } => result(api.playlist_now(uri).await, |now| Action::RecheckedList(uri.clone(), now)),
+        RecheckPlaylists => result(api.playlists(0, PAGE, true).await, Action::Rechecked),
         FetchArtists { after } => result(api.artists(after.as_ref(), PAGE).await, Action::LoadedArtists),
         FetchAlbums { offset } => result(api.albums(*offset, PAGE).await, Action::LoadedAlbums),
         FetchTracks { context, offset } => {
             result(api.tracks(context, *offset, PAGE).await, |page| Action::LoadedTracks(context.clone(), page))
+        }
+        UpdateTracks { context, offset } => {
+            result(api.tracks_again(context, *offset).await, |page| Action::UpdatedTracks(context.clone(), page))
         }
         FetchPlaylistLengths { uri, offset } => background(api.playlist_lengths(uri, *offset).await, effect, |page| {
             Action::LoadedPlaylistLengths { uri: uri.clone(), offset: *offset, page }

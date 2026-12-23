@@ -75,5 +75,6 @@ fn refresh_asks_again_only_for_what_failed_and_once_every_30_seconds() {
 
     let mut s = state_with(3, 3, 0);
     s.focus = Pane::Tracks;
-    assert!(command(&mut s, "refresh").is_empty(), "loaded fine");
+    s.active_context = Some("spotify:album:a".into());
+    assert!(command(&mut s, "refresh").is_empty(), "loaded fine, and albums don't change");
 }

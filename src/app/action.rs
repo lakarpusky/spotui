@@ -50,6 +50,12 @@ pub enum Action {
     ToggleKeys,
 
     LoadedPlaylists(Page<Playlist>),
+    /// `:refresh`: the playlists as they are now.
+    Rechecked(Page<Playlist>),
+    /// The same for the one on screen; `None` when it's gone.
+    RecheckedList(Uri, Option<Playlist>),
+    /// A page of a list that changed.
+    UpdatedTracks(Uri, Page<Track>),
     LoadedArtists(Page<Artist>),
     LoadedAlbums(Page<Album>),
     LoadedTracks(Uri, Page<Track>),
@@ -112,7 +118,7 @@ impl Effect {
     /// lets them through only when the app is idle, so they never delay
     /// what the user is doing or push it into Spotify's rate limit.
     pub fn is_background(&self) -> bool {
-        matches!(self, Self::FetchPlaylistLengths { .. })
+        matches!(self, Self::FetchPlaylistLengths { .. } | Self::UpdateTracks { .. })
     }
 
     /// Commands to the player, which have to reach it in order. Not
@@ -161,6 +167,17 @@ impl Edit {
 #[derive(Debug)]
 pub enum Effect {
     FetchPlaylists {
+        offset: u32,
+    },
+    /// Read the playlists again, whatever is stored.
+    RecheckPlaylists,
+    /// Only this one, to see whether its songs changed.
+    RecheckList {
+        uri: Uri,
+    },
+    /// A page of a list that changed. Background work.
+    UpdateTracks {
+        context: Uri,
         offset: u32,
     },
     /// Followed artists page by cursor: the last loaded artist's uri.

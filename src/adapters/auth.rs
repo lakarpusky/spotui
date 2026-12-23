@@ -398,6 +398,11 @@ impl WebAuth {
         self.request(method, path, query, body).await
     }
 
+    /// Keep `reply` as the answer to `path` and `query`.
+    pub fn store(&self, path: &str, query: &[(&str, String)], fresh: Fresh<'_>, reply: &serde_json::Value) {
+        self.disk.put(&cache_key(path, query), fresh, reply);
+    }
+
     /// After a browser login: what's stored goes unless it's the same user's.
     /// One call (`/me`).
     async fn drop_other_account(&self) {

@@ -61,11 +61,17 @@ pub const PAGE: u32 = 50;
 /// Read side: metadata, library, and current playback — the Web API.
 #[async_trait]
 pub trait SpotifyApi: Send + Sync {
-    async fn playlists(&self, offset: u32, limit: u32) -> PortResult<Page<Playlist>>;
+    /// The whole list at once; `again` reads it from Spotify whatever is stored.
+    async fn playlists(&self, offset: u32, limit: u32, again: bool) -> PortResult<Page<Playlist>>;
+    /// One playlist (or Liked Songs) as Spotify has it now; `None` when it isn't in the library.
+    async fn playlist_now(&self, uri: &Uri) -> PortResult<Option<Playlist>>;
     /// Followed artists, after the artist `after` (cursor-paged by Spotify).
     async fn artists(&self, after: Option<&Uri>, limit: u32) -> PortResult<Page<Artist>>;
     async fn albums(&self, offset: u32, limit: u32) -> PortResult<Page<Album>>;
     async fn tracks(&self, context: &Uri, offset: u32, limit: u32) -> PortResult<Page<Track>>;
+    /// A list that changed, from `offset`: as many songs as one call can bring,
+    /// none for what's stored already.
+    async fn tracks_again(&self, context: &Uri, offset: u32) -> PortResult<Page<Track>>;
     async fn search(&self, query: &str, cat: SearchCategory, offset: u32) -> PortResult<SearchPage>;
     /// One page of an artist's releases, all groups (`None`) or one. One call.
     async fn artist_releases(&self, artist: &Uri, group: Option<ReleaseKind>, offset: u32)

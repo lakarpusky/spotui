@@ -12,7 +12,8 @@ use super::model::{self, Connection, Loadable, RepeatMode, SearchResults, Track,
 use super::ports::{LengthPage, Page};
 use super::settings::{fit_width, Row, SettingsPage};
 use super::state::{
-    step, AppState, ArtistPage, Background, CachedTracks, Deck, LibraryMode, Overlay, Paged, Pane, Typing, View,
+    step, AppState, ArtistPage, Background, CachedTracks, Deck, LibraryMode, Overlay, Paged, Pane, Recheck, Typing,
+    Update, View,
 };
 
 const LOAD_MARGIN: usize = 10;
@@ -256,6 +257,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.playlists.absorb(p);
             vec![]
         }
+        Rechecked(p) => rechecked(state, p),
+        RecheckedList(uri, now) => rechecked_list(state, uri, now),
+        UpdatedTracks(uri, p) => updated_page(state, uri, p),
         LoadedPlaylistLengths { uri, offset, page } => playlist_length_page(state, uri, offset, page),
         LoadedArtists(p) => {
             state.artists.absorb(p);
@@ -454,6 +458,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                     fx.extend(page_in(state));
                 }
             }
+            fx.extend(next_update(state));
             fx.extend(next_background(state));
             fx
         }
@@ -482,6 +487,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         CreatedPlaylist(p) => {
             state.changing = false;
+            edited_during_recheck(state);
             // It has no songs yet, so its length needs no call.
             state.playlist_lengths.put(&p.uri, Some(Duration::ZERO));
             set_notice(state, "+", format!("Created “{}”", p.name));
@@ -534,16 +540,7 @@ fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Track>) -> Vec<Effect> 
     }
     if for_view {
         state.tracks.absorb(p);
-        remember(state, first_page);
-        clamp_artist_cursor(state);
-        state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
-        // A fully loaded playlist gives its exact stats for free.
-        if !state.tracks.has_more() {
-            if let Some(pl) = state.playlists.items.iter_mut().find(|pl| pl.uri == ctx) {
-                pl.track_count = state.tracks.items.len() as u32;
-                state.playlist_lengths.put(&ctx, Some(state.tracks_duration));
-            }
-        }
+        tracks_changed(state, &ctx, first_page);
         state.last_error = None;
     }
     let mut fx = if for_view { find_song(state) } else { vec![] };
@@ -552,6 +549,134 @@ fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Track>) -> Vec<Effect> 
         fx.extend(advance(state));
     }
     fx
+}
+
+/// The songs on screen grew or were replaced: what's derived from them follows.
+fn tracks_changed(state: &mut AppState, ctx: &Uri, first_page: bool) {
+    state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
+    remember(state, first_page);
+    // An emptied list isn't remembered, so its old copy has to go.
+    if state.tracks.items.is_empty() {
+        state.track_cache.remove(ctx);
+    }
+    clamp_artist_cursor(state);
+    if !state.tracks.has_more() {
+        read_whole(state, ctx, state.tracks.items.len(), state.tracks_duration);
+    }
+}
+
+/// A fully loaded playlist gives its exact stats for free.
+fn read_whole(state: &mut AppState, uri: &Uri, songs: usize, length: Duration) {
+    if let Some(row) = state.playlists.items.iter_mut().find(|p| p.uri == *uri) {
+        row.track_count = songs as u32;
+        state.playlist_lengths.put(uri, Some(length));
+    }
+}
+
+/// Read a changed list again in the background, after any that wait already.
+/// The songs here stay up until it's in.
+fn start_update(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+    match state.updates.iter_mut().find(|u| u.uri == uri) {
+        Some(update) => update.restart(),
+        None => state.updates.push_back(Update { uri, new: Paged::default() }),
+    }
+    set_notice(state, "↻", "There are new changes. Updating in the background.".into());
+    next_update(state)
+}
+
+fn updating(state: &AppState, uri: &str) -> bool {
+    state.updates.iter().any(|u| u.uri == uri)
+}
+
+/// The next page of the first list being updated: one call at a time, none
+/// while a library change is on its way.
+fn next_update(state: &mut AppState) -> Vec<Effect> {
+    let Some(Update { uri, new }) = state.updates.front_mut().filter(|u| !u.new.loading && !state.changing) else {
+        return vec![];
+    };
+    new.loading = true;
+    vec![Effect::UpdateTracks { context: uri.clone(), offset: new.next_offset() }]
+}
+
+/// A page read again. The new list takes over once it holds as many songs as
+/// were loaded, the one under the cursor included.
+fn updated_page(state: &mut AppState, uri: Uri, p: Page<Track>) -> Vec<Effect> {
+    let on_screen = state.active_context.as_ref() == Some(&uri);
+    let old = if on_screen {
+        Some(state.tracks.songs_at(state.tracks.selected))
+    } else {
+        state.track_cache.peek(&uri).cloned().map(Paged::from)
+    };
+    let Some(Update { new, .. }) = state.updates.front_mut().filter(|u| u.uri == uri && u.new.loading) else {
+        return vec![];
+    };
+    new.loading = false;
+    // The list was edited here meanwhile: this page may be from before or after.
+    if new.outdated.take().is_some() || state.changing {
+        return next_update(state);
+    }
+    let Some(old) = old else {
+        state.updates.pop_front(); // it left the cache, so opening it reads it anyway
+        return next_update(state);
+    };
+    let from = new.next_offset();
+    new.absorb(p);
+    let known = if uri == model::LIKED_URI { known_rest(&old, new) } else { None };
+    if let Some(at) = known {
+        new.items.extend_from_slice(&old.items[at..]);
+    }
+    let row = old.selected;
+    let on = old.items.get(row).map(|t| &t.uri);
+    // A list can hold a song twice: stay on the same copy.
+    let copy = old.items.iter().take(row).filter(|t| Some(&t.uri) == on).count();
+    let copies: Vec<usize> = (0..new.items.len()).filter(|&i| Some(&new.items[i].uri) == on).collect();
+    // Songs added above it moved it down by as many.
+    let reach = row + new.total.saturating_sub(old.total) as usize;
+    let whole = !old.has_more() && !old.items.is_empty();
+    let short = whole || new.items.len() < old.items.len() || copies.len() <= copy && new.items.len() <= reach;
+    if known.is_none() && short && new.has_more() && new.next_offset() > from {
+        return next_update(state);
+    }
+    let same = new.items.iter().map(|t| &t.uri).eq(old.items.iter().map(|t| &t.uri));
+    let same = same && (known.is_some() || !new.has_more());
+    let selected = copies.get(copy).or(copies.last()).copied().unwrap_or(row);
+    let mut list = Paged { selected, ..std::mem::take(new) };
+    state.updates.pop_front();
+    if on_screen {
+        // A page the cursor asked for may be on its way: it counts if it still fits.
+        if state.tracks.loading && state.tracks.next_offset() == list.next_offset() {
+            list.loading = true;
+            list.outdated = state.tracks.outdated;
+        }
+        onto_shown(&mut list, &state.tracks_filter);
+        state.tracks = list;
+        tracks_changed(state, &uri, true);
+    } else if list.items.is_empty() {
+        state.track_cache.remove(&uri);
+    } else {
+        onto_shown(&mut list, "");
+        let length = list.items.iter().map(|t| t.duration).sum();
+        state.track_cache.put(&uri, &list, length, true);
+        if !list.has_more() {
+            read_whole(state, &uri, list.items.len(), length);
+        }
+    }
+    if same {
+        recheck_done(state, false);
+    }
+    next_update(state)
+}
+
+/// Where the rest of Liked Songs starts in the `old` list, once that's known to
+/// be right. New songs only go on top, so with as many left after the last one
+/// read as there were, they're the same ones: no need to read them.
+fn known_rest(old: &Paged<Track>, new: &Paged<Track>) -> Option<usize> {
+    if old.skipped != 0 || new.skipped != 0 {
+        return None; // where the songs left out were isn't known
+    }
+    let last = new.items.last()?;
+    let at = old.items.iter().position(|t| t.uri == last.uri)? + 1;
+    (old.total.checked_sub(at as u32) == new.total.checked_sub(new.items.len() as u32)).then_some(at)
 }
 
 /// The page at `offset` was on its way when its list was edited: ask for it
@@ -571,7 +696,7 @@ fn read_again(state: &mut AppState, ctx: &Uri, offset: u32) -> Vec<Effect> {
 /// cursor, in the library list on screen, whose extra info isn't cached or
 /// has gone stale.
 fn next_background(state: &mut AppState) -> Vec<Effect> {
-    if state.background.is_some() {
+    if state.background.is_some() || !state.updates.is_empty() {
         return vec![];
     }
     let (job, effect) = match state.lib_mode {
@@ -1453,12 +1578,13 @@ fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     state.tracks_filter.clear();
     state.go_to_song = None;
     let check: Vec<Effect> = check_saved(state, &uri).into_iter().collect();
-    if let Some(hit) = state.track_cache.fresh(&uri).cloned() {
+    // Being updated: what's here will do until then.
+    let hit = if updating(state, &uri) { state.track_cache.peek(&uri) } else { state.track_cache.fresh(&uri) };
+    if let Some(hit) = hit.cloned() {
         show_cached(state, hit);
         return check;
     }
-    state.tracks = Paged::default();
-    state.tracks.loading = true;
+    state.tracks = Paged { loading: true, ..Default::default() };
     state.tracks_duration = Duration::ZERO;
     // Being fetched to play (Ctrl+Enter): that reply fills the list too.
     if state.pending_album.as_ref().is_some_and(|(u, _)| *u == uri) {
@@ -1467,6 +1593,95 @@ fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     let mut fx = vec![Effect::FetchTracks { context: uri, offset: 0 }];
     fx.extend(check);
     fx
+}
+
+fn edited_during_recheck(state: &mut AppState) {
+    if let Some(asked) = &mut state.recheck {
+        asked.edited = true;
+    }
+}
+
+/// False when an edit made here crossed the answer to `:refresh`: it may be from
+/// before that, and would undo it here.
+fn recheck_holds(state: &mut AppState) -> bool {
+    let holds = state.recheck.take().is_some_and(|asked| !asked.edited) && !state.changing;
+    if !holds {
+        state.refreshed_at = None;
+        set_error(state, "Your library changed meanwhile. Type :refresh again.".into());
+    }
+    holds
+}
+
+fn rechecked(state: &mut AppState, page: Page<model::Playlist>) -> Vec<Effect> {
+    if !recheck_holds(state) {
+        return vec![];
+    }
+    remember(state, false);
+    let changed = update_playlists(state, page);
+    recheck_done(state, changed);
+    vec![]
+}
+
+fn recheck_done(state: &mut AppState, changed: bool) {
+    set_notice(state, "↻", if changed { "Updated" } else { "Nothing changed" }.into());
+}
+
+/// The list `:refresh` asked about: its songs are read again if they changed.
+fn rechecked_list(state: &mut AppState, uri: Uri, now: Option<model::Playlist>) -> Vec<Effect> {
+    if !recheck_holds(state) {
+        return vec![];
+    }
+    let Some(now) = now else { return fail(state, "This playlist isn't in your library any more.") };
+    let on_screen = state.active_context.as_ref() == Some(&uri);
+    if on_screen {
+        remember(state, false);
+    }
+    let now = update_playlist(state, now);
+    // Also when it changed before and couldn't be read then.
+    if !state.track_cache.is_outdated(&uri) && !(on_screen && state.tracks.items.is_empty() && now.track_count > 0) {
+        recheck_done(state, false);
+        return vec![];
+    }
+    start_update(state, uri)
+}
+
+/// Its row follows, as returned; if its songs changed, they're read again when opened.
+fn update_playlist(state: &mut AppState, mut new: model::Playlist) -> model::Playlist {
+    /// Beyond this a new length costs too many calls for the few minutes it's off.
+    const LENGTH_AGAIN_MAX: u32 = 100;
+    let Some(row) = state.playlists.items.iter_mut().find(|p| p.uri == new.uri) else {
+        state.track_cache.outdate(&new.uri); // nothing to compare it with
+        return new;
+    };
+    let same = new.version.is_some() && row.version == new.version;
+    if same {
+        // An opened list counted only the songs that are available.
+        new.track_count = row.track_count;
+    }
+    let old = std::mem::replace(row, new.clone());
+    if !same {
+        state.track_cache.outdate(&new.uri);
+        // It changed again: what was read of it is old too.
+        state.updates.iter_mut().filter(|u| u.uri == new.uri).for_each(Update::restart);
+        // An edit made here moved the count and the length already.
+        if old.track_count != new.track_count && new.track_count <= LENGTH_AGAIN_MAX {
+            state.playlist_lengths.remove(&new.uri);
+        }
+    }
+    new
+}
+
+/// The playlists as they are now, the cursor kept on its row. True if any changed.
+fn update_playlists(state: &mut AppState, page: Page<model::Playlist>) -> bool {
+    let old = state.playlists.items.clone();
+    let items: Vec<_> = page.items.into_iter().map(|new| update_playlist(state, new)).collect();
+    let row = state.playlists.selected;
+    let at = items.iter().position(|p| old.get(row).is_some_and(|on| on.uri == p.uri));
+    let changed = items != old;
+    state.playlists = Paged { selected: at.unwrap_or(row), ..Default::default() };
+    state.playlists.absorb(Page { items, ..page });
+    onto_shown(&mut state.playlists, &state.lib_filters[LibraryMode::Playlists.index()]);
+    changed
 }
 
 fn show_cached(state: &mut AppState, hit: CachedTracks) {
@@ -1660,7 +1875,8 @@ pub fn bootstrap_effects(state: &mut AppState, initial_context: Option<String>) 
 /// Between two `:refresh`.
 const REFRESH_EVERY: Duration = Duration::from_secs(30);
 
-/// `:refresh`: ask again for what the active panel couldn't load.
+/// `:refresh`: ask again for what the active panel couldn't load, or whether
+/// the playlists or songs it shows changed in another app.
 fn refresh_command(state: &mut AppState) -> Vec<Effect> {
     let (loading, failed) = match (state.focus, &state.view) {
         (Pane::Library, _) => match state.lib_mode {
@@ -1672,16 +1888,33 @@ fn refresh_command(state: &mut AppState) -> Vec<Effect> {
         (Pane::Tracks, View::Artist(page)) => (page.shown().is_some_and(|list| list.loading), !page.shown_read()),
         (Pane::Tracks, View::Settings(_)) => (false, false),
     };
-    if loading {
+    // A list of the user's own may have changed in another app.
+    let songs = state.active_context.clone().filter(|_| state.focus == Pane::Tracks);
+    let recheck = match (&songs, &state.view) {
+        (None, _) => state.focus == Pane::Library && state.lib_mode == LibraryMode::Playlists,
+        (Some(uri), View::Tracks) => uri == model::LIKED_URI || uri.starts_with("spotify:playlist:"),
+        _ => false,
+    };
+    if loading || songs.as_ref().is_some_and(|uri| updating(state, uri)) || state.recheck.is_some() {
         return fail(state, "It's still loading.");
     }
-    if !failed {
+    if !failed && recheck && state.changing {
+        return fail(state, STILL_CHANGING);
+    }
+    if !failed && !recheck {
         return fail(state, "This panel loaded fine, so there's nothing to refresh.");
     }
     if let Some(left) = state.refreshed_at.and_then(|at| REFRESH_EVERY.checked_sub(at.elapsed())) {
         return fail(state, &format!("You can refresh again in {}s.", left.as_secs() + 1));
     }
     state.refreshed_at = Some(Instant::now());
+    if !failed {
+        state.recheck = Some(Recheck::default());
+        return vec![match songs {
+            Some(uri) => Effect::RecheckList { uri },
+            None => Effect::RecheckPlaylists,
+        }];
+    }
     match (state.focus, &state.view) {
         // Switching to a list that failed asks for it again.
         (Pane::Library, _) => reduce(state, Action::SetLibraryMode(state.lib_mode)),
@@ -1756,8 +1989,13 @@ fn remove_command(state: &mut AppState, words: &str, confirmed: Option<Uri>) -> 
 /// The list `:remove song:<name>` looks in: Liked Songs, or the user's own
 /// playlist named after `in:`.
 fn song_list(state: &AppState, name: Option<&str>) -> Result<model::Playlist, String> {
-    let liked =
-        || model::Playlist { uri: model::LIKED_URI.into(), name: "Liked Songs".into(), track_count: 0, owned: true };
+    let liked = || model::Playlist {
+        uri: model::LIKED_URI.into(),
+        name: "Liked Songs".into(),
+        track_count: 0,
+        owned: true,
+        version: None,
+    };
     let Some(name) = name else { return Ok(liked()) };
     let list = playlist_named(state, name)?;
     if list.owned {
@@ -1973,6 +2211,8 @@ fn send_edit(state: &mut AppState, edit: Edit) -> Vec<Effect> {
     send_change(state, Effect::Edit(edit))
 }
 
+const STILL_CHANGING: &str = "One change at a time: the last one is still on its way.";
+
 /// The commands that write to the user's library, one item each.
 const CHANGES: [&str; 6] = ["like", "save", "follow", "add", "remove", "new"];
 
@@ -1984,7 +2224,7 @@ fn change_refused(state: &mut AppState) -> Option<&'static str> {
     if machine && batch {
         return Some("Only the first command of a batch is sent. Type the next one by hand.");
     }
-    state.changing.then_some("One change at a time: the last one is still on its way.")
+    state.changing.then_some(STILL_CHANGING)
 }
 
 fn send_change(state: &mut AppState, change: Effect) -> Vec<Effect> {
@@ -2088,6 +2328,7 @@ fn edit_icon(edit: &Edit) -> &'static str {
 /// The call went through: the lists in memory follow, no refetch.
 fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
     state.changing = false;
+    edited_during_recheck(state);
     let saved = match &edit {
         Edit::Save(_) | Edit::Follow(_) => Some(true),
         Edit::Unsave(_) | Edit::Unfollow(_) => Some(false),
@@ -2103,7 +2344,7 @@ fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
         Edit::Like(t) => {
             let msg = format!("Liked “{}”", t.title);
             edit_list(state, model::LIKED_URI, t.duration, 1, |list, _| {
-                add_top(list, t);
+                add_top(list, t.clone());
                 1
             });
             msg
@@ -2135,13 +2376,14 @@ fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
             state.back.retain(|u| *u != p.uri);
             state.playing_back.retain(|u| *u != p.uri);
             state.track_cache.remove(&p.uri);
+            state.updates.retain(|u| u.uri != p.uri);
             state.playlist_lengths.remove(&p.uri);
             format!("Removed “{}”", p.name)
         }
         Edit::Add { playlist, track } => {
             let msg = format!("Added “{}” to {}", track.title, playlist.name);
             edit_list(state, &playlist.uri, track.duration, 1, |list, _| {
-                add_end(list, track);
+                add_end(list, track.clone());
                 1
             });
             msg
@@ -2214,12 +2456,18 @@ fn edit_list(
     uri: &str,
     song: Duration,
     unseen: i32,
-    change: impl FnOnce(&mut Paged<Track>, &str) -> i32,
+    change: impl Fn(&mut Paged<Track>, &str) -> i32,
 ) {
     let length = |list: &Paged<Track>| list.items.iter().map(|t| t.duration).sum::<Duration>();
     let open = state.active_context.as_deref() == Some(uri);
     if open {
         state.tracks.about_to_change();
+    }
+    if let Some(Update { new, .. }) = state.updates.iter_mut().find(|u| u.uri == uri) {
+        new.about_to_change();
+        if !new.items.is_empty() {
+            change(new, "");
+        }
     }
     let seen = if open && !state.tracks.items.is_empty() {
         let delta = change(&mut state.tracks, &state.tracks_filter);
@@ -2280,6 +2528,9 @@ fn add_playlist(state: &mut AppState, p: model::Playlist) {
 fn request_failed(state: &mut AppState, effect: &Effect) {
     match effect {
         Effect::FetchPlaylists { .. } => state.playlists.load_failed(),
+        Effect::RecheckPlaylists | Effect::RecheckList { .. } => state.recheck = None,
+        // Still marked as changed, so `:refresh` or opening it reads it.
+        Effect::UpdateTracks { context, .. } => state.updates.retain(|u| u.uri != *context),
         Effect::FetchArtists { .. } => state.artists.load_failed(),
         Effect::FetchAlbums { .. } => state.albums.load_failed(),
         Effect::FetchTracks { context, .. } => {
@@ -2354,8 +2605,13 @@ fn drop_items<T: filter::Named>(list: &mut Paged<T>, filter: &str, is: impl Fn(&
     let dropped = before - list.items.len();
     list.total = list.total.saturating_sub(dropped as u32);
     list.selected -= above;
+    onto_shown(list, filter);
+    dropped as i32
+}
+
+/// The cursor on a row the filter shows: its own, else the next one, else the last.
+fn onto_shown<T: filter::Named>(list: &mut Paged<T>, filter: &str) {
     let hits = list.matching(filter);
     let next = hits.iter().find(|&&i| i >= list.selected).or(hits.last());
     list.selected = next.copied().unwrap_or(0);
-    dropped as i32
 }
