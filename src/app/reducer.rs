@@ -478,6 +478,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             add_playlist(state, p);
             vec![]
         }
+        // The background lane's failures are never shown.
+        PortFailed(Effect::FetchPlaylistLengths { uri, offset }, _) => playlist_length_page(state, uri, offset, None),
         PortFailed(effect, msg) => {
             request_failed(state, &effect);
             set_error(state, msg);

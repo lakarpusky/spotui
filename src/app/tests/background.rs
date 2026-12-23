@@ -75,3 +75,13 @@ fn background_only_works_on_the_list_on_screen() {
     reduce(&mut s, Action::LoadedPlaylists(page(vec![playlist("a")], 1)));
     assert!(reduce(&mut s, Action::Tick).is_empty());
 }
+
+#[test]
+fn a_length_that_crashes_is_skipped_quietly_and_the_lane_goes_on() {
+    let mut s = AppState::new();
+    reduce(&mut s, Action::LoadedPlaylists(page(vec![playlist("a"), playlist("b")], 2)));
+    let sent = reduce(&mut s, Action::Tick).remove(0);
+    let fx = reduce(&mut s, Action::PortFailed(sent, "crashed".into()));
+    assert!(matches!(fx.as_slice(), [Effect::FetchPlaylistLengths { uri, offset: 0 }] if uri == "b"), "{fx:?}");
+    assert_eq!(s.last_error, None);
+}

@@ -7,11 +7,12 @@
 //! file marks background effects for it and retries short rate limits.
 
 use std::io::Stdout;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::event::{Event, EventStream};
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use tokio::sync::mpsc::{self, UnboundedSender};
@@ -195,7 +196,12 @@ impl Runtime {
             let mut backoff = 2u64;
             let mut retries = 0;
             loop {
-                let mut outcome = dispatch(&effect, &api, &player).await;
+                // A crash in here counts as a failure, or what waits for the
+                // answer would wait for good.
+                let run = AssertUnwindSafe(dispatch(&effect, &api, &player)).catch_unwind().await;
+                let mut outcome = run.unwrap_or_else(|_| {
+                    Err(PortError::Other("Something went wrong inside spotui. The details are in its log.".into()))
+                });
                 if let Err(PortError::RateLimited { retry_after }) = outcome {
                     // Spotify's Retry-After when it sends one, else our backoff.
                     let wait = retry_after.unwrap_or(backoff);
