@@ -424,6 +424,12 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         PlaybackFailed(..) if state.connection != model::Connection::Online => vec![],
         // The next song couldn't be made ready, or one skipped since: this one plays on.
         PlaybackFailed(uri, _) if state.playback.track.as_ref().is_some_and(|t| t.uri != uri) => vec![],
+        // A stream error often passes: once more, where it was, before anything is said.
+        PlaybackFailed(uri, _) if !state.retried && state.playback.track.is_some() => {
+            state.retried = true;
+            state.playback.progress = state.display_progress();
+            reload(state, uri)
+        }
         PlaybackFailed(_, msg) => {
             state.playback.progress = state.display_progress();
             state.deck = Deck::Empty;
@@ -775,6 +781,7 @@ fn want_cover(state: &AppState, url: Option<&str>) -> Option<Effect> {
 /// playback and don't ask Spotify for a device queue any more.
 fn start_track(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
     state.playback.track = Some(t.clone());
+    state.retried = false;
     state.deck = Deck::Loading;
     state.playback.is_playing = true;
     state.playback.progress = Duration::ZERO;
@@ -818,13 +825,18 @@ fn connection_changed(state: &mut AppState, c: Connection) -> Vec<Effect> {
     let play = std::mem::take(&mut state.resume_on_reconnect);
     let Some(t) = state.playback.track.clone() else { return vec![] };
     state.playback.is_playing = play;
+    reload(state, t.uri)
+}
+
+/// Load the current song again where it was, playing or paused.
+fn reload(state: &mut AppState, track: Uri) -> Vec<Effect> {
     state.deck = Deck::Loading;
     state.last_sync = Instant::now();
     vec![Effect::Play {
         context: state.playing_context.clone().unwrap_or_default(),
-        track: t.uri,
+        track,
         position_ms: state.playback.progress.as_millis() as u32,
-        paused: !play,
+        paused: !state.playback.is_playing,
     }]
 }
 

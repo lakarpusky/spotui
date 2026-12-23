@@ -9,9 +9,23 @@ fn reloaded(effects: &[Effect]) -> Option<(&str, u32, bool)> {
     })
 }
 
+/// Both tries of the current song fail.
 fn fail_current(s: &mut AppState) -> Vec<Effect> {
     let playing = s.playback.track.as_ref().unwrap().uri.clone();
+    reduce(s, Action::PlaybackFailed(playing.clone(), "track unavailable".into()));
     reduce(s, Action::PlaybackFailed(playing, "track unavailable".into()))
+}
+
+#[test]
+fn a_failed_song_is_tried_once_more_where_it_was_before_its_skipped() {
+    let mut s = state_with(3, 3, 0);
+    s.playback.progress = Duration::from_secs(40);
+    let fail = |s: &mut AppState| reduce(s, Action::PlaybackFailed(track(0).uri, "x".into()));
+    assert_eq!(reloaded(&fail(&mut s)), Some(("spotify:track:0", 40_000, true)));
+    assert!(s.last_error.is_none());
+    // Playing for a while doesn't earn it a third, or it could go round for ever.
+    reduce(&mut s, Action::PlayerAt(track(0).uri, Duration::from_secs(41)));
+    assert_eq!(played(&fail(&mut s)), Some("spotify:track:1"));
 }
 
 #[test]

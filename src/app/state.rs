@@ -727,6 +727,8 @@ pub struct AppState {
     /// Tracks that failed to load in a row. Playback stops at a limit instead
     /// of running through the whole list (e.g. while offline).
     pub failed_in_row: u8,
+    /// The current song has had its second try.
+    pub retried: bool,
     pub deck: Deck,
     pub connection: Connection,
     /// When R last went out.
@@ -825,6 +827,7 @@ impl AppState {
             playing_context: None,
             play_queue: Paged::default(),
             failed_in_row: 0,
+            retried: false,
             playing_name: None,
             deck: Deck::Empty,
             connection: Connection::Online,
