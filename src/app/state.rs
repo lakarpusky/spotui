@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use super::action::Edit;
 use super::filter::{shows, ReleaseFilter};
 use super::model::{
     Album, Artist, Connection, Cover, Loadable, Playback, Playlist, Release, ReleaseKind, SearchCategory,
@@ -778,9 +779,10 @@ pub struct AppState {
     /// The playlist `:remove` waits on Enter to remove, and its prompt. The
     /// command line stays open meanwhile; editing or closing it calls it off.
     pub confirm: Option<(Uri, String)>,
-    /// An album to remove once Spotify says it's in the library.
-    pub pending_remove: Option<Album>,
-    /// Albums saved and artists followed (true) or not (false), as checked or
+    /// A change waiting for Spotify to say whether it's in the library: an
+    /// album to remove, a song to like.
+    pub pending_check: Option<Edit>,
+    /// Albums saved, artists followed and songs liked (true) or not (false), as checked or
     /// edited this session; the loaded lists answer the rest.
     pub saved: HashMap<Uri, bool>,
     /// Albums whose saved check is on its way.
@@ -855,7 +857,7 @@ impl AppState {
             batch: false,
             typing: Typing::default(),
             confirm: None,
-            pending_remove: None,
+            pending_check: None,
             saved: HashMap::new(),
             checking: HashSet::new(),
             refreshed_at: None,
@@ -909,6 +911,10 @@ impl AppState {
     pub fn library_says(&self, uri: &str) -> Option<bool> {
         if let Some(saved) = self.saved.get(uri) {
             return Some(*saved);
+        }
+        // For a song, no library list answers: `reducer::liked_says` reads Liked Songs.
+        if uri.starts_with("spotify:track:") {
+            return None;
         }
         let (listed, complete) = if uri.starts_with("spotify:artist:") {
             let l = &self.artists;

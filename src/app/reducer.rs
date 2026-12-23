@@ -301,6 +301,10 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         LoadedAlbums(p) => {
+            // Asked for before an edit moved where it starts.
+            if state.albums.outdated.take_if(|at| *at == p.offset).is_some() {
+                return vec![Effect::FetchAlbums { offset: state.albums.next_offset() }];
+            }
             state.albums.absorb(p);
             vec![]
         }
@@ -506,7 +510,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             if let Some(saved) = saved {
                 state.saved.entry(uri.clone()).or_insert(saved);
             }
-            remove_checked(state, &uri)
+            change_checked(state, &uri)
         }
         CreatedPlaylist(p) => {
             state.changing = false;
@@ -1731,7 +1735,7 @@ fn show_cached(state: &mut AppState, hit: CachedTracks) {
 /// An album or artist opened, when nothing here says whether it's saved or
 /// followed: one check.
 fn check_saved(state: &mut AppState, uri: &str) -> Option<Effect> {
-    if !uri.starts_with("spotify:album:") && !uri.starts_with("spotify:artist:") {
+    if !["spotify:album:", "spotify:artist:", "spotify:track:"].iter().any(|kind| uri.starts_with(kind)) {
         return None;
     }
     (state.library_says(uri).is_none() && state.checking.insert(uri.to_string()))
@@ -1976,6 +1980,10 @@ fn library_command(state: &mut AppState, cmd: &str) -> Vec<Effect> {
         _ => open_artist_page(state).map(Edit::Follow).ok_or("Open an artist page to follow."),
     };
     match edit {
+        // Liked already, further down the list than what's loaded? Liking it again would miscount.
+        Ok(Edit::Like(t)) if t.uri.starts_with("spotify:track:") && liked_says(state, &t.uri).is_none() => {
+            check_first(state, Edit::Like(t))
+        }
         Ok(edit) => send_edit(state, edit),
         Err(msg) => fail(state, msg),
     }
@@ -2013,13 +2021,7 @@ fn remove_command(state: &mut AppState, words: &str, confirmed: Option<Uri>) -> 
         Edit::Unsave(album) => match state.library_says(&album.uri) {
             Some(true) => send_edit(state, Edit::Unsave(album)),
             Some(false) => fail(state, &not_saved(&album.name)),
-            None => {
-                let uri = album.uri.clone();
-                state.changing = true;
-                state.pending_remove = Some(album);
-                // The page may have asked already: then its answer serves.
-                check_saved(state, &uri).into_iter().collect()
-            }
+            None => check_first(state, Edit::Unsave(album)),
         },
         _ => send_edit(state, edit),
     }
@@ -2177,16 +2179,48 @@ fn playlist_named(state: &AppState, name: &str) -> Result<model::Playlist, Strin
     }
 }
 
-/// The check `:remove` waited for is in: it goes only if it was there.
-fn remove_checked(state: &mut AppState, uri: &str) -> Vec<Effect> {
-    let Some(album) = state.pending_remove.take_if(|a| a.uri == uri) else {
+/// Nothing here can tell, so Spotify is asked and the change waits for it.
+fn check_first(state: &mut AppState, edit: Edit) -> Vec<Effect> {
+    let uri = edit.uri().to_string();
+    state.changing = true;
+    state.pending_check = Some(edit);
+    // The page may have asked already: then its answer serves.
+    check_saved(state, &uri).into_iter().collect()
+}
+
+/// The check a change waited for is in. Only what was added can be removed, and
+/// only what wasn't is added (`send_edit` says so otherwise).
+fn change_checked(state: &mut AppState, uri: &str) -> Vec<Effect> {
+    let Some(edit) = state.pending_check.take_if(|e| e.uri() == uri) else {
         return vec![];
     };
     state.changing = false;
-    match state.library_says(uri) {
-        Some(true) => send_edit(state, Edit::Unsave(album)),
-        Some(false) => fail(state, &not_saved(&album.name)),
-        None => fail(state, "Couldn't check your library, so nothing was removed. Try again."),
+    match (edit, state.library_says(uri)) {
+        (Edit::Like(t), Some(_)) => send_edit(state, Edit::Like(t)),
+        (Edit::Like(_), None) => fail(state, "Couldn't check your Liked Songs, so nothing was liked. Try again."),
+        (Edit::Unsave(album), Some(false)) => fail(state, &not_saved(&album.name)),
+        (edit, Some(true)) => send_edit(state, edit),
+        _ => fail(state, "Couldn't check your library, so nothing was removed. Try again."),
+    }
+}
+
+/// Whether a song is liked, as far as anything here says: `None` when Liked
+/// Songs isn't all here, so it could be further down.
+fn liked_says(state: &AppState, uri: &str) -> Option<bool> {
+    if let Some(liked) = state.saved.get(uri) {
+        return Some(*liked);
+    }
+    let (songs, whole) = if state.active_context.as_deref() == Some(model::LIKED_URI) {
+        let l = &state.tracks;
+        (&l.items, !l.loading && !l.failed && !l.has_more() && l.skipped == 0)
+    } else {
+        let kept = state.track_cache.peek(model::LIKED_URI)?;
+        (&kept.items, kept.items.len() as u32 >= kept.total && kept.skipped == 0)
+    };
+    if songs.iter().any(|t| t.uri == uri) {
+        Some(true)
+    } else {
+        whole.then_some(false)
     }
 }
 
@@ -2340,7 +2374,9 @@ fn already_done(state: &AppState, edit: &Edit) -> Option<String> {
         loaded.is_some_and(|items| items.iter().any(|i| i.uri == track.uri))
     };
     match edit {
-        Edit::Like(t) => holds(model::LIKED_URI, t).then(|| format!("“{}” is already in Liked Songs", t.title)),
+        Edit::Like(t) => {
+            (liked_says(state, &t.uri) == Some(true)).then(|| format!("“{}” is already in Liked Songs", t.title))
+        }
         Edit::Save(a) => state.in_library(&a.uri).then(|| format!("“{}” is already in your library", a.name)),
         Edit::Follow(a) => state.in_library(&a.uri).then(|| format!("Already following {}", a.name)),
         // Not among those loaded, the effect checks disk, then Spotify.
@@ -2369,8 +2405,8 @@ fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
     state.changing = false;
     edited_during_recheck(state);
     let saved = match &edit {
-        Edit::Save(_) | Edit::Follow(_) => Some(true),
-        Edit::Unsave(_) | Edit::Unfollow(_) => Some(false),
+        Edit::Save(_) | Edit::Follow(_) | Edit::Like(_) => Some(true),
+        Edit::Unsave(_) | Edit::Unfollow(_) | Edit::Unlike(_) => Some(false),
         _ => None,
     };
     if let Some(saved) = saved {
@@ -2429,26 +2465,29 @@ fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
         }
         Edit::Save(a) => {
             let name = a.name.clone();
-            if settled(&state.albums) {
+            if takes_new(&state.albums, state.lib_mode == LibraryMode::Albums) {
+                state.albums.about_to_change();
                 add_top(&mut state.albums, a);
             }
             format!("Saved “{name}” to your library")
         }
         Edit::Unsave(a) => {
-            if settled(&state.albums) {
+            if !state.albums.items.is_empty() {
+                state.albums.about_to_change();
                 drop_items(&mut state.albums, &state.lib_filters[LibraryMode::Albums.index()], |i| i.uri == a.uri);
             }
             format!("Removed “{}” from your library", a.name)
         }
         Edit::Follow(a) => {
             let name = a.name.clone();
-            if settled(&state.artists) {
+            // Followed artists page by the last one's id, so no page on its way moves.
+            if takes_new(&state.artists, state.lib_mode == LibraryMode::Artists) {
                 add_top(&mut state.artists, a);
             }
             format!("Following {name}")
         }
         Edit::Unfollow(a) => {
-            if settled(&state.artists) {
+            if !state.artists.items.is_empty() {
                 drop_items(&mut state.artists, &state.lib_filters[LibraryMode::Artists.index()], |i| i.uri == a.uri);
             }
             format!("Unfollowed {}", a.name)
@@ -2605,12 +2644,18 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
         Effect::Edit(_) | Effect::CreatePlaylist { .. } | Effect::ReadAdded(_) => state.changing = false,
         Effect::CheckSaved { uri } => {
             state.checking.remove(uri);
-            if state.pending_remove.take_if(|a| a.uri == *uri).is_some() {
+            if state.pending_check.take_if(|e| e.uri() == uri).is_some() {
                 state.changing = false;
             }
         }
         _ => {}
     }
+}
+
+/// Whether a new row can join a library list: it holds some, or it's the one on
+/// screen, read and found empty. Any other empty list is read when switched to.
+fn takes_new<T>(list: &Paged<T>, on_screen: bool) -> bool {
+    !list.items.is_empty() || (on_screen && !list.loading && !list.failed)
 }
 
 /// Loaded and no page on its way: an edit in place can't clash with one

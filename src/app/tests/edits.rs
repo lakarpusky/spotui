@@ -63,6 +63,26 @@ fn liking_a_song_already_liked_costs_nothing() {
 }
 
 #[test]
+fn like_asks_first_when_liked_songs_isnt_all_here() {
+    let mut s = in_playlist(&[]);
+    // One of 80 loaded: the song could be further down.
+    let part = Paged { items: vec![track(7)], total: 80, ..Default::default() };
+    s.track_cache.put(model::LIKED_URI, &part, Duration::ZERO, true);
+    let answer = |s: &mut AppState, row: usize, liked: Option<bool>| {
+        s.tracks.selected = row;
+        let uri = format!("spotify:track:{row}");
+        let fx = command(s, "like");
+        assert!(matches!(&fx[..], [Effect::CheckSaved { uri: asked }] if *asked == uri), "{fx:?}");
+        reduce(s, Action::CheckedSaved(uri, liked))
+    };
+    assert!(answer(&mut s, 0, Some(true)).is_empty());
+    assert_eq!(s.notice.as_ref().map(|n| n.1.as_str()), Some("“t0” is already in Liked Songs"));
+    assert!(command(&mut s, "like").is_empty(), "known now: 0 calls");
+    assert!(answer(&mut s, 1, None).is_empty(), "can't tell: nothing is written");
+    assert!(matches!(edits(&answer(&mut s, 2, Some(false)))[..], [Edit::Like(t)] if t.uri == "spotify:track:2"));
+}
+
+#[test]
 fn like_with_no_song_picked_takes_the_one_playing() {
     let mut s = in_playlist(&[]);
     s.focus = Pane::Library;
@@ -761,6 +781,32 @@ fn g_doesnt_bring_back_the_playing_song_once_removed() {
 
     let kept = s.track_cache.peek(model::LIKED_URI).expect("Liked Songs in memory");
     assert!(kept.items.iter().all(|t| t.uri != track(49).uri));
+}
+
+#[test]
+fn library_lists_follow_an_edit_made_while_they_load_or_are_empty() {
+    let album = |i: usize| model::Album {
+        uri: format!("spotify:album:{i}"),
+        name: format!("a{i}"),
+        artist: String::new(),
+        cover_url: None,
+        track_count: None,
+    };
+    let mut s = AppState::new();
+    s.lib_mode = LibraryMode::Albums;
+    reduce(&mut s, Action::LoadedAlbums(page(vec![], 0)));
+    reduce(&mut s, Action::Edited(Edit::Save(album(1))));
+    assert_eq!(s.albums.items.len(), 1, "into the empty list on screen");
+
+    let mut s = AppState::new();
+    reduce(&mut s, Action::LoadedAlbums(page((0..50).map(album).collect(), 80)));
+    s.albums.loading = true;
+    reduce(&mut s, Action::Edited(Edit::Unsave(album(3))));
+    assert_eq!(s.albums.items.len(), 49, "gone at once");
+    // The page on its way starts one row off now.
+    let fx = reduce(&mut s, Action::LoadedAlbums(page_at((50..80).map(album).collect(), 80, 50)));
+    assert!(matches!(fx[..], [Effect::FetchAlbums { offset: 49 }]), "{fx:?}");
+    assert_eq!(s.albums.items.len(), 49);
 }
 
 #[test]
