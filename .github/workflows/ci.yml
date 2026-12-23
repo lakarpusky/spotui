@@ -18,12 +18,17 @@ env:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       # librespot plays through ALSA on Linux.
-      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - run: |
           rustup toolchain install "$RUST" --profile minimal --component rustfmt,clippy
           rustup default "$RUST"
@@ -32,3 +37,16 @@ jobs:
       # --locked: other versions of librespot's build tools don't compile (see vergen in Cargo.toml).
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+
+  # Known vulnerabilities in the locked dependencies.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit

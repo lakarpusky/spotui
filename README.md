@@ -160,7 +160,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-GitHub runs the last three on every push to `main` and on pull requests.
+GitHub runs the last three, on Linux and macOS, plus `cargo audit`, on every push
+to `main` and on pull requests.
 
 Don't run `cargo update`. librespot 0.8 doesn't build with a newer `vergen`, so
 `Cargo.toml` pins it to 9.0.6 and `Cargo.lock` is part of the repo. If the pin is
