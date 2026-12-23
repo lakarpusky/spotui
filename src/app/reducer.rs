@@ -442,9 +442,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 state.notice = None;
             }
             let mut fx = due_search(state);
-            if state.page_due.is_some_and(|due| Instant::now() >= due) {
-                state.page_due = None;
-                fx.extend(page_in(state));
+            if let Some((_, list)) = state.page_due.take_if(|(due, _)| Instant::now() >= *due) {
+                // Not for another list the keys have moved to since.
+                if list == cursor(state).0 {
+                    fx.extend(page_in(state));
+                }
             }
             fx.extend(next_background(state));
             fx
@@ -999,6 +1001,7 @@ fn searching(state: &AppState) -> bool {
     matches!(state.overlay, Overlay::Search { .. })
 }
 
+/// Which list the keys move, and where it is.
 fn cursor(state: &AppState) -> (u8, usize) {
     if let Overlay::Search { results: Loadable::Loaded(_), selected, .. } = &state.overlay {
         return (0, *selected);
@@ -1020,11 +1023,10 @@ fn cursor(state: &AppState) -> (u8, usize) {
 /// Each move pushes `page_due` out; `Tick` asks for the page once it passes,
 /// so fast scrolling costs nothing until it slows.
 fn rest_then_page(state: &mut AppState, before: (u8, usize)) -> Vec<Effect> {
-    if cursor(state) != before {
-        state.page_due = Some(Instant::now() + PAGE_IDLE);
-    } else if state.page_due.is_none() {
-        // A key at the end asks for more. Pages never load on their own.
-        state.page_due = Some(Instant::now() + PAGE_IDLE);
+    let now = cursor(state);
+    // A key at the end asks for more too. Pages never load on their own.
+    if now != before || state.page_due.is_none_or(|(_, list)| list != now.0) {
+        state.page_due = Some((Instant::now() + PAGE_IDLE, now.0));
     }
     vec![]
 }

@@ -229,7 +229,8 @@ fn keys_without_results_never_reach_the_list_behind() {
         for key in [Action::MoveSelection(1), Action::ActivateSelection, Action::PlaySelection] {
             assert!(reduce(s, key).is_empty(), "{when}");
         }
-        s.page_due = Some(Instant::now());
+        let list = s.page_due.map_or(5, |(_, list)| list);
+        s.page_due = Some((Instant::now(), list));
         assert_eq!(fetched_tracks_at(&reduce(s, Action::Tick)), None, "{when}");
         assert_eq!(s.tracks.selected, 40, "{when}");
     };

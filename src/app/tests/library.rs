@@ -352,3 +352,14 @@ fn a_song_left_out_still_counts_where_the_next_page_starts() {
         assert!(!list.has_more(), "and nothing more to ask for");
     }
 }
+
+#[test]
+fn a_page_waiting_for_the_cursor_to_rest_never_loads_the_other_panel() {
+    let mut s = state_with(50, 100, 0);
+    s.tracks.selected = 49;
+    s.playlists.absorb(page((0..3).map(|i| playlist(&format!("spotify:playlist:{i}"))).collect(), 3));
+    s.focus = Pane::Library;
+    reduce(&mut s, Action::MoveSelection(1));
+    reduce(&mut s, Action::CyclePane);
+    assert_eq!(fetched_tracks_at(&settle(&mut s)), None);
+}

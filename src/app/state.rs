@@ -664,8 +664,9 @@ pub struct AppState {
     /// When the search box's query goes out: pushed back by every edit and sent
     /// by `Tick` once typing pauses, so a query costs one call, not one per key.
     pub search_due: Option<Instant>,
-    /// When the resting cursor's next page is asked for (`rest_then_page`).
-    pub page_due: Option<Instant>,
+    /// When the resting cursor's next page is asked for, and for which list
+    /// (`rest_then_page`).
+    pub page_due: Option<(Instant, u8)>,
     pub tracks: Paged<Track>,
     /// Name filter (`:/text`) on the track list shown; cleared when another opens.
     pub tracks_filter: String,

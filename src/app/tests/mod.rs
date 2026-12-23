@@ -96,7 +96,7 @@ fn song_ends(s: &mut AppState) -> Vec<Effect> {
 
 /// The cursor rests: a page request queued by moving goes out on this Tick.
 fn settle(s: &mut AppState) -> Vec<Effect> {
-    if let Some(due) = &mut s.page_due {
+    if let Some((due, _)) = &mut s.page_due {
         *due = Instant::now() - Duration::from_millis(1);
     }
     reduce(s, Action::Tick)
