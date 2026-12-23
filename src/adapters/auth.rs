@@ -34,9 +34,6 @@ pub const API_BASE: &str = "https://api.spotify.com/v1";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 
 pub const WEB_SCOPES: &[&str] = &[
-    "user-read-playback-state",
-    "user-modify-playback-state",
-    "user-read-currently-playing",
     "playlist-read-private",
     "playlist-read-collaborative",
     "playlist-modify-private",
