@@ -180,6 +180,7 @@ src/
     ports.rs      SpotifyApi + Player traits (the swap points)
     action.rs     Action (mutates) + Effect (I/O to run)
     reducer.rs    reduce(): (state, action) -> Vec<Effect>, pure & sync
+    reducer/      its parts, by feature: playback, paging, edits, …
     lookup.rs     finding something added by its name (:remove album:<name> …)
     filter.rs     every filter: release types, names, the : filter commands
     settings.rs   what's kept between runs, and the settings page
