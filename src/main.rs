@@ -7,12 +7,13 @@ mod gate;
 mod runtime;
 mod ui;
 
-use std::io::{stdout, Stdout};
+use std::io::{stderr, stdout, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use crossterm::cursor::Show;
 use crossterm::event::{KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -32,6 +33,10 @@ type Backend = (Arc<dyn SpotifyApi>, Arc<dyn Player>, Option<String>);
 const QUIT_WAIT: Duration = Duration::from_secs(1);
 
 fn main() -> Result<()> {
+    // First: librespot can end the process before the screen is up.
+    // SAFETY: atexit takes a plain function, and this one only writes to the terminal.
+    unsafe { atexit(at_exit) };
+    let _left = LeftMain;
     init_tracing();
     // Until the process ends.
     let _only_one = adapters::paths::lock(&adapters::paths::config_dir()?)?;
@@ -54,7 +59,7 @@ fn main() -> Result<()> {
     // before the shell is back. Pausing instead would play out its buffer.
     tokio.shutdown_timeout(QUIT_WAIT);
 
-    restore_terminal(&mut terminal)?;
+    restore_terminal();
     result
 }
 
@@ -109,10 +114,13 @@ async fn build_backend(
     Ok((api, player, Some(LIKED_URI.to_string())))
 }
 
+/// Set while the terminal is the TUI's.
+static IN_TUI: AtomicBool = AtomicBool::new(false);
 /// Set once the terminal took the kitty keyboard protocol, so exit undoes it.
 static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
 
 fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
+    IN_TUI.store(true, Ordering::SeqCst);
     enable_raw_mode()?;
     let mut out = stdout();
     execute!(out, EnterAlternateScreen)?;
@@ -127,14 +135,45 @@ fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
     Ok(Terminal::new(CrosstermBackend::new(out))?)
 }
 
-fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result<()> {
-    disable_raw_mode()?;
-    if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
-        execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags)?;
+extern "C" {
+    fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
+}
+
+/// Set once `main` is left, by return or panic. `exit` skips that.
+static LEFT_MAIN: AtomicBool = AtomicBool::new(false);
+
+struct LeftMain;
+
+impl Drop for LeftMain {
+    fn drop(&mut self) {
+        LEFT_MAIN.store(true, Ordering::SeqCst);
     }
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
-    Ok(())
+}
+
+/// librespot ends the process itself (an account without Premium, some player
+/// states), so only C's exit handlers run.
+extern "C" fn at_exit() {
+    restore_terminal();
+    if !LEFT_MAIN.load(Ordering::SeqCst) {
+        // Not `eprintln!`: it panics when the window is gone.
+        let _ = writeln!(
+            stderr(),
+            "spotui was closed by its audio library (it needs Spotify Premium). Details: ~/.config/spotui/spotui.log"
+        );
+    }
+}
+
+/// Give the terminal back. Only the first call does anything. Failures are
+/// ignored: the window may be gone.
+fn restore_terminal() {
+    if !IN_TUI.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let _ = disable_raw_mode();
+    if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
+        let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
+    }
+    let _ = execute!(stdout(), LeaveAlternateScreen, Show);
 }
 
 /// Restore the terminal even on panic, so a crash doesn't leave a broken shell.
@@ -148,11 +187,7 @@ fn install_panic_hook() {
         if std::thread::current().id() != main {
             return;
         }
-        let _ = disable_raw_mode();
-        if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
-            let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
-        }
-        let _ = execute!(stdout(), LeaveAlternateScreen);
+        restore_terminal();
         hook(info);
     }));
 }
