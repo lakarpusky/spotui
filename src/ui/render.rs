@@ -392,26 +392,28 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
     list_area
 }
 
-/// One row per setting, in two groups: its name, then its value, or every
-/// choice with the current one in green.
+/// One row per setting, in groups: its name, then its value, or every choice
+/// with the current one in green.
 fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPage, images: bool) {
     const NAME_W: usize = 17;
     let choice = |text: &'static str, on: bool| Span::styled(text, if on { theme::green() } else { theme::dim() });
     let dot = || Span::styled(" · ", theme::dim());
-    let shown = |on: bool| vec![choice("shown", on), dot(), choice("hidden", !on)];
+    let switch = |on: bool| vec![choice("off", !on), dot(), choice("on", on)];
     let heading = |text: &'static str| Line::from(Span::styled(text, theme::white().add_modifier(Modifier::BOLD)));
     let mut lines = vec![Line::from("")];
     let mut cursor_line = 0;
     for (i, row) in Row::ALL.iter().enumerate() {
         match row {
             Row::Shuffle => lines.push(heading("Playback")),
+            Row::Quality | Row::CoverEra => lines.push(Line::from("")),
             Row::LibraryWidth => lines.extend([Line::from(""), heading("Layout")]),
+            Row::AlbumColumn => lines.extend([Line::from(""), heading("Columns")]),
             _ => {}
         }
         let (name, value) = match row {
             Row::Shuffle => {
                 let on = state.playback.shuffle;
-                ("Shuffle", vec![choice("on", on), dot(), choice("off", !on)])
+                ("Shuffle", switch(on))
             }
             Row::Repeat => {
                 let is = |mode| state.playback.repeat == mode;
@@ -426,30 +428,25 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
             }
             Row::LibraryWidth => {
                 let width = Span::styled(state.library_width().to_string(), theme::green());
-                ("Library width", vec![Span::styled("‹ ", theme::dim()), width, Span::styled(" ›", theme::dim())])
+                ("Library", vec![Span::styled("‹ ", theme::dim()), width, Span::styled(" ›", theme::dim())])
             }
             Row::Quality => {
                 let is = |quality| state.quality == quality;
-                let rates = vec![
-                    choice("160", is(Quality::Kbps160)),
-                    dot(),
-                    choice("320", is(Quality::Kbps320)),
-                    Span::styled(" kbps", theme::dim()),
-                ];
-                ("Audio quality", rates)
+                let rates = vec![choice("160", is(Quality::Kbps160)), dot(), choice("320", is(Quality::Kbps320))];
+                ("Audio (Kbps)", rates)
             }
             Row::TrackView => {
                 let is = |view| state.track_view == view;
                 let views = vec![choice("list", is(ViewMode::List)), dot(), choice("compact", is(ViewMode::Compact))];
-                ("Track view", views)
+                ("Songs", views)
             }
             Row::ArtistView => {
                 let is = |view| state.artist_view == view;
                 let views = vec![choice("grid", is(ViewMode::Grid)), dot(), choice("list", is(ViewMode::List))];
-                ("Artist view", views)
+                ("Releases", views)
             }
-            Row::AlbumColumn => ("Album column", shown(state.album_column)),
-            Row::TimeColumn => ("Time column", shown(state.time_column)),
+            Row::AlbumColumn => ("Album", switch(state.album_column)),
+            Row::TimeColumn => ("Time", switch(state.time_column)),
             Row::CoverEra => {
                 let is = |era| state.cover_era == era;
                 let eras = vec![
@@ -457,14 +454,19 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
                     dot(),
                     choice("1995", is(CoverEra::Semi)),
                     dot(),
-                    choice("today", is(CoverEra::Clear)),
+                    choice("Today", is(CoverEra::Clear)),
                 ];
-                ("Cover era", eras)
+                ("Images", eras)
             }
         };
         let cursor = state.focus == Pane::Tracks && i == page.selected;
         let text = if cursor { theme::lit_row() } else { theme::white() };
-        let mut spans = vec![Span::styled(format!("  {}", cell(name, NAME_W)), text)];
+        // A group with a single setting is one row: the heading, then its choices.
+        let label = match row {
+            Row::Quality | Row::CoverEra => Span::styled(cell(name, NAME_W + 2), text.add_modifier(Modifier::BOLD)),
+            _ => Span::styled(format!("  {}", cell(name, NAME_W)), text),
+        };
+        let mut spans = vec![label];
         let mut value = value;
         // Too narrow for every choice: the current one, in green, alone.
         if value.iter().chain(&spans).map(|span| span.width()).sum::<usize>() > area.width as usize {
