@@ -40,12 +40,14 @@ struct GateState {
     /// When the calls of the last `WINDOW` went (or are due to go).
     recent: VecDeque<Instant>,
     last_foreground: Instant,
+    /// Spotify asked for quiet until then.
+    held_until: Instant,
     background_paused_until: Instant,
 }
 
 impl GateState {
     fn new(now: Instant) -> Self {
-        Self { next: now, recent: VecDeque::new(), last_foreground: now, background_paused_until: now }
+        Self { next: now, recent: VecDeque::new(), last_foreground: now, held_until: now, background_paused_until: now }
     }
 
     /// When the window has room for one more call.
@@ -71,6 +73,24 @@ impl GateState {
         self.last_foreground = at;
         at
     }
+
+    /// Whether a 429 came while the call booked for `at` waited; it gives up
+    /// its slot and books again.
+    fn called_off(&mut self, at: Instant) -> bool {
+        let off = at < self.held_until;
+        if off {
+            self.recent.retain(|&t| t != at);
+        }
+        off
+    }
+
+    fn penalize(&mut self, now: Instant, secs: u64) {
+        // Several at once ask for the same quiet, so they don't add up.
+        self.held_until = self.held_until.max(now + Duration::from_secs(secs.min(MAX_RETRY_WAIT)));
+        self.next = self.next.max(self.held_until);
+        let pause = now + BACKGROUND_PAUSE.max(Duration::from_secs(secs));
+        self.background_paused_until = self.background_paused_until.max(pause);
+    }
 }
 
 impl RateGate {
@@ -82,37 +102,32 @@ impl RateGate {
     pub async fn wait(&self) {
         let background = is_background();
         loop {
-            let dur = {
-                let mut g = self.0.lock().await;
-                let now = Instant::now();
-                if background {
-                    let budget = g.budget_ready(now);
-                    let ready = g.next.max(budget).max(g.last_foreground + IDLE).max(g.background_paused_until);
-                    if ready <= now {
-                        g.take(now);
-                        return;
-                    }
-                    ready - now
-                } else {
-                    g.book_foreground(now) - now
+            let mut g = self.0.lock().await;
+            let now = Instant::now();
+            if background {
+                let budget = g.budget_ready(now);
+                let ready = g.next.max(budget).max(g.last_foreground + IDLE).max(g.background_paused_until);
+                if ready <= now {
+                    g.take(now);
+                    return;
                 }
-            };
-            if !dur.is_zero() {
-                tokio::time::sleep(dur).await;
+                drop(g);
+                // Then re-check: a user call may have come in meanwhile.
+                tokio::time::sleep(ready - now).await;
+            } else {
+                let at = g.book_foreground(now);
+                drop(g);
+                tokio::time::sleep(at - now).await;
+                if !self.0.lock().await.called_off(at) {
+                    return;
+                }
             }
-            if !background {
-                return;
-            }
-            // Background: re-check, a user call may have come in meanwhile.
         }
     }
 
     /// Hold every call back after a 429.
     pub async fn penalize(&self, secs: u64) {
-        let mut g = self.0.lock().await;
-        let now = Instant::now();
-        g.next = g.next.max(now) + Duration::from_secs(secs.min(MAX_RETRY_WAIT));
-        g.background_paused_until = now + BACKGROUND_PAUSE.max(Duration::from_secs(secs));
+        self.0.lock().await.penalize(Instant::now(), secs);
     }
 }
 
