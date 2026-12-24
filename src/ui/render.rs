@@ -817,20 +817,16 @@ const NO_SONG_W: usize = 16;
 const UP_NEXT_MIN: usize = 16;
 
 /// "List ▸ Next song", dimmed: the playing list and the song after this one.
-/// When short of room the list name gives way first.
+/// The list is named only when both fit whole.
 fn up_next(from: Option<&str>, next: &str, budget: usize) -> Vec<Span<'static>> {
     const SEP: &str = " ▸ ";
-    let Some(from) = from else {
+    let Some(from) = from.filter(|from| from.width() + SEP.width() + next.width() <= budget) else {
         return vec![
             Span::styled("▸ ", theme::dim()),
             Span::styled(truncate(next, budget.saturating_sub(2)), theme::dim()),
         ];
     };
-    let sep_w = SEP.width();
-    let next_w = next.width().min(budget.saturating_sub(sep_w) / 2).max(1);
-    let from_t = truncate(from, budget.saturating_sub(sep_w + next_w));
-    let next_t = truncate(next, budget.saturating_sub(sep_w + from_t.width()));
-    vec![Span::styled(from_t, theme::dim()), Span::styled(SEP, theme::dim()), Span::styled(next_t, theme::dim())]
+    [from, SEP, next].map(|part| Span::styled(part.to_string(), theme::dim())).into()
 }
 
 /// A key binding as it's shown everywhere: the key stands out, its description is dimmed.
