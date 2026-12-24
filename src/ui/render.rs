@@ -894,16 +894,21 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usiz
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    let width = inner.width as usize;
+    let tab = key_hint("Tab", category_label(*category));
+    // A long query gives way, showing its end: "Tab" is never cut. 7 is "/ ", the
+    // cursor and the gap; the hint's last span is only its trailing space.
+    let shown = truncate_start(query, width.saturating_sub(7 + tab[..3].iter().map(Span::width).sum::<usize>()));
     let mut lines = vec![
         Line::from(
             vec![
                 Span::styled("/ ", theme::green_bold()),
-                Span::styled(query.clone(), theme::white()),
+                Span::styled(shown, theme::white()),
                 Span::styled("▊", theme::green()),
                 Span::raw("    "),
             ]
             .into_iter()
-            .chain(key_hint("Tab", category_label(*category)))
+            .chain(tab)
             .collect::<Vec<_>>(),
         ),
         Line::from(""),
@@ -911,21 +916,30 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usiz
 
     match results {
         Loadable::Loaded(res) if !res.is_empty() => {
-            let mut header = vec![
+            let counted = vec![
                 Span::styled(category_label(*category).to_uppercase(), theme::cyan()),
                 // Repeats are dropped, so once every page is in, the true count is what's listed.
                 Span::styled(
                     if fetched >= total {
-                        format!("  ·  {} results  ·  ", res.len())
+                        format!("  ·  {} results", res.len())
                     } else {
-                        format!("  ·  {} of {}  ·  ", res.len(), total)
+                        format!("  ·  {} of {}", res.len(), total)
                     },
                     theme::dim(),
                 ),
             ];
-            for (k, v) in [("↑/↓", "Select"), ("⏎", "Open"), ("Esc", "Close")] {
-                header.extend(key_hint(k, v));
-            }
+            let keys = [("↑/↓", "Select"), ("⏎", "Open"), ("Esc", "Close")];
+            // Short of room a whole hint goes, Select first, rather than any being cut.
+            let header = (0..keys.len())
+                .map(|from| {
+                    let mut line = counted.clone();
+                    line.push(Span::styled("  ·  ", theme::dim()));
+                    line.extend(keys[from..].iter().flat_map(|&(k, v)| key_hint(k, v)));
+                    line
+                })
+                // The last hint's trailing space may fall outside.
+                .find(|line| line.iter().map(Span::width).sum::<usize>() <= width + 2)
+                .unwrap_or(counted);
             lines.push(Line::from(header));
             let max = inner.height.saturating_sub(4) as usize;
             let start = scroll(offset, *selected, res.len(), max);
@@ -947,6 +961,7 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usiz
                 let style = if i == *selected { theme::selected() } else { theme::white() };
                 let style = if playable(i) { style } else { style.patch(theme::dim()) };
                 let marker = if i == *selected { "▶ " } else { "  " };
+                let text = truncate(&text, width.saturating_sub(2));
                 lines.push(Line::from(Span::styled(format!("{marker}{text}"), style)));
             }
             if *loading_more {
