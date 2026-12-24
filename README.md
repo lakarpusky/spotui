@@ -7,10 +7,13 @@ audio itself, so the Spotify app doesn't need to be running.
 It's written in Rust with ratatui and librespot, and aims to be simple, light,
 and sparing with calls to Spotify.
 
+spotui is unofficial: it isn't affiliated with or endorsed by Spotify.
+
 ## Requirements
 
 - **Spotify Premium.** Streaming doesn't work without it.
-- **macOS or Linux.** On Linux you also need:
+- **macOS.** spotui is developed and used on macOS only. Linux should work but
+  is untested, and nothing else is guaranteed to run. On Linux you also need:
   - `libasound2-dev` and `pkg-config` to build it (Debian and Ubuntu names);
   - a keychain that speaks the Secret Service (GNOME Keyring, KWallet) to stay
     logged in. Without one, spotui asks you to log in at every start.
