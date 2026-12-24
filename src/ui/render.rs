@@ -16,6 +16,7 @@ use crate::app::AppState;
 use super::covers::Covers;
 use super::labels::{
     album_info, catalog_label, empty_filter_label, filter_label, list_name, play_modes, playlist_info, release_type,
+    sort_label,
 };
 use super::text::{cell, column, fmt_duration, or_placeholder, rcell, scroll, truncate, truncate_start, wrap};
 
@@ -356,11 +357,14 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
         View::Tracks => {
             let total = state.tracks.total.max(state.tracks.items.len() as u32);
             let loading = if state.tracks.loading { " · loading…" } else { "" };
-            let filter = if state.tracks_filter.is_empty() {
+            let mut filter = if state.tracks_filter.is_empty() {
                 String::new()
             } else {
                 format!(" · “{}”", state.tracks_filter)
             };
+            if let Some(sort) = state.tracks.sort {
+                filter.push_str(&format!(" · {}", sort_label(sort)));
+            }
             // The count and length are in the library's rows too, so only a
             // full-width window repeats them. Short of room the
             // length goes, then the count, rather than be cut mid-number.
@@ -597,6 +601,7 @@ fn artist_title(state: &AppState, page: &ArtistPage) -> String {
     if !page.name_filter.is_empty() {
         parts.push(format!("“{}”", page.name_filter));
     }
+    parts.extend(page.sort.map(sort_label));
     parts.join(" · ")
 }
 

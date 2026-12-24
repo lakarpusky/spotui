@@ -9,7 +9,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::text::{fmt_length, plural, truncate};
 use super::theme;
-use crate::app::filter::ReleaseFilter;
+use crate::app::filter::{ReleaseFilter, Sort, SortBy};
 use crate::app::model::{Playback, Playlist, Release, ReleaseKind, RepeatMode};
 use crate::app::state::ArtistPage;
 use crate::app::AppState;
@@ -36,6 +36,18 @@ pub fn list_name(state: &AppState) -> String {
     let artist = if page.name.is_empty() { "Artist" } else { page.name.as_str() };
     let leaf = ctx.and_then(|c| page.release(c)).map(|r| r.name.as_str()).unwrap_or("TRACKS");
     format!("{artist} › {leaf}{mark}")
+}
+
+/// "sort: title ↑", for the pane's title.
+pub fn sort_label(sort: Sort) -> String {
+    let by = match sort.by {
+        SortBy::Title => "title",
+        SortBy::Album => "album",
+        SortBy::Artist => "artist",
+        SortBy::Time => "time",
+        SortBy::Year => "year",
+    };
+    format!("sort: {by} {}", if sort.desc { '↓' } else { '↑' })
 }
 
 /// "21 releases" (albums + singles). None until the artist's releases have
