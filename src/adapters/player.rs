@@ -196,6 +196,26 @@ async fn connect(credentials: Credentials) -> Result<Session, librespot::core::E
     }
 }
 
+/// Stops the start, saying what to do, when there's no way to play sound.
+pub fn check_sound() -> Result<()> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let device = cpal::default_host().default_output_device();
+    let usable = device
+        .ok_or_else(|| "no device".to_string())
+        .and_then(|d| d.default_output_config().map(drop).map_err(|e| e.to_string()));
+    let Err(why) = usable else { return Ok(()) };
+    tracing::error!(%why, "no sound output");
+    let steps = if cfg!(target_os = "macos") {
+        "Pick an output device in System Settings > Sound, then start spotui again."
+    } else {
+        "spotui is developed on macOS; other systems are untested. On Linux, check that:\n  \
+         - `aplay -l` (from alsa-utils) lists a sound card\n  \
+         - with PipeWire or PulseAudio, its ALSA plugin is installed (pipewire-alsa or libasound2-plugins)\n\
+         Then start spotui again."
+    };
+    Err(anyhow!("spotui can't play sound: no working audio output was found.\n\n{steps}"))
+}
+
 /// Start playback: connect the session (first run logs in via the browser;
 /// later runs reuse cached credentials), build the player, and hand back a
 /// controller plus the player's event stream.

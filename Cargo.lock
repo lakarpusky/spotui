@@ -3708,6 +3708,7 @@ version = "0.27.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "cpal",
  "crossterm",
  "futures-util",
  "image",

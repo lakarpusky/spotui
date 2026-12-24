@@ -35,7 +35,18 @@ type Backend = (Arc<dyn SpotifyApi>, Arc<dyn Player>, Option<String>);
 /// How long quitting waits for the sound to stop.
 const QUIT_WAIT: Duration = Duration::from_secs(1);
 
-fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        // As written, not `{:?}`: some of these are steps to follow.
+        Err(e) => {
+            let _ = writeln!(stderr(), "Error: {e:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<()> {
     // First: librespot can end the process before the screen is up.
     // SAFETY: atexit takes a plain function, and this one only writes to the terminal.
     unsafe { atexit(at_exit) };
@@ -101,6 +112,9 @@ async fn build_backend(
     use adapters::vault::{self, Vault};
     use adapters::{auth, client_id, paths, player};
     use app::model::LIKED_URI;
+
+    // First, so nobody sets up an app and logs in to hear nothing.
+    player::check_sound()?;
 
     // The user's own Spotify app (PKCE, so the id isn't a secret).
     let dir = paths::config_dir()?;

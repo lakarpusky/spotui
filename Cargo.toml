@@ -31,6 +31,9 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 # Without a feature for the system it runs on, keyring silently keeps nothing.
 keyring = { version = "3", features = ["apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
 
+# librespot's own audio layer, asked once at start whether there's an output.
+cpal = "0.16"
+
 # Pin vergen to avoid the librespot 0.8.0 build-script conflict
 # (two incompatible vergen_lib versions otherwise get pulled in).
 vergen = "=9.0.6"
