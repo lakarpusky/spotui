@@ -239,4 +239,4 @@ nothing in `app/` changes.
 
 ---
 
-w/ Sonnet 5.6
+Made w/ Love & Sonnet 5.6
