@@ -759,12 +759,14 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Cov
     let next = state.queue.first().map(|t| t.title.as_str()).unwrap_or("—");
     let from = state.playing_name.as_deref().filter(|_| track.is_some());
     let modes = play_modes(&state.playback);
-    // Shuffle and repeat end where the progress bar (or without one, the elapsed
-    // time) does, and the volume sits at the edge, over the total time. Narrow:
-    // "up next" goes first, then the volume, rather than either being cut.
+    // Shuffle and repeat end where the progress bar does, and the volume sits at
+    // the edge, over the total time, with room for "100%" and a gap, so they
+    // never move or crowd each other. Narrow: "up next" goes first, then the
+    // volume, rather than either being cut.
     let width = |spans: &[Span]| spans.iter().map(|s| s.content.width()).sum::<usize>();
     let level = format!("{}%", state.playback.volume);
-    let gap = (total_s.len() + 1).saturating_sub(level.len());
+    let tail = (total_s.len() + 1).max(VOLUME_W);
+    let gap = tail.saturating_sub(level.len());
     let volume = [Span::raw(" ".repeat(gap)), Span::styled(level, theme::green())];
     let mut controls = modes;
     if width(&controls) + width(&volume) <= rw {
@@ -787,10 +789,10 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Cov
             Span::styled(format!("/{total_s}"), theme::dim()),
         ]
     } else {
-        let bar_w = rw.saturating_sub(elapsed_s.len() + total_s.len() + 2);
+        let bar_w = rw.saturating_sub(elapsed_s.len() + 1 + tail);
         let mut spans = vec![Span::styled(format!("{elapsed_s} "), theme::green())];
         spans.extend(gauge(bar_w, progress_ratio(state), '▬', '▬'));
-        spans.push(Span::styled(format!(" {total_s}"), theme::dim()));
+        spans.push(Span::styled(format!("{total_s:>tail$}"), theme::dim()));
         spans
     };
 
@@ -808,6 +810,8 @@ const FULL_COLS: u16 = 100;
 /// repeat and the volume, or for the two times alone.
 const CONTROLS_W: u16 = 26;
 const TIMES_W: u16 = 16;
+/// "100%" and the gap before it.
+const VOLUME_W: usize = 6;
 /// Extra space between the song's text and the progress bar.
 const SONG_GAP: u16 = 5;
 /// The longer of the two bars shown with nothing playing.
