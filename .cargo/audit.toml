@@ -1,0 +1,20 @@
+# Advisories in libraries librespot 0.8, its newest release, requires: no
+# version we can move to fixes them. Look again when librespot updates.
+# Any other advisory still fails CI.
+[advisories]
+ignore = [
+    # quick-xml 0.38
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+    # rsa 0.9
+    "RUSTSEC-2023-0071",
+    # rustls 0.22
+    "RUSTSEC-2026-0346",
+    "RUSTSEC-2026-0349",
+    # rustls-webpki 0.102
+    "RUSTSEC-2026-0049",
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+    "RUSTSEC-2026-0104",
+    "RUSTSEC-2026-0382",
+]
