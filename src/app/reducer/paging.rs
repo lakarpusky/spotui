@@ -17,12 +17,14 @@ pub(super) fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
                     LibraryMode::Artists => state.artists.move_matching(f, delta),
                     LibraryMode::Albums => state.albums.move_matching(f, delta),
                 }
+                state.pending.library_row = None; // the user is choosing now
             }
             Pane::Tracks => match &mut state.view {
                 View::Artist(page) => page.move_rows(delta, state.artist_cols as usize, page.fully_loaded()),
                 View::Tracks => {
                     if !state.tracks.items.is_empty() {
                         state.go_to_song = None; // the user is choosing now
+                        state.pending.song = None;
                     }
                     state.tracks.move_matching(&state.tracks_filter, delta);
                 }

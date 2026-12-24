@@ -52,6 +52,9 @@ pub(super) fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Track>) -> V
             state.tracks.sort = None;
         }
     }
+    if for_view {
+        song_back(state);
+    }
     if for_queue && state.pending_advance {
         state.pending_advance = false;
         fx.extend(next_in_queue(state));

@@ -7,6 +7,7 @@ use super::*;
 /// playback and don't ask Spotify for a device queue any more.
 pub(super) fn start_track(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
     state.playback.track = Some(t.clone());
+    state.pending.held = false;
     state.retried = false;
     state.cover_asks.retain(|_, failed| !*failed);
     state.deck = Deck::Loading;
@@ -127,6 +128,9 @@ pub(super) fn song_unavailable(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     }
     set_error(state, unavailable(&t));
     state.deck = Deck::Empty;
+    if state.pending.held && !state.playback.is_playing {
+        return vec![];
+    }
     advance(state)
 }
 

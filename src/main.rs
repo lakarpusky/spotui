@@ -31,7 +31,7 @@ use app::ports::{Player, SpotifyApi};
 use app::settings::Settings;
 use runtime::Runtime;
 
-type Backend = (Arc<dyn SpotifyApi>, Arc<dyn Player>, Option<String>, Arc<Vault>);
+type Backend = (Arc<dyn SpotifyApi>, Arc<dyn Player>, Arc<Vault>);
 
 /// How long quitting waits for the sound to stop.
 const QUIT_WAIT: Duration = Duration::from_secs(1);
@@ -95,14 +95,16 @@ fn run() -> Result<()> {
     // prompt isn't hidden behind the alternate screen.
     let gate = Arc::new(gate::RateGate::new());
     let settings = adapters::settings::load(&adapters::settings::path()?);
-    let (api, player, initial_context, vault) = tokio.block_on(build_backend(tx.clone(), gate.clone(), &settings))?;
+    let (api, player, vault) = tokio.block_on(build_backend(tx.clone(), gate.clone(), &settings))?;
+    // After the login: another account's is deleted there.
+    let last = adapters::session::load(&adapters::session::path()?);
 
     let mut terminal = setup_terminal()?;
     install_panic_hook();
 
     let runtime = Runtime::new(api, player, tx, gate, settings);
     let mut logout = false;
-    let result = tokio.block_on(runtime.run(&mut terminal, rx, initial_context, &mut logout));
+    let result = tokio.block_on(runtime.run(&mut terminal, rx, last, &mut logout));
 
     // Ends every task, and with the last one the player, so the sound stops
     // before the shell is back. Pausing instead would play out its buffer.
@@ -166,7 +168,6 @@ async fn build_backend(
     use adapters::api::LiveApi;
     use adapters::vault;
     use adapters::{auth, client_id, paths, player};
-    use app::model::LIKED_URI;
 
     // First, so nobody sets up an app and logs in to hear nothing.
     player::check_sound()?;
@@ -193,7 +194,7 @@ async fn build_backend(
 
     let api: Arc<dyn SpotifyApi> = Arc::new(LiveApi::new(web));
     let player: Arc<dyn Player> = controller;
-    Ok((api, player, Some(LIKED_URI.to_string()), vault))
+    Ok((api, player, vault))
 }
 
 /// A line typed or pasted without being shown; `None` on Ctrl+C, Ctrl+D or the

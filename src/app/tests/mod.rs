@@ -18,6 +18,7 @@ mod errors;
 mod go;
 mod library;
 mod playback;
+mod resume;
 mod search;
 mod settings;
 mod sort;

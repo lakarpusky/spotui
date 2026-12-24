@@ -10,7 +10,7 @@ pub type Uri = String;
 /// real playlist in the API.
 pub const LIKED_URI: &str = "spotui:liked";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
     pub uri: Uri,
     pub title: String,

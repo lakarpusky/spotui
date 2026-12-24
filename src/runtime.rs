@@ -21,11 +21,12 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time;
 
 use crate::adapters::find::read_added;
-use crate::adapters::settings;
+use crate::adapters::{session, settings};
 use crate::app::ports::{Player, PortError, PortResult, SpotifyApi, PAGE};
+use crate::app::session::Session;
 use crate::app::settings::Settings;
 use crate::app::state::Overlay;
-use crate::app::{bootstrap_effects, reduce, Action, AppState, Effect};
+use crate::app::{bootstrap_effects, reduce, snapshot, Action, AppState, Effect};
 use crate::gate::{retrying, OnRetry, RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, ON_RETRY, UPDATE};
 use crate::ui::covers::Covers;
 use crate::ui::{keymap, render};
@@ -101,10 +102,10 @@ impl Runtime {
         mut self,
         terminal: &mut Term,
         mut rx: mpsc::UnboundedReceiver<Action>,
-        initial_context: Option<String>,
+        last: Session,
         logout: &mut bool,
     ) -> anyhow::Result<()> {
-        for effect in bootstrap_effects(&mut self.state, initial_context) {
+        for effect in bootstrap_effects(&mut self.state, last) {
             self.spawn(effect);
         }
 
@@ -178,6 +179,10 @@ impl Runtime {
             }
         }
         self.save_settings();
+        // Only on leaving: the position changes all the time while playing.
+        if let Err(e) = session::path().and_then(|path| session::save(&path, &snapshot(&self.state))) {
+            tracing::warn!(%e, "couldn't save where you were");
+        }
         *logout = self.state.logout;
         lost.map_or(Ok(()), |e| {
             tracing::warn!(%e, "lost the terminal");

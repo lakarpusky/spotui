@@ -34,7 +34,10 @@ pub fn list_name(state: &AppState) -> String {
         return format!("{name}{mark}");
     };
     let artist = if page.name.is_empty() { "Artist" } else { page.name.as_str() };
-    let leaf = ctx.and_then(|c| page.release(c)).map(|r| r.name.as_str()).unwrap_or("TRACKS");
+    // A page restored from the last session has no releases until it's opened.
+    let leaf = ctx
+        .and_then(|c| page.release(c).map(|r| r.name.clone()).or_else(|| state.context_name(c)))
+        .unwrap_or_else(|| "TRACKS".into());
     format!("{artist} › {leaf}{mark}")
 }
 

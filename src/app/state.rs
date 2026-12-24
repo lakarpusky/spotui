@@ -12,6 +12,7 @@ use super::model::{
     SearchResults, Track, Uri, LIKED_URI,
 };
 use super::ports::Page;
+use super::session::Pending;
 use super::settings::{fit_width, CoverEra, Settings, SettingsPage, ViewMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +32,7 @@ pub enum Deck {
 }
 
 /// What the library pane is showing. One pane, three modes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LibraryMode {
     #[default]
     Playlists,
@@ -860,6 +861,8 @@ pub struct AppState {
     pub should_quit: bool,
     /// `:logout`: once spotui has stopped, the saved logins go.
     pub logout: bool,
+    /// Parts of the last session still waiting for a reply.
+    pub pending: Pending,
 }
 
 impl AppState {
@@ -944,6 +947,7 @@ impl AppState {
             quitting: None,
             should_quit: false,
             logout: false,
+            pending: Pending::default(),
         }
     }
 

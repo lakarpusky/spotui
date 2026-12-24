@@ -6,6 +6,8 @@
 
 use std::cmp::Ordering;
 
+use serde::{Deserialize, Serialize};
+
 use super::action::Effect;
 use super::model::{Album, Artist, Playlist, Release, ReleaseKind, Track};
 use super::reducer::{load_releases, read_to_sort, set_error};
@@ -13,7 +15,7 @@ use super::state::{step, AppState, ArtistPage, LibraryMode, Paged, Pane, View};
 
 /// What an artist page shows (`:albums` … `:all`). Singles and EPs share
 /// Spotify's singles group.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReleaseFilter {
     #[default]
     All,
@@ -59,13 +61,13 @@ impl ReleaseFilter {
 
 /// `:sort`: the order a track list is shown and played in, or an artist page's
 /// cards are. Items keep Spotify's order underneath, so paging and edits work as ever.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sort {
     pub by: SortBy,
     pub desc: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SortBy {
     Title,
     Album,

@@ -85,6 +85,10 @@ through librespot's own id.
 Both logins are kept in the system keychain, never in a file. macOS may ask you
 to allow access after each new build: choose **Always Allow**.
 
+spotui starts where you left it: the song is paused at the same second (Space
+plays on), with the page, its cursor, sort and filters. After a search it opens
+on Liked Songs.
+
 ## Keys
 
 ```
@@ -189,6 +193,7 @@ Everything is in `~/.config/spotui`, which only you can open:
 |---|---|
 | `client_id` | the Client ID of your Spotify app |
 | `settings.json` | the volume and what `:settings` changes |
+| `session.json` | where you left off: the song, the list it plays from and the page |
 | `cache/` | Spotify's replies and album art, so lists open without asking again. Safe to delete, but they're then read from Spotify again |
 | `rate_limits.json` | what Spotify has paused for this app, and until when |
 | `spotui.log` | the log. Start with `RUST_LOG=spotui=debug` for more |

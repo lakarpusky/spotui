@@ -183,6 +183,7 @@ pub(super) fn open_artist(state: &mut AppState, uri: Uri, keep_filter: bool) -> 
     let mut page = state.artist_pages.remove(&uri).unwrap_or_else(|| ArtistPage::new(uri.clone(), name));
     if !keep_filter {
         filter::reset(&mut page);
+        state.pending.artists.remove(&uri);
     }
     state.view = View::Artist(page);
     clamp_artist_cursor(state);
@@ -389,6 +390,7 @@ pub(super) fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     state.active_context = Some(uri.clone());
     state.tracks_filter.clear();
     state.go_to_song = None;
+    state.pending.song = None;
     let check: Vec<Effect> = check_saved(state, &uri).into_iter().collect();
     // Being updated: what's here will do until then.
     let hit = if updating(state, &uri) { state.track_cache.peek(&uri) } else { state.track_cache.fresh(&uri) };

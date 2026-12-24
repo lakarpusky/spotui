@@ -31,6 +31,7 @@ use super::browser::{self, Login};
 use super::disk_cache::{DiskCache, Fresh};
 
 use super::paths::config_dir;
+use super::session;
 use super::vault::Vault;
 
 pub const WEB_REDIRECT: &str = "http://127.0.0.1:8889/login";
@@ -214,6 +215,8 @@ pub struct WebAuth {
     /// Paces every call (shared with the runtime, which applies 429 backoff).
     gate: Arc<RateGate>,
     disk: DiskCache,
+    /// Where the app was left: another account's goes with its cache.
+    session_file: PathBuf,
     /// Spotify's addresses and our waits; tests answer in its place.
     api_base: String,
     token_url: String,
@@ -346,6 +349,7 @@ impl WebAuth {
             calls: Default::default(),
             gate,
             disk: DiskCache::open(&dir.join("cache")),
+            session_file: dir.join(session::FILE),
             api_base: API_BASE.into(),
             token_url: TOKEN_URL.into(),
             server_retries: SERVER_RETRIES,
@@ -497,6 +501,7 @@ impl WebAuth {
         let now = self.get_json("/me", &[], Fresh::Refetch).await.ok().and_then(id);
         if before.is_none() || before != now {
             self.disk.clear();
+            let _ = std::fs::remove_file(&self.session_file);
         }
     }
 

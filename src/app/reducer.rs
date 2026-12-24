@@ -10,6 +10,7 @@ mod lists;
 mod navigation;
 mod paging;
 mod playback;
+mod resume;
 mod search;
 
 use super::action::{Action, Edit, Effect};
@@ -18,6 +19,7 @@ use super::filter::{plain, shows, Sort, SortBy};
 use super::lookup::{self, Added, Listed, Lookup, Request};
 use super::model::{self, Connection, Loadable, RepeatMode, SearchResults, Track, Uri};
 use super::ports::{LengthPage, Page};
+use super::session::Session;
 use super::settings::{Row, SettingsPage, ViewMode};
 use super::state::{
     step, AppState, ArtistPage, Background, CachedTracks, Deck, LibraryMode, Overlay, Paged, Pane, Recheck, Typing,
@@ -32,6 +34,8 @@ use navigation::*;
 pub(super) use navigation::{load_releases, read_to_sort};
 use paging::*;
 use playback::*;
+pub use resume::snapshot;
+use resume::*;
 use search::*;
 use std::time::{Duration, Instant};
 
@@ -320,7 +324,8 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
 
         LoadedPlaylists(p) => {
             state.playlists.absorb(p);
-            vec![]
+            row_back(state, LibraryMode::Playlists);
+            waiting_list(state)
         }
         Rechecked(p) => rechecked(state, p),
         RecheckedList(uri, now) => rechecked_list(state, uri, now),
@@ -328,6 +333,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         LoadedPlaylistLengths { uri, offset, page } => playlist_length_page(state, uri, offset, page),
         LoadedArtists(p) => {
             state.artists.absorb(p);
+            row_back(state, LibraryMode::Artists);
             // Rows show what's already on disk from earlier visits: no HTTP.
             let uris: Vec<Uri> = state
                 .artists
@@ -356,6 +362,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
                 return vec![Effect::FetchAlbums { offset: state.albums.next_offset() }];
             }
             state.albums.absorb(p);
+            row_back(state, LibraryMode::Albums);
             vec![]
         }
         LoadedTracks(ctx, p) => {
@@ -433,9 +440,14 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         LoadedReleases(uri, group, releases) => {
             let first = releases.offset == 0;
             let brought = !releases.items.is_empty();
+            // The last session's filter and cursor.
+            let left = if first && group.is_none() { state.pending.artists.remove(&uri) } else { None };
             if let Some(page) = artist_page_mut(state, &uri) {
                 let partial = !page.fully_loaded();
                 page.add_releases(group, releases);
+                if let Some((filter, at)) = left {
+                    (page.filter, page.selected) = (filter, at);
+                }
                 // Sorted now that all of it is here: from the top.
                 if page.sort.is_some() && partial && page.fully_loaded() {
                     page.selected = 0;
@@ -547,6 +559,9 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.playback.progress = state.display_progress();
             state.deck = Deck::Empty;
             set_error(state, format!("playback failed: {msg}"));
+            if state.pending.held && !state.playback.is_playing {
+                return vec![];
+            }
             // On to the next track instead of stalling, but not through the
             // whole list when nothing can play.
             state.failed_in_row += 1;
@@ -629,7 +644,10 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         PortFailed(effect, msg) => {
             request_failed(state, &effect);
             set_error(state, msg);
-            vec![]
+            match effect {
+                Effect::FetchPlaylists { .. } => waiting_list(state),
+                _ => vec![],
+            }
         }
         // Unlike a second Ctrl+C, another one from the system doesn't cut the wait short.
         Terminate if state.quitting.is_some() => vec![],
@@ -638,15 +656,11 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
 }
 
 /// Initial load fired once at startup — lazy per section.
-pub fn bootstrap_effects(state: &mut AppState, initial_context: Option<String>) -> Vec<Effect> {
+pub fn bootstrap_effects(state: &mut AppState, saved: Session) -> Vec<Effect> {
     state.playlists.loading = true;
-    // Only playlists are shown in the library pane, so that's all we fetch.
+    // The playlists always: other library lists only if the last session showed one.
     let mut effects = vec![Effect::FetchPlaylists { offset: 0 }];
-    if let Some(ctx) = initial_context {
-        state.active_context = Some(ctx.clone());
-        state.tracks.loading = true;
-        effects.push(Effect::FetchTracks { context: ctx, offset: 0 });
-    }
+    effects.extend(restore(state, saved));
     once(state, effects)
 }
 
