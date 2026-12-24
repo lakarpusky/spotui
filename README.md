@@ -4,12 +4,11 @@ A Spotify player for the terminal, driven from the keyboard. It plays the audio
 itself, so the Spotify app doesn't need to be open. Written in Rust with ratatui
 and librespot.
 
-![Liked Songs playing](docs/liked-songs.png)
-
-I made spotui for my own use, because I wanted a Spotify client in the terminal.
-It's built to my own liking.
-
+> I made spotui for my own use, and liking.
+> 
 It's unofficial: not affiliated with or endorsed by Spotify.
+
+![Liked Songs playing](docs/liked-songs.png)
 
 ## Screenshots
 
