@@ -1,0 +1,69 @@
+name: Release
+
+# A tag like v1.0.0 builds the downloads and publishes them as a release.
+# Run by hand, it only builds them, to check that they still do.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST: "1.99.0"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-apple-silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: macos-intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+          # The oldest Ubuntu runner: the binary runs on its glibc or newer.
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+          rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: >-
+          tar -czf spotui-${{ matrix.name }}.tar.gz
+          -C "$GITHUB_WORKSPACE/target/${{ matrix.target }}/release" spotui
+          -C "$GITHUB_WORKSPACE" README.md LICENSE
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spotui-${{ matrix.name }}
+          path: spotui-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - run: >-
+          gh release create "$GITHUB_REF_NAME" *.tar.gz
+          --repo "$GITHUB_REPOSITORY" --title "spotui ${GITHUB_REF_NAME#v}"
+          --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

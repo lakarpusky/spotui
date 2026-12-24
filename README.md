@@ -22,13 +22,35 @@ It's unofficial: not affiliated with or endorsed by Spotify.
 
 - **Spotify Premium**, needed to stream.
 - **macOS**, the only system it's developed and used on. Linux is untested and
-  also needs:
-  - `libasound2-dev` and `pkg-config` to build (Debian and Ubuntu names);
-  - a Secret Service keychain (GNOME Keyring, KWallet) to stay logged in.
-    Without one you log in at every start.
-- **Rust**, from <https://rustup.rs>.
+  needs a Secret Service keychain (GNOME Keyring, KWallet) to stay logged in.
+  Without one you log in at every start.
 
 ## Install
+
+Download the file for your computer from the
+[latest release](https://github.com/lakarpusky/spotui/releases/latest):
+
+| File | For |
+|---|---|
+| `spotui-macos-apple-silicon.tar.gz` | Macs with an M1 chip or later |
+| `spotui-macos-intel.tar.gz` | Intel Macs |
+| `spotui-linux-x86_64.tar.gz` | Linux (Ubuntu 22.04 or newer), untested |
+
+Then, in the folder it was saved to:
+
+```sh
+tar -xzf spotui-macos-apple-silicon.tar.gz   # your file's name
+xattr -c spotui                              # macOS only
+./spotui
+```
+
+The app isn't signed, so without `xattr -c` macOS refuses to open it. To run it
+from anywhere, move `spotui` to a folder on your `PATH`.
+
+### Build from source
+
+You need [Rust](https://rustup.rs), and on Linux `libasound2-dev` and
+`pkg-config` (Debian and Ubuntu names).
 
 ```sh
 git clone https://github.com/lakarpusky/spotui.git
@@ -73,7 +95,7 @@ spotui
 
 Approve both browser logins: one for your library and search (your app), one for
 streaming (librespot's, the only one Spotify allows). Both are kept in the system
-keychain. After a new build, macOS may ask for access: choose **Always Allow**.
+keychain. After an update, macOS may ask for access: choose **Always Allow**.
 
 Next time, spotui starts where you left it, with the song paused (Space plays).
 If you left from a search, it opens Liked Songs.
