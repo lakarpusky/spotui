@@ -7,7 +7,17 @@ audio itself, so the Spotify app doesn't need to be running.
 It's written in Rust with ratatui and librespot, and aims to be simple, light,
 and sparing with calls to Spotify.
 
+![Liked Songs playing](docs/liked-songs.png)
+
 spotui is unofficial: it isn't affiliated with or endorsed by Spotify.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![An artist page](docs/artist.png) | ![An album opened from an artist page](docs/artist-album.png) |
+| ![A saved album](docs/albums.png) | ![The settings page](docs/settings.png) |
+| ![Searching](docs/search.png) | ![Search results opened as a list](docs/search-results.png) |
 
 ## Requirements
 
