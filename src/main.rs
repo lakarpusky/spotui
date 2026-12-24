@@ -35,6 +35,29 @@ type Backend = (Arc<dyn SpotifyApi>, Arc<dyn Player>, Option<String>);
 /// How long quitting waits for the sound to stop.
 const QUIT_WAIT: Duration = Duration::from_secs(1);
 
+const HELP: &str = "A terminal Spotify player driven from the keyboard. Needs Spotify Premium.
+
+Usage: spotui [--help | --version]
+
+  -h, --help       show this help
+  -V, --version    show the version
+
+In the app, ? shows the keys and : opens the command line. The first run asks
+for the Client ID of your own Spotify app. Files are in ~/.config/spotui.
+
+  SPOTUI_CLIENT_ID   use this Client ID instead of the saved one
+  RUST_LOG           how much to log, e.g. spotui=debug";
+
+/// What `--help` or `--version` prints.
+fn answer(arg: &str) -> Option<String> {
+    let version = concat!("spotui ", env!("CARGO_PKG_VERSION"));
+    match arg {
+        "-h" | "--help" => Some(format!("{version}\n{HELP}")),
+        "-V" | "--version" => Some(version.to_string()),
+        _ => None,
+    }
+}
+
 fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -47,6 +70,16 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run() -> Result<()> {
+    // Before anything is locked, logged or asked.
+    if let Some(arg) = std::env::args_os().nth(1) {
+        // Not `println!`: it panics when the reader of a pipe has gone.
+        let Some(text) = arg.to_str().and_then(answer) else {
+            let _ = writeln!(stderr(), "spotui doesn't know {arg:?}. Try spotui --help.");
+            std::process::exit(2);
+        };
+        let _ = writeln!(stdout(), "{text}");
+        return Ok(());
+    }
     // First: librespot can end the process before the screen is up.
     // SAFETY: atexit takes a plain function, and this one only writes to the terminal.
     unsafe { atexit(at_exit) };
