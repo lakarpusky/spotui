@@ -35,10 +35,28 @@ with some newer versions of its dependencies.
 spotui ships no Spotify app of its own: you use yours. It's free and set up
 once.
 
-1. Create one at <https://developer.spotify.com/dashboard>, for the Web API.
+1. Create an app at <https://developer.spotify.com/dashboard>. The name and
+   description can be anything.
 2. Add this redirect URI, exactly: `http://127.0.0.1:8889/login`.
-3. Start spotui and paste the app's **Client ID** when it asks. It isn't shown
-   as you paste it.
+3. Where it asks which APIs you'll use, pick **Web API**, and save.
+4. Start spotui and paste the app's **Client ID**, found in the app's settings,
+   when it asks. It isn't shown as you paste it. The client secret isn't needed.
+
+To log in with a Spotify account other than the one that owns the app, add that
+account under the app's **User Management** first.
+
+There are no scopes to set in the dashboard: spotui asks for these when you log
+in, and you approve them in the browser.
+
+| Scope | Used to |
+|---|---|
+| `playlist-read-private`, `playlist-read-collaborative` | list your playlists and their songs |
+| `playlist-modify-private`, `playlist-modify-public` | create playlists, add and remove songs, remove playlists |
+| `user-library-read`, `user-library-modify` | see, like and save songs and albums, and remove them |
+| `user-follow-read`, `user-follow-modify` | see, follow and unfollow artists |
+
+The streaming login asks for `streaming`, `user-read-email` and
+`user-read-private`.
 
 The ID is saved once the login works, and isn't asked for again. To change it,
 delete `~/.config/spotui/client_id`. `SPOTUI_CLIENT_ID`, when set, is used
