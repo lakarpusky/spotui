@@ -12,7 +12,7 @@ use super::model::{
     SearchResults, Track, Uri, LIKED_URI,
 };
 use super::ports::Page;
-use super::settings::{fit_width, CoverEra, Quality, Settings, SettingsPage, ViewMode};
+use super::settings::{fit_width, CoverEra, Settings, SettingsPage, ViewMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
@@ -719,7 +719,6 @@ pub struct AppState {
     pub lib_max: u16,
     /// Too narrow for both panes: the focused one shows.
     pub one_pane: bool,
-    pub quality: Quality,
     pub track_view: ViewMode,
     pub artist_view: ViewMode,
     pub cover_era: CoverEra,
@@ -872,7 +871,6 @@ impl AppState {
             lib_width: 26,
             lib_max: fit_width(i32::MAX),
             one_pane: false,
-            quality: Quality::default(),
             track_view: ViewMode::List,
             artist_view: ViewMode::Grid,
             cover_era: CoverEra::default(),
@@ -952,7 +950,6 @@ impl AppState {
         state.playback.shuffle = settings.shuffle;
         state.playback.repeat = settings.repeat;
         state.lib_width = settings.lib_width;
-        state.quality = settings.quality;
         state.track_view = settings.track_view;
         state.artist_view = settings.artist_view;
         state.album_column = settings.album_column;
@@ -968,7 +965,6 @@ impl AppState {
             shuffle: self.playback.shuffle,
             repeat: self.playback.repeat,
             lib_width: self.lib_width,
-            quality: self.quality,
             track_view: self.track_view,
             artist_view: self.artist_view,
             album_column: self.album_column,

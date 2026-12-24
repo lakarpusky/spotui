@@ -2,14 +2,14 @@
 //! is its own small function so the layout stays readable.
 
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::model::{Connection, Cover, Loadable, Release, RepeatMode, SearchCategory, SearchResults, Uri};
-use crate::app::settings::{fit_width, library_max, CoverEra, Quality, Row, SettingsPage, ViewMode, TWO_PANES};
+use crate::app::settings::{fit_width, library_max, CoverEra, Row, SettingsPage, ViewMode, TWO_PANES};
 use crate::app::state::{ArtistPage, LibraryMode, Overlay, Paged, Pane, View, WebLogin};
 use crate::app::AppState;
 
@@ -392,23 +392,34 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
     list_area
 }
 
-/// One row per setting, in groups: its name, then its value, or every choice
-/// with the current one in green.
+/// Settings in groups, a line each: the name with every choice (the current one
+/// green). The cursor lights its texts, without a ground. Below, what the
+/// picked option is for.
 fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPage, images: bool) {
     const NAME_W: usize = 17;
     let choice = |text: &'static str, on: bool| Span::styled(text, if on { theme::green() } else { theme::dim() });
     let dot = || Span::styled(" · ", theme::dim());
     let switch = |on: bool| vec![choice("off", !on), dot(), choice("on", on)];
-    let heading = |text: &'static str| Line::from(Span::styled(text, theme::white().add_modifier(Modifier::BOLD)));
-    let mut lines = vec![Line::from("")];
+    // As the track list's column names.
+    let heading = |text: &'static str| Line::from(Span::styled(text, theme::dim()));
+    let width = area.width as usize;
+    let mut lines = Vec::new();
     let mut cursor_line = 0;
     for (i, row) in Row::ALL.iter().enumerate() {
-        match row {
-            Row::Shuffle => lines.push(heading("Playback")),
-            Row::Quality | Row::CoverEra => lines.push(Line::from("")),
-            Row::LibraryWidth => lines.extend([Line::from(""), heading("Layout")]),
-            Row::AlbumColumn => lines.extend([Line::from(""), heading("Columns")]),
-            _ => {}
+        let group = match row {
+            Row::Shuffle => Some("PLAYBACK"),
+            Row::LibraryWidth => Some("LAYOUT"),
+            Row::AlbumColumn => Some("COLUMNS"),
+            Row::CoverEra => Some("IMAGES"),
+            _ => None,
+        };
+        if let Some(group) = group {
+            // No gap above the first: the pane's title is there.
+            if !lines.is_empty() {
+                lines.push(Line::from(""));
+            }
+            lines.push(heading(group));
+            lines.push(Line::from(Span::styled("─".repeat(width), theme::divider())));
         }
         let (name, value) = match row {
             Row::Shuffle => {
@@ -429,11 +440,6 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
             Row::LibraryWidth => {
                 let width = Span::styled(state.library_width().to_string(), theme::green());
                 ("Library", vec![Span::styled("‹ ", theme::dim()), width, Span::styled(" ›", theme::dim())])
-            }
-            Row::Quality => {
-                let is = |quality| state.quality == quality;
-                let rates = vec![choice("160", is(Quality::Kbps160)), dot(), choice("320", is(Quality::Kbps320))];
-                ("Audio (Kbps)", rates)
             }
             Row::TrackView => {
                 let is = |view| state.track_view == view;
@@ -456,44 +462,49 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
                     dot(),
                     choice("Today", is(CoverEra::Clear)),
                 ];
-                ("Images", eras)
+                ("Covers", eras)
             }
         };
         let cursor = state.focus == Pane::Tracks && i == page.selected;
-        let text = if cursor { theme::lit_row() } else { theme::white() };
-        // A group with a single setting is one row: the heading, then its choices.
-        let label = match row {
-            Row::Quality | Row::CoverEra => Span::styled(cell(name, NAME_W + 2), text.add_modifier(Modifier::BOLD)),
-            _ => Span::styled(format!("  {}", cell(name, NAME_W)), text),
-        };
-        let mut spans = vec![label];
+        let text = if cursor { theme::white().fg(theme::ROW_FG) } else { theme::white() };
+        let mut spans = vec![Span::styled(cell(name, NAME_W), text)];
         let mut value = value;
         // Too narrow for every choice: the current one, in green, alone.
-        if value.iter().chain(&spans).map(|span| span.width()).sum::<usize>() > area.width as usize {
+        if value.iter().chain(&spans).map(|span| span.width()).sum::<usize>() > width {
             value.retain(|span| span.style.fg == Some(theme::GREEN));
         }
-        spans.extend(value);
-        let note = match row {
-            Row::Quality => Some("      from the next start"),
-            Row::CoverEra if !images => Some("      this terminal shows blocks"),
-            _ => None,
-        };
-        // Left out where it would be cut.
-        let room = (area.width as usize).saturating_sub(spans.iter().map(|span| span.width()).sum());
-        spans.extend(note.filter(|note| note.width() <= room).map(|note| Span::styled(note, theme::dim())));
         if cursor {
-            // The same ground as a track row's, to the end of the line.
-            spans.iter_mut().for_each(|span| span.style = span.style.bg(theme::ROW_BG));
-            let used: usize = spans.iter().map(|span| span.width()).sum();
-            spans.push(Span::styled(cell("", (area.width as usize).saturating_sub(used)), text));
+            // As a track row's time: the dim parts come up with the name.
+            for span in value.iter_mut().filter(|span| span.style.fg == Some(theme::DIM)) {
+                span.style = span.style.fg(theme::ROW_TIME);
+            }
             cursor_line = lines.len();
         }
+        spans.extend(value);
         lines.push(Line::from(spans));
     }
-    lines.extend([Line::from(""), Line::from(Span::styled("↑↓ pick · ←→ change · Esc close", theme::dim()))]);
-    // A short screen scrolls to keep the cursor's row on it.
-    let scrolled = (cursor_line + 1).saturating_sub(area.height as usize) as u16;
-    f.render_widget(Paragraph::new(lines).scroll((scrolled, 0)), area);
+    let about = match Row::ALL[page.selected] {
+        Row::Shuffle => "Play songs in random order",
+        Row::Repeat => "Play a song or a list again when it ends",
+        Row::LibraryWidth => "How wide the left panel is",
+        Row::TrackView => "How songs are laid out in track lists",
+        Row::ArtistView => "How an artist's albums are laid out",
+        Row::AlbumColumn => "Each song's album name, in wide windows",
+        Row::TimeColumn => "How long each song is",
+        Row::CoverEra if !images => "This terminal can't show images, only blocks",
+        Row::CoverEra => "The look of cover art, from retro to sharp",
+    };
+    let foot = vec![
+        Line::from(""),
+        Line::from(Span::styled(truncate(about, width), Style::default().fg(theme::FAINT))),
+        Line::from(Span::styled("↑↓ pick · ←→ change · Esc close", theme::dim())),
+    ];
+    // The foot follows the options; a short screen keeps it at the bottom and
+    // scrolls them to keep the cursor's row on it.
+    let body = (lines.len() as u16).min(area.height.saturating_sub(foot.len() as u16)).max(area.height.min(1));
+    let scrolled = (cursor_line + 1).saturating_sub(body as usize) as u16;
+    f.render_widget(Paragraph::new(lines).scroll((scrolled, 0)), Rect { height: body, ..area });
+    f.render_widget(Paragraph::new(foot), Rect { y: area.y + body, height: area.height - body, ..area });
 }
 
 /// The track list, with its column names in a full-width window.

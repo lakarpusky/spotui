@@ -99,7 +99,7 @@ remove song:<name> in:<playlist>   out of one of your own playlists
 go:artist / go:album   open the artist or album of the song under the cursor (Esc comes back to it)
 refresh         load again what the active panel couldn't load, or pick up changes made
                 to your playlists and Liked Songs in other apps (every 30 s at most)
-settings        shuffle, repeat, library width, audio quality, both views' layouts, the columns
+settings        shuffle, repeat, library width, both views' layouts, the columns
                 and the covers' era (1985 pixels, 1995, today), on a page (Esc closes it). Eras
                 need a terminal with Kitty graphics (Kitty, Ghostty, Rex); others show blocks
 view:list       a track list with the artist under each title; an artist page's cards one per row
@@ -145,8 +145,7 @@ client. spotui lists only what it can open.
   10, up to 1000.
 - Songs Spotify marks as unavailable are grey, except inside albums, where it
   doesn't say.
-- Audio quality is 160 or 320 kbps (160 unless changed in `:settings`), from the
-  next start.
+- Audio streams at 320 kbps.
 - It isn't a Spotify Connect device, and doesn't control other devices.
 - There's no queue of your own yet: the list you play from is what plays next.
 

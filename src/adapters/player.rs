@@ -30,7 +30,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::app::model::{Connection, Uri};
 use crate::app::ports::{Player, PortError, PortResult};
-use crate::app::settings::{Quality, Settings};
+use crate::app::settings::Settings;
 use crate::app::Action;
 
 use super::browser::{self, Login};
@@ -223,12 +223,8 @@ pub async fn start(
     let mixer_fn = mixer::find(None).ok_or_else(|| anyhow!("no mixer"))?;
     let mixer = mixer_fn(MixerConfig::default()).map_err(|e| anyhow!("mixer init failed: {e}"))?;
 
-    let bitrate = match settings.quality {
-        Quality::Kbps160 => Bitrate::Bitrate160,
-        Quality::Kbps320 => Bitrate::Bitrate320,
-    };
     let player = LibrespotPlayer::new(
-        PlayerConfig { bitrate, ..Default::default() },
+        PlayerConfig { bitrate: Bitrate::Bitrate320, ..Default::default() },
         session.clone(),
         mixer.get_soft_volume(),
         move || backend(None, AudioFormat::default()),

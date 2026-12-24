@@ -4,26 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use super::model::{RepeatMode, Uri};
 
-/// Streaming bitrate. The player is built with it, so a change applies from
-/// the next start.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Quality {
-    #[default]
-    #[serde(rename = "160")]
-    Kbps160,
-    #[serde(rename = "320")]
-    Kbps320,
-}
-
-impl Quality {
-    pub fn other(self) -> Self {
-        match self {
-            Self::Kbps160 => Self::Kbps320,
-            Self::Kbps320 => Self::Kbps160,
-        }
-    }
-}
-
 /// How the main panel lays out what it shows (`:view:…`). A track list is a
 /// list or compact (a line per song, no artist); an artist page a grid or a list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +42,6 @@ pub struct Settings {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub lib_width: u16,
-    pub quality: Quality,
     pub track_view: ViewMode,
     pub artist_view: ViewMode,
     pub album_column: bool,
@@ -77,7 +56,6 @@ impl Default for Settings {
             shuffle: false,
             repeat: RepeatMode::Off,
             lib_width: 26,
-            quality: Quality::default(),
             track_view: ViewMode::List,
             artist_view: ViewMode::Grid,
             album_column: true,
@@ -124,7 +102,6 @@ pub const TWO_PANES: u16 = 60;
 pub enum Row {
     Shuffle,
     Repeat,
-    Quality,
     LibraryWidth,
     TrackView,
     ArtistView,
@@ -134,10 +111,9 @@ pub enum Row {
 }
 
 impl Row {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::Shuffle,
         Self::Repeat,
-        Self::Quality,
         Self::LibraryWidth,
         Self::TrackView,
         Self::ArtistView,

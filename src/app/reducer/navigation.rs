@@ -297,7 +297,6 @@ pub(super) fn change_setting(state: &mut AppState, row: Row, delta: i32) -> Vec<
             }
         }
         Row::LibraryWidth => state.resize_library(2 * delta),
-        Row::Quality => state.quality = state.quality.other(),
         Row::TrackView => {
             state.track_view = if state.track_view == ViewMode::List { ViewMode::Compact } else { ViewMode::List };
         }
