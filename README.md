@@ -119,6 +119,7 @@ vol <0-100>     set volume
 play / pause
 shuffle / repeat
 q / quit
+logout          delete your saved logins, then quit
 
 On an artist page:
 albums / singles / eps / compilations (comp)   show only that kind of release
@@ -165,7 +166,8 @@ Everything is in `~/.config/spotui`, which only you can open:
 | `spotui.log` | the log. Start with `RUST_LOG=spotui=debug` for more |
 | `lock` | held while spotui runs: only one copy can run at a time |
 
-To log out, delete the `spotui` entry from the system keychain.
+To log out, use `:logout`. It keeps your Client ID and settings. Your browser
+may still be signed in to Spotify: sign out there to log in with another account.
 
 ## Development
 

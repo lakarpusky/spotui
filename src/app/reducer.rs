@@ -655,7 +655,12 @@ pub fn bootstrap_effects(state: &mut AppState, initial_context: Option<String>) 
 fn quit(state: &mut AppState) -> Vec<Effect> {
     if state.changing && state.quitting.is_none() {
         state.quitting = Some(Instant::now());
-        set_notice(state, "…", "Finishing your last change. Press Ctrl+C to quit now.".into());
+        let text = if state.logout {
+            "Finishing your last change, then logging out. Press Ctrl+C to log out now."
+        } else {
+            "Finishing your last change. Press Ctrl+C to quit now."
+        };
+        set_notice(state, "…", text.into());
     } else {
         state.should_quit = true;
     }

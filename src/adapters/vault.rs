@@ -1,7 +1,7 @@
 //! Both Spotify logins (Web API and streaming), kept in the system keychain
 //! and nowhere else. One entry holds both, so macOS asks for permission once.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use keyring::Entry;
@@ -29,6 +29,11 @@ pub fn system_entry() -> keyring::Result<Entry> {
     Entry::new("spotui", "login")
 }
 
+/// Where versions before 0.21.0 kept the logins: Web API, streaming.
+fn old_files(dir: &Path) -> (PathBuf, PathBuf) {
+    (dir.join("web.json"), dir.join("librespot").join("credentials.json"))
+}
+
 impl Vault {
     /// Reads the keychain once. Logins that older versions left in files in
     /// `dir` move into it.
@@ -49,7 +54,7 @@ impl Vault {
 
     /// The old files go only once the keychain has what they held.
     fn move_in(&self, dir: &Path) {
-        let (web, streaming) = (dir.join("web.json"), dir.join("librespot").join("credentials.json"));
+        let (web, streaming) = old_files(dir);
         let read = |file: &Path| std::fs::read(file).ok();
         let (old_web, old_streaming) = (read(&web), read(&streaming));
         if old_web.is_none() && old_streaming.is_none() {
@@ -71,6 +76,31 @@ impl Vault {
             // Only if nothing else is in it.
             let _ = std::fs::remove_dir(dir.join("librespot"));
             tracing::info!("moved the saved logins into the keychain");
+        }
+    }
+
+    /// Both logins go, from the keychain and from any file still in `dir`. An
+    /// error says what's left.
+    pub fn forget(&self, dir: &Path) -> Result<(), String> {
+        let mut left = vec![];
+        if let Ok(mut login) = self.login.lock() {
+            *login = Login::default();
+        }
+        match self.entry.as_ref().map(Entry::delete_credential) {
+            None | Some(Ok(()) | Err(keyring::Error::NoEntry)) => {}
+            Some(Err(e)) => left.push(format!("the `spotui` entry in your keychain ({e})")),
+        }
+        let (web, streaming) = old_files(dir);
+        for file in [web, streaming] {
+            match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => left.push(format!("{} ({e})", file.display())),
+                _ => {}
+            }
+        }
+        if left.is_empty() {
+            Ok(())
+        } else {
+            Err(left.join(", "))
         }
     }
 

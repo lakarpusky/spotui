@@ -102,6 +102,7 @@ impl Runtime {
         terminal: &mut Term,
         mut rx: mpsc::UnboundedReceiver<Action>,
         initial_context: Option<String>,
+        logout: &mut bool,
     ) -> anyhow::Result<()> {
         for effect in bootstrap_effects(&mut self.state, initial_context) {
             self.spawn(effect);
@@ -177,6 +178,7 @@ impl Runtime {
             }
         }
         self.save_settings();
+        *logout = self.state.logout;
         lost.map_or(Ok(()), |e| {
             tracing::warn!(%e, "lost the terminal");
             Err(e.into())

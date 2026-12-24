@@ -35,6 +35,20 @@ fn logins_in_files_move_into_the_keychain() {
 }
 
 #[test]
+fn logging_out_leaves_no_login_behind() {
+    let dir = old_files("logout");
+    let vault = Vault::open(Some(Entry::new_with_credential(Box::new(MockCredential::default()))), &dir);
+    assert_eq!(vault.forget(&dir), Ok(()));
+    assert_eq!(vault.holds_another(""), None, "nothing in the keychain to read");
+    assert!(vault.refresh_token(&[]).is_none() && vault.streaming().is_none());
+
+    // A login that never reached a keychain is still in its file.
+    let dir = old_files("logout-files");
+    assert_eq!(Vault::open(None, &dir).forget(&dir), Ok(()));
+    assert!(!dir.join("web.json").exists() && !dir.join("librespot/credentials.json").exists());
+}
+
+#[test]
 fn with_no_keychain_the_old_files_stay_and_still_log_in() {
     let dir = old_files("none");
     let vault = Vault::open(None, &dir);

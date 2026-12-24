@@ -26,11 +26,12 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use tokio::sync::mpsc;
 
+use adapters::vault::Vault;
 use app::ports::{Player, SpotifyApi};
 use app::settings::Settings;
 use runtime::Runtime;
 
-type Backend = (Arc<dyn SpotifyApi>, Arc<dyn Player>, Option<String>);
+type Backend = (Arc<dyn SpotifyApi>, Arc<dyn Player>, Option<String>, Arc<Vault>);
 
 /// How long quitting waits for the sound to stop.
 const QUIT_WAIT: Duration = Duration::from_secs(1);
@@ -94,13 +95,14 @@ fn run() -> Result<()> {
     // prompt isn't hidden behind the alternate screen.
     let gate = Arc::new(gate::RateGate::new());
     let settings = adapters::settings::load(&adapters::settings::path()?);
-    let (api, player, initial_context) = tokio.block_on(build_backend(tx.clone(), gate.clone(), &settings))?;
+    let (api, player, initial_context, vault) = tokio.block_on(build_backend(tx.clone(), gate.clone(), &settings))?;
 
     let mut terminal = setup_terminal()?;
     install_panic_hook();
 
     let runtime = Runtime::new(api, player, tx, gate, settings);
-    let result = tokio.block_on(runtime.run(&mut terminal, rx, initial_context));
+    let mut logout = false;
+    let result = tokio.block_on(runtime.run(&mut terminal, rx, initial_context, &mut logout));
 
     // Ends every task, and with the last one the player, so the sound stops
     // before the shell is back. Pausing instead would play out its buffer.
@@ -109,7 +111,27 @@ fn run() -> Result<()> {
     restore_terminal();
     // Its drop only shows the cursor again, and panics saying so if the window is gone.
     std::mem::forget(terminal);
+    if logout {
+        log_out(&vault)?;
+    }
     result
+}
+
+/// `:logout`, once every task has ended, so none writes a login back.
+fn log_out(vault: &Vault) -> Result<()> {
+    let dir = adapters::paths::config_dir()?;
+    // Not `println!`: it panics when the window is gone.
+    let _ = writeln!(stdout(), "Logging out of Spotify…");
+    vault.forget(&dir).map_err(|left| {
+        tracing::warn!(%left, "couldn't log out");
+        anyhow::anyhow!("spotui couldn't delete a saved login, so you're still logged in. Delete it yourself: {left}")
+    })?;
+    let _ = writeln!(
+        stdout(),
+        "Logged out: spotui deleted your saved logins. Your Client ID and settings are kept.\n\
+         Your browser may still be signed in to Spotify: sign out there to log in with another account."
+    );
+    Ok(())
 }
 
 /// A log this big is set aside at the next start, over the one before it.
@@ -142,7 +164,7 @@ async fn build_backend(
     settings: &Settings,
 ) -> Result<Backend> {
     use adapters::api::LiveApi;
-    use adapters::vault::{self, Vault};
+    use adapters::vault;
     use adapters::{auth, client_id, paths, player};
     use app::model::LIKED_URI;
 
@@ -166,12 +188,12 @@ async fn build_backend(
     }
     // Own the playback: drive librespot's player directly and advance on its
     // end-of-track events, rather than remote-controlling a Connect device.
-    let (controller, events) = player::start(tx.clone(), settings, vault).await?;
+    let (controller, events) = player::start(tx.clone(), settings, vault.clone()).await?;
     player::forward_player_events(events, tx, controller.clone());
 
     let api: Arc<dyn SpotifyApi> = Arc::new(LiveApi::new(web));
     let player: Arc<dyn Player> = controller;
-    Ok((api, player, Some(LIKED_URI.to_string())))
+    Ok((api, player, Some(LIKED_URI.to_string()), vault))
 }
 
 /// A line typed or pasted without being shown; `None` on Ctrl+C, Ctrl+D or the

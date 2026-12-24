@@ -858,6 +858,8 @@ pub struct AppState {
     /// Quit was asked for while a library change was on its way.
     pub quitting: Option<Instant>,
     pub should_quit: bool,
+    /// `:logout`: once spotui has stopped, the saved logins go.
+    pub logout: bool,
 }
 
 impl AppState {
@@ -941,6 +943,7 @@ impl AppState {
             refreshed_at: None,
             quitting: None,
             should_quit: false,
+            logout: false,
         }
     }
 

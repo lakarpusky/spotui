@@ -810,6 +810,17 @@ fn library_lists_follow_an_edit_made_while_they_load_or_are_empty() {
 }
 
 #[test]
+fn logging_out_waits_for_a_change_on_its_way() {
+    let mut s = in_playlist(&[]);
+    command(&mut s, "like");
+    command(&mut s, "logout");
+    assert!(s.logout && !s.should_quit, "the like would be lost");
+    reduce(&mut s, Action::Edited(Edit::Like(track(1))));
+    reduce(&mut s, Action::Tick);
+    assert!(s.should_quit);
+}
+
+#[test]
 fn quitting_waits_for_a_change_on_its_way_but_not_for_long() {
     let quits = |then: fn(&mut AppState)| {
         let mut s = in_playlist(&[]);

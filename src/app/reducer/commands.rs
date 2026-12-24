@@ -59,6 +59,11 @@ pub(super) fn submit_command(state: &mut AppState) -> Vec<Effect> {
         "shuffle" => apply_action(state, Action::ToggleShuffle),
         "repeat" => apply_action(state, Action::CycleRepeat),
         "quit" | "q" => quit(state),
+        "logout" if parts.len() > 1 => fail(state, "Usage: :logout (no arguments)"),
+        "logout" => {
+            state.logout = true;
+            quit(state)
+        }
         "remove" => {
             let fx = remove_command(state, &parts[1..].join(" "), confirmed);
             if state.confirm.is_some() {
