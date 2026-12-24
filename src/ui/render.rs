@@ -725,8 +725,8 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Cov
 
     // A smaller window shows "0:00/0:00" instead of the progress bar, and the
     // song gets up to 40 columns, never less than half. With the bar, the song
-    // takes what its text needs and the bar runs from there to the right edge;
-    // only a very long one is cut, to keep a bar.
+    // takes what its text needs, half the width at most, and the bar runs from
+    // there to the right edge.
     let compact = f.area().width < FULL_COLS;
     let left_w = if compact {
         (COVER_COLS + 1 + 40).min(inner.width.saturating_sub(TIMES_W)).max(inner.width / 2)
@@ -736,8 +736,7 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Cov
             None => NO_SONG_W,
         };
         let need = usize::from(COVER_COLS + 1 + SONG_GAP).saturating_add(text);
-        let most = inner.width.saturating_sub(CONTROLS_W).max(inner.width / 2);
-        u16::try_from(need).unwrap_or(u16::MAX).min(most)
+        u16::try_from(need).unwrap_or(u16::MAX).min(inner.width / 2)
     };
     let total = track.map(|t| t.duration).unwrap_or_default();
     let total_s = fmt_duration(total);
@@ -806,9 +805,7 @@ const LIST_TOP: u16 = 2;
 /// From this width the window shows everything: the album column, the column
 /// names, the list's count and length and the progress bar.
 const FULL_COLS: u16 = 100;
-/// What the player keeps beside the song: for the progress bar with shuffle,
-/// repeat and the volume, or for the two times alone.
-const CONTROLS_W: u16 = 26;
+/// What the player keeps beside the song for the two times, with no progress bar.
 const TIMES_W: u16 = 16;
 /// "100%" and the gap before it.
 const VOLUME_W: usize = 6;
