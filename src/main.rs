@@ -7,14 +7,17 @@ mod gate;
 mod runtime;
 mod ui;
 
-use std::io::{stderr, stdout, Stdout, Write};
+use std::io::{stderr, stdin, stdout, IsTerminal, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::cursor::Show;
-use crossterm::event::{KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
+use crossterm::event::{
+    self, Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement, EnterAlternateScreen, LeaveAlternateScreen,
@@ -96,18 +99,24 @@ async fn build_backend(
 ) -> Result<Backend> {
     use adapters::api::LiveApi;
     use adapters::vault::{self, Vault};
-    use adapters::{auth, paths, player};
+    use adapters::{auth, client_id, paths, player};
     use app::model::LIKED_URI;
 
-    // spotui's own Spotify app (PKCE, so the id isn't a secret). Override with
-    // SPOTUI_CLIENT_ID to use a different app's rate quota.
-    const DEFAULT_CLIENT_ID: &str = "ddae3dc1e70542adbdc6f54354c07132";
-    let client_id = std::env::var("SPOTUI_CLIENT_ID").unwrap_or_else(|_| DEFAULT_CLIENT_ID.to_string());
+    // The user's own Spotify app (PKCE, so the id isn't a secret).
+    let dir = paths::config_dir()?;
+    let set = std::env::var("SPOTUI_CLIENT_ID").ok();
+    let client = client_id::find(&dir, set, read_hidden, &mut stderr())?;
 
     // No keychain (a server with no desktop, say): log in at each start.
     let entry = vault::system_entry().inspect_err(|e| tracing::warn!(%e, "no system keychain")).ok();
-    let vault = Arc::new(Vault::open(entry, &paths::config_dir()?));
-    let web = auth::login(&client_id, gate, vault.clone(), tx.clone()).await?;
+    let vault = Arc::new(Vault::open(entry, &dir));
+    let web = auth::login(&client.id, gate, vault.clone(), tx.clone()).await?;
+    // Saved only now, so a mistyped one is asked again.
+    if client.new {
+        if let Err(e) = client_id::save(&dir, &client.id) {
+            tracing::warn!(%e, "couldn't save the client id");
+        }
+    }
     // Own the playback: drive librespot's player directly and advance on its
     // end-of-track events, rather than remote-controlling a Connect device.
     let (controller, events) = player::start(tx.clone(), settings, vault).await?;
@@ -116,6 +125,42 @@ async fn build_backend(
     let api: Arc<dyn SpotifyApi> = Arc::new(LiveApi::new(web));
     let player: Arc<dyn Player> = controller;
     Ok((api, player, Some(LIKED_URI.to_string())))
+}
+
+/// A line typed or pasted without being shown; `None` on Ctrl+C, Ctrl+D or the
+/// end of piped input.
+fn read_hidden() -> std::io::Result<Option<String>> {
+    if !stdin().is_terminal() {
+        let mut line = String::new();
+        return Ok((stdin().read_line(&mut line)? > 0).then_some(line));
+    }
+    // Raw mode is what stops the echo.
+    enable_raw_mode()?;
+    let line = typed_line();
+    disable_raw_mode()?;
+    line
+}
+
+fn typed_line() -> std::io::Result<Option<String>> {
+    let mut line = String::new();
+    loop {
+        let Event::Key(key) = event::read()? else { continue };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Enter => return Ok(Some(line)),
+            // A pasted line feed.
+            KeyCode::Char('j') if ctrl => return Ok(Some(line)),
+            KeyCode::Char('c' | 'd') if ctrl => return Ok(None),
+            KeyCode::Char(c) if !ctrl => line.push(c),
+            KeyCode::Backspace => {
+                line.pop();
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Set while the terminal is the TUI's.

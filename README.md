@@ -29,17 +29,17 @@ with some newer versions of its dependencies.
 
 ### Your own Spotify app
 
-spotui has a Spotify app built in, but Spotify lets it serve only its owner and
-up to five accounts the owner has added. For anyone else the login works, and
-then nothing loads. Unless your account is one of those, make your own app:
+spotui ships no Spotify app of its own: you use yours. It's free and set up
+once.
 
 1. Create one at <https://developer.spotify.com/dashboard>, for the Web API.
 2. Add this redirect URI, exactly: `http://127.0.0.1:8889/login`.
-3. Put its **Client ID** in your shell's profile:
+3. Start spotui and paste the app's **Client ID** when it asks. It isn't shown
+   as you paste it.
 
-   ```sh
-   export SPOTUI_CLIENT_ID=your-client-id
-   ```
+The ID is saved once the login works, and isn't asked for again. To change it,
+delete `~/.config/spotui/client_id`. `SPOTUI_CLIENT_ID`, when set, is used
+instead.
 
 ## First run
 
@@ -156,6 +156,7 @@ Everything is in `~/.config/spotui`, which only you can open:
 
 | File | Holds |
 |---|---|
+| `client_id` | the Client ID of your Spotify app |
 | `settings.json` | the volume and what `:settings` changes |
 | `cache/` | Spotify's replies and album art, so lists open without asking again. Safe to delete, but they're then read from Spotify again |
 | `rate_limits.json` | what Spotify has paused for this app, and until when |
