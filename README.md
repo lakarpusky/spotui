@@ -274,4 +274,4 @@ src/
 
 ---
 
-Made w/ Love & Sonnet 5.6
+Crafted w/Sonnet 5.6
