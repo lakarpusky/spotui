@@ -90,78 +90,105 @@ If you left from a search, it opens Liked Songs.
 
 ## Keys
 
-```
-1 / 2       focus the left panel / the main panel
-[ ]         left panel: playlists, artists, albums
-Tab         switch panels
-↑ ↓ (k j)   move
-Enter       play a song, or open a playlist, artist or album
-P           artist page: play the album without opening it
-Ctrl+Enter  same as P (kitty keyboard protocol only, else it opens the album)
-Esc / ⌫     go back
-< > (, .)   resize the left panel, when focused
-Space       play / pause
-n / p       next / previous
-← → (h l)   seek 5s (artist page: move between albums; settings: change value)
-+ / -       volume (spotui's own, not the system's)
-s / r       shuffle / repeat (off, context, track)
-R           reconnect or log in again, when spotui asks
-g           go to the playing list
-/           search (Tab: category, Esc: close)
-:           command
-?           show / hide keys
-Ctrl-C      quit
-```
+### Getting around
+
+| Key | Does |
+|---|---|
+| `1` `2` | focus the left / main panel |
+| `Tab` | switch panels |
+| `[` `]` | left panel: playlists, artists, albums |
+| `↑` `↓` or `k` `j` | move |
+| `Enter` | play a song, or open a playlist, artist or album |
+| `Esc` or `⌫` | go back |
+| `g` | go to the playing list |
+| `<` `>` or `,` `.` | resize the left panel, when focused |
+
+### Playback
+
+| Key | Does |
+|---|---|
+| `Space` | play / pause |
+| `n` `p` | next / previous |
+| `←` `→` or `h` `l` | seek 5 s |
+| `+` `-` | volume (spotui's own, not the system's) |
+| `s` `r` | shuffle / repeat (off, context, track) |
+| `P` or `Ctrl+Enter` | artist page: play the album without opening it |
+
+`Ctrl+Enter` needs the kitty keyboard protocol, else it opens the album. On an
+artist page `←` `→` move between albums; in settings they change the value.
+
+### Search and more
+
+| Key | Does |
+|---|---|
+| `/` | search (`Tab`: category, `Esc`: close) |
+| `:` | command |
+| `?` | show / hide keys |
+| `R` | reconnect or log in again, when spotui asks |
+| `Ctrl-C` | quit |
 
 ## Commands
 
-Type `:` first. Library changes go one item at a time: from a paste or a script,
-only the first is sent.
+### Library
 
-```
-new <name>        create a playlist
-add <playlist>    add the song under the cursor (name, or its start)
-like              like the song under the cursor, else the one playing
-save              save the album picked or open
-follow            follow the artist shown
+| Command | Does |
+|---|---|
+| `:like` | like the song under the cursor, else the one playing |
+| `:save` | save the album picked or open |
+| `:follow` | follow the artist shown |
+| `:new <name>` | create a playlist |
+| `:add <playlist>` | add the song under the cursor (name, or its start) |
 
-remove            remove what's under the cursor (inside an album or an empty
-                  playlist, remove that one)
-remove <name>     remove a playlist by full name
-remove album:<name> / artist:<name>
-remove song:<name>                  from Liked Songs
-remove song:<name> in:<playlist>    from your own playlist
-                  Only what you added can be removed. A playlist is deleted,
-                  so it asks for a second Enter.
+Library changes go one item at a time: from a paste or a script, only the first
+is sent.
 
-go:artist / go:album   open the song's artist or album
-refresh           retry a failed load, or get changes made in other apps
-                  (once every 30 s at most)
-settings          shuffle, repeat, layout, columns and cover style
-                  (cover styles need Kitty graphics: Kitty, Ghostty, Rex)
-view:list         songs with the artist below; artist page: one album per row
-view:compact      songs on one line, no artist
-view:grid         artist page: albums side by side (default)
-sort:<column>     by title, album, artist or time; artist page: title or year.
-                  Repeat to reverse, or add :asc / :desc. `sort` alone resets.
-col:album         show / hide the album column (100+ columns wide)
-col:time          show / hide the time column
-vol <0-100>       set volume
-play / pause
-shuffle / repeat
-logout            delete saved logins and quit
-q / quit
-```
+### Remove
 
-Filters:
+| Command | Removes |
+|---|---|
+| `:remove` | what's under the cursor (inside an album or an empty playlist, that one) |
+| `:remove <name>` | a playlist, by full name |
+| `:remove album:<name>` | a saved album |
+| `:remove artist:<name>` | a followed artist |
+| `:remove song:<name>` | a song from Liked Songs |
+| `:remove song:<name> in:<playlist>` | a song from your own playlist |
 
-```
-albums / singles / eps / compilations (comp)   artist page: one kind only
-all                                            artist page: show everything
-/<name>                                        keep names that match
-/                                              clear the name filter
-albums /<name>                                 both at once
-```
+Only what you added can be removed. Removing a playlist deletes it, so it asks
+for a second `Enter`.
+
+### View and sort
+
+| Command | Does |
+|---|---|
+| `:view:list` | songs with the artist below; artist page: one album per row |
+| `:view:compact` | songs on one line, no artist |
+| `:view:grid` | artist page: albums side by side (default) |
+| `:col:album` | show / hide the album column (100+ columns wide) |
+| `:col:time` | show / hide the time column |
+| `:sort:<column>` | by title, album, artist or time; artist page: title or year |
+
+Repeat a sort to reverse it, or add `:asc` / `:desc`. `:sort` alone resets.
+
+### Filter
+
+| Command | Shows |
+|---|---|
+| `:/<name>` | names that match; `:/` clears |
+| `:albums` `:singles` `:eps` `:compilations` or `:comp` | artist page: one kind only |
+| `:all` | artist page: everything |
+| `:albums /<name>` | both filters at once |
+
+### App
+
+| Command | Does |
+|---|---|
+| `:go:artist` `:go:album` | open the song's artist or album |
+| `:refresh` | retry a failed load, or get changes made in other apps (once every 30 s) |
+| `:settings` | shuffle, repeat, layout, columns, cover style (needs Kitty graphics: Kitty, Ghostty, Rex) |
+| `:vol <0-100>` | set volume |
+| `:play` `:pause` `:shuffle` `:repeat` | same as `Space`, `s` and `r` |
+| `:logout` | delete saved logins and quit |
+| `:q` `:quit` | quit |
 
 ## What it can and can't do
 
