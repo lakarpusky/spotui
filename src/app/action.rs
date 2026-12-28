@@ -105,6 +105,8 @@ pub enum Action {
     Reconnect,
     /// Spotify refused the Web API login.
     LoginExpired,
+    /// Spotify no longer accepts the Client ID.
+    ClientRefused,
     LoggedIn,
     Tick,
     /// The effect that failed, and why.

@@ -526,7 +526,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
                 connection_changed(state, model::Connection::Reconnecting);
                 fx.push(Effect::Reconnect);
             }
-            if state.web_login != WebLogin::Good {
+            if state.login_needs_reconnect() {
                 state.web_login = WebLogin::InBrowser;
                 // What it said about the old login would hide where to go.
                 state.last_error = None;
@@ -538,6 +538,10 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             if state.web_login == WebLogin::Good {
                 state.web_login = WebLogin::Expired;
             }
+            vec![]
+        }
+        Action::ClientRefused => {
+            state.web_login = WebLogin::ClientRefused;
             vec![]
         }
         LoggedIn => {

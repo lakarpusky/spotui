@@ -296,7 +296,8 @@ fn a_stored_cover_is_not_downloaded_again() {
 fn only_a_refused_login_asks_for_a_new_one() {
     let read = |status: u16, body: &str| read_refresh(StatusCode::from_u16(status).unwrap(), body, "old");
     assert!(matches!(read(400, r#"{"error":"invalid_grant"}"#), Err(PortError::Unauthorized)));
-    for (status, body) in [(400, r#"{"error":"invalid_client"}"#), (429, ""), (503, "<html>"), (200, "<html>")] {
+    assert!(matches!(read(400, r#"{"error":"invalid_client"}"#), Err(PortError::ClientRefused)));
+    for (status, body) in [(429, ""), (503, "<html>"), (200, "<html>")] {
         assert!(!matches!(read(status, body), Ok(_) | Err(PortError::Unauthorized)), "{status} {body}");
     }
     let kept = read(200, r#"{"access_token":"a","expires_in":3600}"#).unwrap();

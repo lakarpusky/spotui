@@ -27,7 +27,7 @@ use ratatui::Terminal;
 use tokio::sync::mpsc;
 
 use adapters::vault::Vault;
-use app::ports::{Player, SpotifyApi};
+use app::ports::{Player, PortError, SpotifyApi};
 use app::settings::Settings;
 use runtime::Runtime;
 
@@ -174,13 +174,27 @@ async fn build_backend(
 
     // The user's own Spotify app (PKCE, so the id isn't a secret).
     let dir = paths::config_dir()?;
-    let set = std::env::var("SPOTUI_CLIENT_ID").ok();
-    let client = client_id::find(&dir, set, read_hidden, &mut stderr())?;
+    let set = std::env::var("SPOTUI_CLIENT_ID").ok().filter(|id| !id.is_empty());
+    let from_env = set.is_some();
+    let mut client = client_id::find(&dir, set, read_hidden, &mut stderr())?;
 
     // No keychain (a server with no desktop, say): log in at each start.
     let entry = vault::system_entry().inspect_err(|e| tracing::warn!(%e, "no system keychain")).ok();
     let vault = Arc::new(Vault::open(entry, &dir));
-    let web = auth::login(&client.id, gate, vault.clone(), tx.clone()).await?;
+    let web = match auth::login(&client, gate.clone(), vault.clone(), tx.clone()).await {
+        Err(e) if matches!(e.downcast_ref(), Some(PortError::ClientRefused)) => {
+            if from_env {
+                anyhow::bail!(
+                    "Spotify no longer accepts the Client ID in SPOTUI_CLIENT_ID. Change it, then start spotui again."
+                );
+            }
+            let _ = writeln!(stderr(), "Spotify no longer accepts your saved Client ID.\n");
+            // The old one stays saved until the new one has logged in.
+            client = client_id::ask(read_hidden, &mut stderr())?;
+            auth::login(&client, gate, vault.clone(), tx.clone()).await?
+        }
+        web => web?,
+    };
     // Saved only now, so a mistyped one is asked again.
     if client.new {
         if let Err(e) = client_id::save(&dir, &client.id) {

@@ -13,6 +13,9 @@ use super::model::{Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchC
 pub enum PortError {
     #[error("Spotify login expired; press R to log in again")]
     Unauthorized,
+    /// The app behind the Client ID is gone: no login with it can work.
+    #[error("Spotify no longer accepts your Client ID. Quit spotui and start it again.")]
+    ClientRefused,
     #[error("network: {0}")]
     Network(String),
     /// A short rate limit, worth retrying; `retry_after` in seconds when Spotify
@@ -35,7 +38,7 @@ impl PortError {
     pub fn explain(&self, doing: &str) -> String {
         let why = match self {
             Self::Other(said) | Self::Http { status: 429, message: said } => return said.clone(),
-            Self::Unauthorized => return self.to_string(),
+            Self::Unauthorized | Self::ClientRefused => return self.to_string(),
             Self::RateLimited { .. } => "Spotify is limiting how often spotui can call it.".into(),
             Self::Network(_) => "can't reach Spotify. Check your internet connection.".into(),
             Self::Unreadable(_) => "Spotify sent a reply spotui couldn't read.".into(),

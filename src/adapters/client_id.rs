@@ -26,13 +26,18 @@ fn valid(id: &str) -> bool {
 pub fn find(
     dir: &Path,
     set: Option<String>,
-    mut read: impl FnMut() -> io::Result<Option<String>>,
+    read: impl FnMut() -> io::Result<Option<String>>,
     out: &mut impl Write,
 ) -> Result<ClientId> {
     let saved = || std::fs::read_to_string(dir.join(FILE)).ok().map(|s| s.trim().to_string()).filter(|s| valid(s));
     if let Some(id) = set.filter(|id| !id.is_empty()).or_else(saved) {
         return Ok(ClientId { id, new: false });
     }
+    ask(read, out)
+}
+
+/// Asked in the terminal until it looks like one.
+pub fn ask(mut read: impl FnMut() -> io::Result<Option<String>>, out: &mut impl Write) -> Result<ClientId> {
     write!(
         out,
         "spotui needs your own Spotify app (free, set up once):\n\n\

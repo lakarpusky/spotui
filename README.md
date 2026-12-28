@@ -75,7 +75,8 @@ Using an account other than the app owner's? Add it under **User Management**
 first.
 
 The ID is saved after the first login. To change it, delete
-`~/.config/spotui/client_id`, or set `SPOTUI_CLIENT_ID`.
+`~/.config/spotui/client_id`, or set `SPOTUI_CLIENT_ID`. If Spotify stops
+accepting it (the app was deleted), spotui asks for a new one at the next start.
 
 You don't set scopes in the dashboard. You approve them in the browser at login:
 

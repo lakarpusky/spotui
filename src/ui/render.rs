@@ -9,6 +9,7 @@ use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::model::{Connection, Cover, Loadable, Release, RepeatMode, SearchCategory, SearchResults, Uri};
+use crate::app::ports::PortError;
 use crate::app::settings::{fit_width, library_max, CoverEra, Row, SettingsPage, ViewMode, TWO_PANES};
 use crate::app::state::{ArtistPage, LibraryMode, Overlay, Paged, Pane, View, WebLogin};
 use crate::app::AppState;
@@ -71,6 +72,7 @@ fn login_notice(state: &AppState) -> Option<String> {
     let wait = state.reconnect_wait().map(|left| left.as_secs() + 1);
     Some(match (state.web_login, wait) {
         (WebLogin::Good, _) => return None,
+        (WebLogin::ClientRefused, _) => PortError::ClientRefused.to_string(),
         (WebLogin::Expired, None) => "Spotify login expired. Press R to log in again.".into(),
         (WebLogin::Expired, Some(secs)) => format!("Spotify login expired. You can press R again in {secs}s."),
         (WebLogin::InBrowser, Some(_)) => "Log in to Spotify in your browser.".into(),

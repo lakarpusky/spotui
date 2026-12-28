@@ -136,6 +136,19 @@ async fn a_refused_login_is_told_once_and_nothing_is_sent_until_a_new_one() {
 }
 
 #[tokio::test]
+async fn a_refused_client_id_is_told_once_and_nothing_more_is_sent() {
+    let server = Server::new(vec![(401, "", ""), (400, "", r#"{"error":"invalid_client"}"#), OK]);
+    let (tx, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let auth = auth(&dir("client"), &server).telling(tx);
+    for _ in 0..3 {
+        assert!(matches!(get(&auth, "/me").await, Err(PortError::ClientRefused)));
+    }
+    assert_eq!(server.seen().len(), 2, "the call and one refresh");
+    assert!(matches!(told.try_recv(), Ok(Action::ClientRefused)));
+    assert!(told.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn a_write_is_never_sent_twice() {
     let server = Server::new(vec![(502, "", ""), OK]);
     let auth = auth(&dir("write"), &server);

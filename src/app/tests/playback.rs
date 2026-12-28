@@ -488,6 +488,9 @@ fn r_logs_in_again_after_a_refused_login_and_leaves_a_live_stream_alone() {
     let wait = |s: &mut AppState| s.reconnected_at = s.reconnected_at.map(|at| at - AppState::RECONNECT_EVERY);
     let r = |s: &mut AppState| reduce(s, Action::Reconnect);
     let mut s = state_with(3, 3, 0);
+    reduce(&mut s, Action::ClientRefused);
+    assert!(r(&mut s).is_empty(), "a browser login with a refused id never comes back");
+    let mut s = state_with(3, 3, 0);
     reduce(&mut s, Action::LoginExpired);
     assert!(matches!(r(&mut s)[..], [Effect::Login]));
     assert_eq!(s.connection, Connection::Online);

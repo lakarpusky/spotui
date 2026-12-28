@@ -46,6 +46,8 @@ pub enum WebLogin {
     Expired,
     /// Waiting for the user there.
     InBrowser,
+    /// The Client ID itself: only a restart asks for another.
+    ClientRefused,
 }
 
 impl LibraryMode {
@@ -1082,7 +1084,12 @@ impl AppState {
 
     /// R can help: the Web API login was refused, or the stream needs it.
     pub fn needs_reconnect(&self) -> bool {
-        self.web_login != WebLogin::Good || self.stream_needs_reconnect()
+        self.login_needs_reconnect() || self.stream_needs_reconnect()
+    }
+
+    /// A new Web API login can help.
+    pub fn login_needs_reconnect(&self) -> bool {
+        matches!(self.web_login, WebLogin::Expired | WebLogin::InBrowser)
     }
 
     /// A fresh connection can help, and none is on its way.
