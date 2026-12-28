@@ -25,18 +25,13 @@ It's unofficial: not affiliated with or endorsed by Spotify.
 
 ## Install
 
-Download the file for your computer from the
-[latest release](https://github.com/lakarpusky/spotui/releases/latest):
-
-| File | For |
-|---|---|
-| `spotui-macos-apple-silicon.tar.gz` | Macs with an M1 chip or later |
-| `spotui-macos-intel.tar.gz` | Intel Macs |
+For Macs with an M1 chip or later, download `spotui-macos-apple-silicon.tar.gz`
+from the [latest release](https://github.com/lakarpusky/spotui/releases/latest).
 
 Then, in the folder it was saved to:
 
 ```sh
-tar -xzf spotui-macos-apple-silicon.tar.gz   # your file's name
+tar -xzf spotui-macos-apple-silicon.tar.gz
 xattr -c spotui
 ./spotui
 ```
