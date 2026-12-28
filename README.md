@@ -10,13 +10,9 @@ It's unofficial: not affiliated with or endorsed by Spotify.
 
 ![Liked Songs playing](docs/liked-songs.png)
 
-## Screenshots
-
 | | |
 |---|---|
-| ![An artist page](docs/artist.png) | ![An album opened from an artist page](docs/artist-album.png) |
-| ![A saved album](docs/albums.png) | ![The settings page](docs/settings.png) |
-| ![Searching](docs/search.png) | ![Search results opened as a list](docs/search-results.png) |
+| ![An artist page](docs/artist.png) | ![Searching](docs/search.png) |
 
 ## Requirements
 
