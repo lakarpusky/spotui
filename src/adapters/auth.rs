@@ -155,9 +155,10 @@ fn no_network(e: reqwest::Error) -> PortError {
     PortError::Network(e.without_url().to_string())
 }
 
-/// Asked before a browser login, with a made-up login code: the browser's page
-/// says an id is refused only after sign-in, and never comes back to spotui. A
-/// made-up refresh token won't do, as that gets `invalid_grant` for any id.
+/// Asked before a browser login, which never returns for a refused id: its error
+/// shows only after sign-in, and `/authorize` redirects any id there. Only a
+/// made-up code tells them apart (`invalid_client`, else `invalid_grant`); a
+/// made-up refresh token gets `invalid_grant` for any id (seen 2026-12-28).
 async fn client_refused(http: &Client, url: &str, client_id: &str) -> bool {
     let form = [
         ("grant_type", "authorization_code"),
