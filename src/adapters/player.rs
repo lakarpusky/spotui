@@ -195,15 +195,10 @@ pub fn check_sound() -> Result<()> {
         .and_then(|d| d.default_output_config().map(drop).map_err(|e| e.to_string()));
     let Err(why) = usable else { return Ok(()) };
     tracing::error!(%why, "no sound output");
-    let steps = if cfg!(target_os = "macos") {
-        "Pick an output device in System Settings > Sound, then start spotui again."
-    } else {
-        "spotui is developed on macOS; other systems are untested. On Linux, check that:\n  \
-         - `aplay -l` (from alsa-utils) lists a sound card\n  \
-         - with PipeWire or PulseAudio, its ALSA plugin is installed (pipewire-alsa or libasound2-plugins)\n\
-         Then start spotui again."
-    };
-    Err(anyhow!("spotui can't play sound: no working audio output was found.\n\n{steps}"))
+    Err(anyhow!(
+        "spotui can't play sound: no working audio output was found.\n\n\
+         Pick an output device in System Settings > Sound, then start spotui again."
+    ))
 }
 
 /// May log in through the browser, so it runs before the screen is taken.
