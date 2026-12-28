@@ -56,7 +56,6 @@ fn wait_label(secs: u64) -> String {
 
 /// A `kill` or a closed window quits as Ctrl+C does, so the terminal is given
 /// back and a library change on its way still finishes.
-#[cfg(unix)]
 fn quit_on_signals(tx: &UnboundedSender<Action>) -> std::io::Result<()> {
     use tokio::signal::unix::{signal, SignalKind};
     for kind in [SignalKind::terminate(), SignalKind::hangup()] {
@@ -104,7 +103,6 @@ impl Runtime {
             self.spawn(effect);
         }
 
-        #[cfg(unix)]
         quit_on_signals(&self.tx)?;
         // Before the events: both read the terminal's answers themselves.
         theme::use_light(background::is_light());

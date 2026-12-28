@@ -28,7 +28,6 @@ pub fn config_dir() -> Result<PathBuf> {
     dir.push("spotui");
     std::fs::create_dir_all(&dir)?;
     // Yours only: it holds what you listen to.
-    #[cfg(unix)]
     let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     Ok(dir)
 }

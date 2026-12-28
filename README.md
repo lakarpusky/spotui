@@ -21,12 +21,11 @@ It's unofficial: not affiliated with or endorsed by Spotify.
 ## Requirements
 
 - **Spotify Premium**, needed to stream.
-- **macOS**. No other system is supported.
+- **A Mac with Apple Silicon** (M1 or later). Nothing else is supported.
 
 ## Install
 
-For Macs with an M1 chip or later, download `spotui-macos-apple-silicon.tar.gz`
-from the [latest release](https://github.com/lakarpusky/spotui/releases/latest).
+Download `spotui-macos-apple-silicon.tar.gz` from the [latest release](https://github.com/lakarpusky/spotui/releases/latest).
 
 Then, in the folder it was saved to:
 

@@ -188,7 +188,7 @@ async fn build_backend(
     let from_env = set.is_some();
     let mut client = client_id::find(&dir, set, read_hidden, &mut stderr())?;
 
-    // No keychain (a server with no desktop, say): log in at each start.
+    // No keychain: log in at each start.
     let entry = vault::system_entry().inspect_err(|e| tracing::warn!(%e, "no system keychain")).ok();
     let vault = Arc::new(Vault::open(entry, &dir));
     let web = loop {

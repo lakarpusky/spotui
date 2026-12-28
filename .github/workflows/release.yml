@@ -20,12 +20,6 @@ jobs:
 
   build:
     needs: check
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macos-apple-silicon
-            target: aarch64-apple-darwin
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -33,22 +27,21 @@ jobs:
       - run: |
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
-          rustup target add ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: cargo build --release --locked
       - run: >-
-          tar -czf spotui-${{ matrix.name }}.tar.gz
-          -C "$GITHUB_WORKSPACE/target/${{ matrix.target }}/release" spotui
+          tar -czf spotui-macos-apple-silicon.tar.gz
+          -C "$GITHUB_WORKSPACE/target/release" spotui
           -C "$GITHUB_WORKSPACE" README.md LICENSE
       - uses: actions/upload-artifact@v7
         with:
-          name: spotui-${{ matrix.name }}
-          path: spotui-${{ matrix.name }}.tar.gz
+          name: spotui-macos-apple-silicon
+          path: spotui-macos-apple-silicon.tar.gz
           if-no-files-found: error
 
   publish:
     if: github.ref_type == 'tag'
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     timeout-minutes: 10
     permissions:
       contents: write
@@ -56,7 +49,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
-      - run: sha256sum *.tar.gz > SHA256SUMS
+      - run: shasum -a 256 *.tar.gz > SHA256SUMS
       - run: >-
           gh release create "$GITHUB_REF_NAME" *.tar.gz SHA256SUMS
           --repo "$GITHUB_REPOSITORY" --title "spotui ${GITHUB_REF_NAME#v}"
