@@ -25,21 +25,13 @@ jobs:
       matrix:
         include:
           - name: macos-apple-silicon
-            os: macos-latest
             target: aarch64-apple-darwin
           - name: macos-intel
-            os: macos-latest
             target: x86_64-apple-darwin
-          # The oldest Ubuntu runner: the binary runs on its glibc or newer.
-          - name: linux-x86_64
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - run: |
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"

@@ -21,9 +21,7 @@ It's unofficial: not affiliated with or endorsed by Spotify.
 ## Requirements
 
 - **Spotify Premium**, needed to stream.
-- **macOS**, the only system it's developed and used on. Linux is untested and
-  needs a Secret Service keychain (GNOME Keyring, KWallet) to stay logged in.
-  Without one you log in at every start.
+- **macOS**. No other system is supported.
 
 ## Install
 
@@ -34,13 +32,12 @@ Download the file for your computer from the
 |---|---|
 | `spotui-macos-apple-silicon.tar.gz` | Macs with an M1 chip or later |
 | `spotui-macos-intel.tar.gz` | Intel Macs |
-| `spotui-linux-x86_64.tar.gz` | Linux (Ubuntu 22.04 or newer), untested |
 
 Then, in the folder it was saved to:
 
 ```sh
 tar -xzf spotui-macos-apple-silicon.tar.gz   # your file's name
-xattr -c spotui                              # macOS only
+xattr -c spotui
 ./spotui
 ```
 
@@ -49,8 +46,7 @@ from anywhere, move `spotui` to a folder on your `PATH`.
 
 ### Build from source
 
-You need [Rust](https://rustup.rs), and on Linux `libasound2-dev` and
-`pkg-config` (Debian and Ubuntu names).
+You need [Rust](https://rustup.rs).
 
 ```sh
 git clone https://github.com/lakarpusky/spotui.git
@@ -222,8 +218,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI runs the last three on Linux and macOS, plus `cargo audit`, on pushes to
-`main` and on pull requests.
+CI runs the last three on macOS, plus `cargo audit`, on pushes to `main` and on
+pull requests.
 
 Don't run `cargo update`: librespot 0.8 needs `vergen` 9.0.6. If the build fails
 with a `vergen_lib::entries::Add` error, restore it:
