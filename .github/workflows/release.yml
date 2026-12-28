@@ -1,7 +1,7 @@
 name: Release
 
-# A tag like v1.0.0 builds the downloads and publishes them as a release.
-# Run by hand, it only builds them, to check that they still do.
+# A tag like v1.0.0 runs CI, then builds the downloads and publishes them as a
+# release. Run by hand, it checks and builds without publishing.
 on:
   push:
     tags: ["v*"]
@@ -14,7 +14,12 @@ env:
   RUST: "1.99.0"
 
 jobs:
+  # A tag can be on a commit that CI never passed.
+  check:
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: check
     strategy:
       fail-fast: false
       matrix:
@@ -61,8 +66,9 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
+      - run: sha256sum *.tar.gz > SHA256SUMS
       - run: >-
-          gh release create "$GITHUB_REF_NAME" *.tar.gz
+          gh release create "$GITHUB_REF_NAME" *.tar.gz SHA256SUMS
           --repo "$GITHUB_REPOSITORY" --title "spotui ${GITHUB_REF_NAME#v}"
           --generate-notes --verify-tag
         env:
