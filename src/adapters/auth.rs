@@ -97,21 +97,16 @@ fn keep_fresh(auth: &Arc<WebAuth>) {
 async fn reuse_or_login(client: &ClientId, vault: &Vault) -> Result<(OAuthToken, bool)> {
     let client_id = client.id.as_str();
     // A login saved under another id can't be renewed with one typed just now.
-    if !client.new {
-        // A refresh keeps the scopes of the login it came from, so a new scope
-        // needs a browser login once.
-        let saved = vault.refresh_token(WEB_SCOPES);
-        // Asked with no login to renew too: a refused id would otherwise only
-        // show on a browser page that never comes back.
-        let sent = saved.as_deref().unwrap_or("none");
-        match refresh_token(&http_client(), TOKEN_URL, client_id, sent).await {
+    // A refresh keeps the scopes of the login it came from, so a new scope
+    // needs a browser login once.
+    let saved = if client.new { None } else { vault.refresh_token(WEB_SCOPES) };
+    match saved {
+        Some(refresh) => match refresh_token(&http_client(), TOKEN_URL, client_id, &refresh).await {
             Ok(tok) => {
-                log_refreshed(sent, &tok);
+                log_refreshed(&refresh, &tok);
                 return Ok((tok, false));
             }
             Err(e @ PortError::ClientRefused) => return Err(e.into()),
-            // No login to lose: the browser it is.
-            Err(_) if saved.is_none() => {}
             // Only this one is worth a new login.
             Err(PortError::Unauthorized) => {
                 tracing::warn!(pid = std::process::id(), "the saved Web API login was refused at start")
@@ -122,7 +117,11 @@ async fn reuse_or_login(client: &ClientId, vault: &Vault) -> Result<(OAuthToken,
                 ))
             }
             Err(e) => return Err(anyhow!("Spotify couldn't renew your login ({e}). Try again in a while.")),
+        },
+        None if client_refused(&http_client(), TOKEN_URL, client_id).await => {
+            return Err(PortError::ClientRefused.into())
         }
+        None => {}
     }
     let client = OAuthClientBuilder::new(client_id, WEB_REDIRECT, WEB_SCOPES.to_vec())
         .open_in_browser()
@@ -154,6 +153,24 @@ fn http_client() -> Client {
 /// Without the request's address, which means nothing to the user.
 fn no_network(e: reqwest::Error) -> PortError {
     PortError::Network(e.without_url().to_string())
+}
+
+/// Asked before a browser login, with a made-up login code: the browser's page
+/// says an id is refused only after sign-in, and never comes back to spotui. A
+/// made-up refresh token won't do, as that gets `invalid_grant` for any id.
+async fn client_refused(http: &Client, url: &str, client_id: &str) -> bool {
+    let form = [
+        ("grant_type", "authorization_code"),
+        ("code", "none"),
+        ("redirect_uri", WEB_REDIRECT),
+        ("code_verifier", "0123456789012345678901234567890123456789012"),
+        ("client_id", client_id),
+    ];
+    // Anything else, no network included, is left to the browser login.
+    let Ok(resp) = http.post(url).form(&form).send().await else { return false };
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    matches!(read_refresh(status, &body, ""), Err(PortError::ClientRefused))
 }
 
 /// Our own call, not librespot's: that one has no timeout, and can't tell a

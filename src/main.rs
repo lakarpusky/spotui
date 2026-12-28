@@ -194,19 +194,25 @@ async fn build_backend(
     // No keychain (a server with no desktop, say): log in at each start.
     let entry = vault::system_entry().inspect_err(|e| tracing::warn!(%e, "no system keychain")).ok();
     let vault = Arc::new(Vault::open(entry, &dir));
-    let web = match auth::login(&client, gate.clone(), vault.clone(), tx.clone()).await {
-        Err(e) if matches!(e.downcast_ref(), Some(PortError::ClientRefused)) => {
-            if from_env {
-                anyhow::bail!(
-                    "Spotify no longer accepts the Client ID in SPOTUI_CLIENT_ID. Change it, then start spotui again."
-                );
+    let web = loop {
+        match auth::login(&client, gate.clone(), vault.clone(), tx.clone()).await {
+            Err(e) if matches!(e.downcast_ref(), Some(PortError::ClientRefused)) => {
+                if from_env {
+                    anyhow::bail!(
+                        "Spotify no longer accepts the Client ID in SPOTUI_CLIENT_ID. Change it, then start spotui again."
+                    );
+                }
+                let said = if client.new {
+                    "Spotify doesn't accept that Client ID."
+                } else {
+                    "Spotify no longer accepts your saved Client ID."
+                };
+                let _ = writeln!(stderr(), "{said}\n");
+                // A saved one stays until a new one has logged in.
+                client = client_id::ask(read_hidden, &mut stderr())?;
             }
-            let _ = writeln!(stderr(), "Spotify no longer accepts your saved Client ID.\n");
-            // The old one stays saved until the new one has logged in.
-            client = client_id::ask(read_hidden, &mut stderr())?;
-            auth::login(&client, gate, vault.clone(), tx.clone()).await?
+            web => break web?,
         }
-        web => web?,
     };
     // Saved only now, so a mistyped one is asked again.
     if client.new {
