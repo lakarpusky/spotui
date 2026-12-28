@@ -1,7 +1,8 @@
 name: Release
 
-# A tag like v1.0.0 runs CI, then builds the downloads and publishes them as a
-# release. Run by hand, it checks and builds without publishing.
+# A tag like v1.0.0, or a run by hand on main, runs CI, builds the download and
+# publishes it. By hand, the tag is made from the version in Cargo.toml. On any
+# other branch it only checks and builds.
 on:
   push:
     tags: ["v*"]
@@ -39,20 +40,30 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
     needs: build
     runs-on: macos-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
       - run: shasum -a 256 *.tar.gz > SHA256SUMS
-      - run: >-
-          gh release create "$GITHUB_REF_NAME" *.tar.gz SHA256SUMS
-          --repo "$GITHUB_REPOSITORY" --title "spotui ${GITHUB_REF_NAME#v}"
-          --generate-notes --verify-tag
+      - run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag=$GITHUB_REF_NAME
+          else
+            tag=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+            # An old tag would label this build with another commit.
+            if git ls-remote --exit-code origin "refs/tags/$tag"; then
+              echo "::error::$tag exists already: raise the version in Cargo.toml first"
+              exit 1
+            fi
+          fi
+          gh release create "$tag" *.tar.gz SHA256SUMS --target "$GITHUB_SHA" \
+            --title "spotui ${tag#v}" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
