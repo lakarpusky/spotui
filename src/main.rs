@@ -38,10 +38,11 @@ const QUIT_WAIT: Duration = Duration::from_secs(1);
 
 const HELP: &str = "A terminal Spotify player driven from the keyboard. Needs Spotify Premium.
 
-Usage: spotui [--help | --version]
+Usage: spotui [--help | --version | --logout]
 
   -h, --help       show this help
   -V, --version    show the version
+  --logout         delete the saved logins, as :logout does
 
 In the app, ? shows the keys and : opens the command line. The first run asks
 for the Client ID of your own Spotify app. Files are in ~/.config/spotui.
@@ -73,6 +74,9 @@ fn main() -> std::process::ExitCode {
 fn run() -> Result<()> {
     // Before anything is locked, logged or asked.
     if let Some(arg) = std::env::args_os().nth(1) {
+        if arg == "--logout" {
+            return log_out_without_starting();
+        }
         // Not `println!`: it panics when the reader of a pipe has gone.
         let Some(text) = arg.to_str().and_then(answer) else {
             let _ = writeln!(stderr(), "spotui doesn't know {arg:?}. Try spotui --help.");
@@ -117,6 +121,15 @@ fn run() -> Result<()> {
         log_out(&vault)?;
     }
     result
+}
+
+/// `--logout`: the way out when spotui can't stay up long enough for `:logout`.
+fn log_out_without_starting() -> Result<()> {
+    init_tracing();
+    let dir = adapters::paths::config_dir()?;
+    // A running spotui would write its login back.
+    let _only_one = adapters::paths::lock(&dir)?;
+    log_out(&Vault::open(adapters::vault::system_entry().ok(), &dir))
 }
 
 /// `:logout`, once every task has ended, so none writes a login back.
@@ -291,7 +304,8 @@ extern "C" fn at_exit() {
         // Not `eprintln!`: it panics when the window is gone.
         let _ = writeln!(
             stderr(),
-            "spotui was closed by its audio library (it needs Spotify Premium). Details: ~/.config/spotui/spotui.log"
+            "spotui was closed by its audio library (it needs Spotify Premium). Details: ~/.config/spotui/spotui.log\n\
+             Wrong account? Run `spotui --logout`, and sign out of Spotify in your browser."
         );
     }
 }

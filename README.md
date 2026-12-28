@@ -98,6 +98,10 @@ Approve both browser logins: one for your library and search (your app), one for
 streaming (librespot's, the only one Spotify allows). Both are kept in the system
 keychain. After an update, macOS may ask for access: choose **Always Allow**.
 
+To log in with another account, use `:logout`, or `spotui --logout` if spotui
+closes before you can (an account without Premium), and sign out of Spotify in
+your browser.
+
 Next time, spotui starts where you left it, with the song paused (Space plays).
 If you left from a search, it opens Liked Songs.
 
