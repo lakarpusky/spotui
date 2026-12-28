@@ -70,7 +70,6 @@ pub(super) fn rest_then_page(state: &mut AppState, before: (u8, usize)) -> Vec<E
     vec![]
 }
 
-/// The next page of the list the keys move, when near its loaded end.
 pub(super) fn page_in(state: &mut AppState) -> Vec<Effect> {
     if let Overlay::Search { results: Loadable::Loaded(res), selected, total, fetched, loading_more, query, category } =
         &mut state.overlay

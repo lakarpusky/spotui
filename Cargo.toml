@@ -9,7 +9,6 @@ license = "MIT"
 rust-version = "1.89"
 
 [dependencies]
-# Core (always)
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 ratatui = "0.29"
 crossterm = { version = "0.28", features = ["event-stream"] }

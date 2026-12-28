@@ -15,7 +15,7 @@ pub struct Palette {
     pub row_bg: Color,
     pub row_fg: Color,
     pub row_time: Color,
-    /// A track row's second line: a step under `dim`.
+    /// A step under `dim`.
     pub faint: Color,
     pub border: Color,
     /// Fainter than `dim`, so row dividers never compete with the text they separate.

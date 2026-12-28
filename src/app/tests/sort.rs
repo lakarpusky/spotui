@@ -1,5 +1,3 @@
-//! `:sort`: the order shown and played; Spotify's order stays underneath.
-
 use super::artist_page::{on_artist_page, release};
 use super::*;
 use crate::app::model::{Release, ReleaseKind};

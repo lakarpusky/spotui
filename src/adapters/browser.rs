@@ -6,7 +6,6 @@ use anyhow::{Context, Result};
 use librespot::oauth::{OAuthClientBuilder, OAuthToken};
 use tokio::sync::Notify;
 
-/// How long a browser login may take before it's called off.
 const LOGIN_WAIT: Duration = Duration::from_secs(3 * 60);
 
 pub enum Login {

@@ -33,7 +33,6 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
-  # Known vulnerabilities in the locked dependencies.
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 30

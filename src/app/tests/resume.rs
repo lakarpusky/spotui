@@ -1,5 +1,3 @@
-//! Leaving and coming back.
-
 use super::*;
 use crate::app::filter::{ReleaseFilter, Sort, SortBy};
 use crate::app::model::{Release, ReleaseKind};

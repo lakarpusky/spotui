@@ -1,7 +1,3 @@
-//! Library edits from the command line: `:like` `:save` `:follow` `:add`
-//! `:remove`. One call each, none when the lists here already show it's done;
-//! only what the user added can be removed.
-
 use super::artist_page::{on_artist_page, release};
 use super::*;
 use crate::app::action::Edit;

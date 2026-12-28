@@ -1,6 +1,3 @@
-//! Entry point: set up the terminal, build the backend,
-//! run the loop, and always restore the terminal on the way out.
-
 mod adapters;
 mod app;
 mod gate;
@@ -220,8 +217,6 @@ async fn build_backend(
             tracing::warn!(%e, "couldn't save the client id");
         }
     }
-    // Own the playback: drive librespot's player directly and advance on its
-    // end-of-track events, rather than remote-controlling a Connect device.
     let (controller, events) = player::start(tx.clone(), settings, vault.clone()).await?;
     player::forward_player_events(events, tx, controller.clone());
 

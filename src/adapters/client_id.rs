@@ -36,7 +36,6 @@ pub fn find(
     ask(read, out)
 }
 
-/// Asked in the terminal until it looks like one.
 pub fn ask(mut read: impl FnMut() -> io::Result<Option<String>>, out: &mut impl Write) -> Result<ClientId> {
     write!(
         out,

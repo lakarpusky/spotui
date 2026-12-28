@@ -1,6 +1,3 @@
-//! `:go:artist` and `:go:album`: from the song under the cursor to its artist
-//! or album, and Esc back to the same song.
-
 use super::*;
 
 const ALBUM: &str = "spotify:album:a";

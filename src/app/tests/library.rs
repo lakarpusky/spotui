@@ -1,5 +1,3 @@
-//! Library lists and track lists: paging, cursor rules, the track cache.
-
 use super::*;
 use crate::app::action::Edit;
 

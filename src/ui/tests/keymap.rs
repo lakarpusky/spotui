@@ -1,5 +1,3 @@
-//! Key → `Action`: the one place keys are interpreted.
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::{Action, AppState};

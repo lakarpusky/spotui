@@ -1,5 +1,3 @@
-//! The user's Spotify app id, against a temp folder.
-
 use std::path::PathBuf;
 
 use crate::adapters::client_id::{find, save};

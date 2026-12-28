@@ -59,7 +59,6 @@ fn background_pace() -> Option<Pace> {
     BACKGROUND.try_with(|b| *b).unwrap_or(None)
 }
 
-/// Whether the call being made is one nobody asked for.
 pub fn in_background() -> bool {
     background_pace().is_some()
 }
@@ -149,7 +148,6 @@ impl RateGate {
         Self(tokio::sync::Mutex::new(GateState::new(Instant::now())))
     }
 
-    /// Wait for this task's turn to make one call.
     pub async fn wait(&self) {
         let background = background_pace();
         loop {

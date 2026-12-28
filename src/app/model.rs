@@ -19,14 +19,12 @@ pub struct Track {
     pub album: String,
     pub album_uri: Option<Uri>,
     pub duration: Duration,
-    /// Album-art thumbnail URL, if the source carried one.
     pub cover_url: Option<Uri>,
     /// False when Spotify says it can't play here.
     pub playable: bool,
 }
 
-/// A decoded album-art thumbnail: a square RGB grid the UI renders as
-/// half-blocks. Side length is small (source is downscaled on decode).
+/// A square RGB grid, drawn as half-blocks.
 #[derive(Clone, Debug)]
 pub struct Cover {
     pub side: u16,
@@ -47,7 +45,6 @@ pub struct Artist {
     pub name: String,
 }
 
-/// One of an artist's releases, as listed on their page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     pub uri: Uri,
@@ -134,7 +131,6 @@ pub enum SearchCategory {
     Albums,
 }
 
-/// Results of a search, typed by category so the UI can render the right fields.
 #[derive(Clone, Debug)]
 pub enum SearchResults {
     Tracks(Vec<Track>),
@@ -161,7 +157,6 @@ impl SearchResults {
         }
     }
 
-    /// The same results with repeats inside the page removed.
     pub fn deduped(self) -> Self {
         let mut out = match &self {
             Self::Tracks(_) => Self::Tracks(Vec::new()),
@@ -184,7 +179,6 @@ impl SearchResults {
     }
 }
 
-/// Lazy-load lifecycle for a pane section.
 #[derive(Clone, Debug, Default)]
 pub enum Loadable<T> {
     #[default]
@@ -194,7 +188,6 @@ pub enum Loadable<T> {
     Failed,
 }
 
-/// The streaming connection to Spotify, as the player reports it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Connection {
     #[default]
@@ -209,7 +202,6 @@ pub enum Connection {
     NoSound,
 }
 
-/// Authoritative playback snapshot, owned by the reducer.
 #[derive(Clone, Debug, Default)]
 pub struct Playback {
     pub track: Option<Track>,

@@ -20,10 +20,8 @@ use serde::{Deserialize, Serialize};
 const VERSION: &str = "v1";
 /// Entries kept; the oldest go first. Pages are a few tens of KB.
 const MAX_ENTRIES: usize = 2000;
-/// Prune once per this many writes.
 const PRUNE_EVERY: u32 = 100;
 
-/// How fresh a stored answer must be to use it.
 #[derive(Clone, Copy, Debug)]
 pub enum Fresh<'a> {
     /// Younger than this.
@@ -124,7 +122,7 @@ impl DiskCache {
         }
     }
 
-    /// Drop a stored answer; false if there was none.
+    /// False if there was none.
     pub fn forget(&self, key: &str) -> bool {
         std::fs::remove_file(self.file(key)).is_ok()
     }

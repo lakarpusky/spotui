@@ -1,5 +1,3 @@
-//! What a failed request stops, and how it can be asked again.
-
 use super::*;
 
 #[test]

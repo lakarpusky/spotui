@@ -1,5 +1,3 @@
-//! The search overlay's query.
-
 use super::*;
 
 pub(super) fn search_edit(state: &mut AppState, f: impl FnOnce(&mut String)) -> Vec<Effect> {

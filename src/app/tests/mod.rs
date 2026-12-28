@@ -104,7 +104,6 @@ fn settle(s: &mut AppState) -> Vec<Effect> {
     reduce(s, Action::Tick)
 }
 
-/// Type `:<line>` and press Enter.
 fn command(s: &mut AppState, line: &str) -> Vec<Effect> {
     reduce(s, Action::OpenCommand);
     for c in line.chars() {

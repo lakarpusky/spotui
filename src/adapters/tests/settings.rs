@@ -1,5 +1,3 @@
-//! Settings kept between runs, against a temp file.
-
 use std::path::PathBuf;
 
 use crate::adapters::settings::{load, save};

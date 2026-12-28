@@ -24,7 +24,6 @@ pub struct Vault {
     login: Mutex<Login>,
 }
 
-/// spotui's own entry in the system keychain.
 pub fn system_entry() -> keyring::Result<Entry> {
     Entry::new("spotui", "login")
 }

@@ -1,6 +1,4 @@
-//! The words the panes show for a piece of state: list titles, counts,
-//! release types, play modes. Kept apart from drawing so the rules behind
-//! them (pluralising, EPs, what's known yet) can be read and tested alone.
+//! Kept apart from drawing so the rules behind the words can be tested alone.
 
 use std::time::Duration;
 

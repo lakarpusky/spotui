@@ -1,6 +1,5 @@
-//! Live Web API adapter over reqwest. Parses only the fields spotui uses, so
-//! Spotify's periodic field restrictions (e.g. `popularity`) never break it.
-//! Reads and library changes; playback is librespot's, in `player.rs`.
+//! Parses only the fields spotui uses, so Spotify's field restrictions never break
+//! it. Playback is librespot's, in `player.rs`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,8 +14,7 @@ use crate::app::model::{
     Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, SearchResults, Track, Uri, LIKED_URI,
 };
 
-/// Album art is downscaled to this square size on decode; the UI renders it as
-/// half-blocks, so a small grid is plenty and keeps memory/CPU trivial.
+/// Covers are downscaled to this on decode: half-blocks need no more.
 const COVER_SIDE: u32 = 64;
 use crate::app::ports::{LengthPage, Page, PortError, PortResult, SearchPage, SpotifyApi, PAGE};
 
@@ -24,7 +22,7 @@ use crate::app::ports::{LengthPage, Page, PortError, PortResult, SearchPage, Spo
 const SEARCH_MAX: u32 = 1000;
 /// Development-mode apps get at most 10 search results per request.
 const SEARCH_PAGE: u32 = 10;
-/// Stop listing the user's playlists after this many (a safety cap).
+/// A safety cap, not Spotify's.
 const PLAYLISTS_MAX: u32 = 1000;
 /// `/artists/{id}/albums` caps `limit` at 10 (400 "Invalid limit" above).
 const RELEASES_PAGE: u32 = 10;
@@ -46,7 +44,6 @@ const RELEASES: Fresh = Fresh::For(Duration::from_secs(3 * 86_400));
 const SEARCH: Fresh = Fresh::For(DAY);
 /// A list's items stay valid while its tag matches, up to this long.
 const LIST_MAX: Duration = Duration::from_secs(30 * 86_400);
-/// A list's items with no tag known yet.
 const LIST_UNTAGGED: Fresh = Fresh::For(Duration::from_secs(10 * 60));
 
 fn list_fresh(tag: &Option<String>) -> Fresh<'_> {
@@ -81,8 +78,6 @@ fn lengths_query(offset: u32) -> Vec<(&'static str, String)> {
 fn page_query(offset: u32, limit: u32) -> Vec<(&'static str, String)> {
     vec![("limit", limit.to_string()), ("offset", offset.to_string())]
 }
-
-// --- wire structs: only the fields we read ---
 
 /// A page where one broken row doesn't take the rest with it: it's `None`, and
 /// still counted, as Spotify's offsets do.
@@ -314,7 +309,6 @@ pub(crate) fn assemble_pages<T>(
     assemble_from(0, first, next)
 }
 
-/// The same from `offset` on.
 fn assemble_from<T>(
     offset: u32,
     first: Option<(Vec<T>, u32)>,
@@ -341,7 +335,6 @@ pub(super) fn split_pages(reply: &serde_json::Value, offset: u32) -> Vec<(u32, s
     pages.map(|(i, rows)| (offset + i as u32 * PAGE, json!({ "total": reply["total"], "items": rows }))).collect()
 }
 
-/// Why Spotify refused a playlist's songs.
 fn cant_open(e: PortError) -> PortError {
     match e {
         PortError::Http { status: 403, .. } => {
@@ -428,7 +421,6 @@ fn available<T>(rows: Page<Option<T>>) -> Page<T> {
     Page { skipped: (count - items.len()) as u32, items, offset: rows.offset, total: rows.total }
 }
 
-/// Decode JPEG bytes and downscale to a square RGB grid for half-block render.
 fn decode_cover(bytes: &[u8]) -> Option<Cover> {
     let img = image::load_from_memory(bytes).ok()?;
     let small = image::imageops::resize(&img.to_rgb8(), COVER_SIDE, COVER_SIDE, image::imageops::FilterType::Triangle);
@@ -467,7 +459,6 @@ impl Liked {
 
 pub struct LiveApi {
     auth: Arc<WebAuth>,
-    /// The logged-in user's id, fetched once.
     me: tokio::sync::OnceCell<String>,
     /// Each playlist's `snapshot_id` from the latest playlist list, by id.
     snapshots: std::sync::Mutex<std::collections::HashMap<String, String>>,
@@ -478,7 +469,7 @@ pub struct LiveApi {
 }
 
 impl LiveApi {
-    /// A listing from fresh pages on disk; `None` without its first page. Never a call.
+    /// `None` without its first page. Never a call.
     fn cached_releases(&self, path: &str, group: Option<ReleaseKind>) -> Option<Page<Release>> {
         assemble_releases(group, |g, offset| {
             let page: Listing<WireRelease> = self.auth.cached_json(path, &releases_query(g, offset), RELEASES)?;
@@ -550,7 +541,6 @@ impl LiveApi {
         self.library_changed.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Every stored page of an offset-paged list.
     fn forget_pages(&self, path: &str, query: impl Fn(u32) -> Vec<(&'static str, String)>) {
         let mut offset = 0;
         while self.auth.forget(path, &query(offset)) {

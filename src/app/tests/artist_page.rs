@@ -1,6 +1,3 @@
-//! The artist page: one release call per open, the card grid, Enter/Ctrl+Enter/Esc,
-//! and the `:albums`-style filters.
-
 use super::*;
 
 pub(super) fn release(id: &str, kind: model::ReleaseKind) -> model::Release {
@@ -28,7 +25,6 @@ fn open_from_library(s: &mut AppState) -> Vec<Effect> {
     reduce(s, Action::ActivateSelection)
 }
 
-/// Leave the artist page for a playlist.
 fn open_a_playlist(s: &mut AppState) {
     if s.playlists.items.is_empty() {
         s.playlists.absorb(page(vec![playlist("spotify:playlist:p")], 1));

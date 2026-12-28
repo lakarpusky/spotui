@@ -1,10 +1,5 @@
-//! What plays, and what plays next.
-
 use super::*;
 
-/// Start a track: load it into the player and refresh the local state (queue
-/// and album art). The queue is derived from the loaded list, since we own
-/// playback and don't ask Spotify for a device queue any more.
 pub(super) fn start_track(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
     state.playback.track = Some(t.clone());
     state.pending.held = false;
@@ -176,7 +171,6 @@ pub(super) fn play_list(state: &mut AppState, context: Uri, list: Paged<Track>, 
     play_at(state, context, at)
 }
 
-/// Play the queue's song at `at`.
 pub(super) fn play_at(state: &mut AppState, context: Uri, at: usize) -> Vec<Effect> {
     let Some(t) = state.play_queue.items.get(at).cloned() else { return vec![] };
     state.play_queue.selected = at;

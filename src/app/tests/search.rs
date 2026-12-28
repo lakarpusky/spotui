@@ -1,5 +1,3 @@
-//! Search: debounce, spacing, paging, stale replies.
-
 use super::*;
 
 fn loaded_search(

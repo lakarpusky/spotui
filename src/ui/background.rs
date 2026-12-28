@@ -1,5 +1,3 @@
-//! Whether the terminal's background is light, asked once at start.
-
 use std::io::{stdin, stdout, Read, Write};
 use std::sync::mpsc;
 use std::time::Duration;

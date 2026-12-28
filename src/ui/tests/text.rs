@@ -1,5 +1,3 @@
-//! Fixed-width cells, wrapping and scrolling.
-
 use unicode_width::UnicodeWidthStr;
 
 use crate::ui::text::{column, scroll, wrap};

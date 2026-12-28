@@ -1,12 +1,6 @@
-//! In-process librespot player, driven *directly* — not through the Web API.
-//!
-//! We used to register as a Spotify Connect device and control it with
-//! `PUT /me/player/play?device_id=…`. But Spotify drops that device from its
-//! available list whenever the official app is around (a known, account-specific
-//! Connect quirk), and every control call then 404s "Device not found". So
-//! instead we own playback: load tracks straight into librespot's `Player`,
-//! control it locally, and advance on its own end-of-track event. This is
-//! independent of the Connect device list — the desktop app can't evict us.
+//! Playback is our own, through librespot's `Player`, not Spotify Connect: Spotify
+//! drops a registered device while the official app is around, and every control
+//! call then 404s.
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -42,14 +36,11 @@ const KEYMASTER_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const SESSION_REDIRECT: &str = "http://127.0.0.1:8888/login";
 const SESSION_SCOPES: &[&str] = &["streaming", "user-read-email", "user-read-private"];
 
-/// Owns the librespot player and mixer. Implements the `Player` port by driving
-/// them directly — no network control plane, so nothing to go "not found".
 pub struct Controller {
     player: Arc<LibrespotPlayer>,
     mixer: Arc<dyn Mixer>,
     /// The streaming connection. Replaced whenever it drops.
     session: Mutex<Session>,
-    /// Holds the saved login used to reconnect.
     vault: Arc<Vault>,
     /// One reconnect at a time.
     reconnecting: tokio::sync::Mutex<()>,
@@ -72,7 +63,6 @@ const RETRY_DELAYS: [u64; 4] = [0, 5, 15, 30];
 /// answer to its login, and R can't help until the attempt ends.
 const CONNECT_WAIT: Duration = Duration::from_secs(30);
 
-/// How long to wait to learn why a song didn't load.
 const REASON_WAIT: Duration = Duration::from_secs(5);
 
 const LOGIN_REJECTED: &str =
@@ -196,7 +186,7 @@ async fn connect(credentials: Credentials) -> Result<Session, librespot::core::E
     }
 }
 
-/// Stops the start, saying what to do, when there's no way to play sound.
+/// librespot would only panic later, on its player thread.
 pub fn check_sound() -> Result<()> {
     use cpal::traits::{DeviceTrait, HostTrait};
     let device = cpal::default_host().default_output_device();
@@ -216,9 +206,7 @@ pub fn check_sound() -> Result<()> {
     Err(anyhow!("spotui can't play sound: no working audio output was found.\n\n{steps}"))
 }
 
-/// Start playback: connect the session (first run logs in via the browser;
-/// later runs reuse cached credentials), build the player, and hand back a
-/// controller plus the player's event stream.
+/// May log in through the browser, so it runs before the screen is taken.
 pub async fn start(
     tx: UnboundedSender<Action>,
     settings: &Settings,
@@ -270,9 +258,7 @@ pub async fn start(
     Ok((controller, events))
 }
 
-/// Forward the player's own events into the app as Actions. The one that
-/// matters is `EndOfTrack` — that's how a track finishing drives the advance to
-/// the next one, with no Web API and no device to lose.
+/// `EndOfTrack` is what advances to the next song.
 pub fn forward_player_events(mut events: PlayerEventChannel, tx: UnboundedSender<Action>, controller: Arc<Controller>) {
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {

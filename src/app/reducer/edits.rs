@@ -184,7 +184,6 @@ pub(super) fn under_cursor(state: &AppState) -> Result<Edit, String> {
     picked.ok_or_else(|| "Put the cursor on what to remove first.".into())
 }
 
-/// The song under the cursor, out of the list that's open.
 pub(super) fn song_out_of(state: &AppState, open: &str) -> Result<Edit, String> {
     let track = picked_song(state).ok_or("Put the cursor on a song first.")?;
     if open == model::LIKED_URI {

@@ -1,5 +1,3 @@
-//! Adapters: concrete implementations of the `app::ports` traits.
-
 pub mod api;
 pub mod auth;
 mod browser;

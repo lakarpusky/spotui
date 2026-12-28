@@ -1,5 +1,3 @@
-//! The `:` command line: `:new`, and names that look like filters.
-
 use super::artist_page::{on_artist_page, release};
 use super::*;
 use crate::app::settings::ViewMode;

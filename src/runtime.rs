@@ -1,10 +1,5 @@
-//! The runtime: owns the single `AppState`, drains one action channel, calls
-//! the pure reducer, and dispatches the returned effects onto adapter tasks.
-//! Input, the render tick, and the playback poll all become Actions.
-//!
-//! State is loop-owned: spawned tasks never touch it, they only send Actions
-//! back. Web API calls are paced by `gate::RateGate` at the HTTP layer; this
-//! file marks background effects for it and retries short rate limits.
+//! Owns the single `AppState`: input, the tick and effect results become Actions for
+//! the reducer. Spawned tasks never touch state, they only send Actions back.
 
 use std::future::Future;
 use std::io::Stdout;
@@ -330,7 +325,6 @@ where
     }
 }
 
-/// Execute one effect against the adapters, mapping the outcome to an Action.
 async fn dispatch(effect: &Effect, api: &Arc<dyn SpotifyApi>, player: &Arc<dyn Player>) -> Outcome {
     use Effect::*;
     match effect {

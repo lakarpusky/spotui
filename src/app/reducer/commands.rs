@@ -1,5 +1,3 @@
-//! The `:` line.
-
 use super::*;
 
 pub(super) fn submit_command(state: &mut AppState) -> Vec<Effect> {
@@ -181,7 +179,6 @@ fn sort_songs(state: &mut AppState, sort: Option<Sort>) -> Vec<Effect> {
     vec![]
 }
 
-/// The cursor on the first song shown.
 pub(super) fn to_top(state: &mut AppState) {
     state.tracks.selected = state.tracks.matching(&state.tracks_filter).first().copied().unwrap_or(0);
 }

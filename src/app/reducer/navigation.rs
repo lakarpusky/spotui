@@ -1,5 +1,3 @@
-//! Opening lists, artist pages and settings, and going back.
-
 use super::*;
 
 pub(super) fn activate(state: &mut AppState) -> Vec<Effect> {
@@ -100,7 +98,6 @@ pub(super) fn open_root(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     }
 }
 
-/// Show a track list (playlist, album, Liked Songs) in the main panel.
 pub(super) fn open_list(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     park_view(state);
     open_context(state, uri)
@@ -193,7 +190,6 @@ pub(super) fn open_artist(state: &mut AppState, uri: Uri, keep_filter: bool) -> 
     fx
 }
 
-/// Cursor on the last row (or `RELEASE_MARGIN` from the end), more to read, none in flight.
 pub(super) fn wants_more_releases(state: &AppState) -> bool {
     let margin = RELEASE_MARGIN.max(state.artist_cols as usize);
     let View::Artist(page) = &state.view else { return false };
@@ -334,7 +330,6 @@ pub(super) fn park_view(state: &mut AppState) {
     state.artist_pages.insert(page.uri.clone(), page);
 }
 
-/// The artist page `uri`, on screen or cached.
 pub(super) fn artist_page_mut<'a>(state: &'a mut AppState, uri: &str) -> Option<&'a mut ArtistPage> {
     match &mut state.view {
         View::Artist(page) if page.uri == uri => Some(page),
@@ -342,7 +337,6 @@ pub(super) fn artist_page_mut<'a>(state: &'a mut AppState, uri: &str) -> Option<
     }
 }
 
-/// Keep the artist page cursor on a row that exists as rows come and go.
 pub(super) fn clamp_artist_cursor(state: &mut AppState) {
     if let View::Artist(page) = &mut state.view {
         let n = page.choices().len();

@@ -1,9 +1,5 @@
-//! Ports — the only way the core touches the outside world.
-//!
-//! The reducer never calls these; it emits `Effect`s. The runtime holds the
-//! adapters and executes effects off the render path, feeding results back as
-//! `Action`s. The live build wires these to the Web API (reqwest) and an
-//! in-process librespot player; nothing in `app/` knows that.
+//! The only way the core touches the outside world. The reducer never calls these;
+//! it emits `Effect`s, which the runtime runs.
 
 use async_trait::async_trait;
 
@@ -13,7 +9,6 @@ use super::model::{Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchC
 pub enum PortError {
     #[error("Spotify login expired; press R to log in again")]
     Unauthorized,
-    /// The app behind the Client ID is gone: no login with it can work.
     #[error("Spotify no longer accepts your Client ID. Quit spotui and start it again.")]
     ClientRefused,
     #[error("network: {0}")]
@@ -81,7 +76,6 @@ pub struct LengthPage {
     pub length: std::time::Duration,
 }
 
-/// One page of search results, plus how many the search has in total.
 #[derive(Debug)]
 pub struct SearchPage {
     pub results: SearchResults,
@@ -131,7 +125,6 @@ pub trait SpotifyApi: Send + Sync {
     /// Log in again in the browser, after `Unauthorized`. `false` when a newer
     /// call took its place.
     async fn log_in(&self) -> PortResult<bool>;
-    /// Decode an album-art thumbnail from its URL.
     async fn cover(&self, url: &Uri) -> PortResult<Cover>;
 }
 

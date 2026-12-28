@@ -1,5 +1,3 @@
-//! The disk cache's freshness rules, against a temp directory.
-
 use std::time::Duration;
 
 use crate::adapters::disk_cache::{DiskCache, Fresh};

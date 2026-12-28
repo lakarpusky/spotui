@@ -1,5 +1,4 @@
-//! Pure draw: `AppState` -> ratatui frame. No logic, no mutation. Each region
-//! is its own small function so the layout stays readable.
+//! Pure draw: no logic, no mutation.
 
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::Style;
@@ -139,7 +138,6 @@ fn media_row(
     if tw == 0 {
         return;
     }
-    // Bottom-align the text: blank rows above, content flush to the bottom.
     let pad = area.height.saturating_sub(rows.len() as u16);
     let mut lines: Vec<Line> = (0..pad).map(|_| Line::from("")).collect();
     for (s, st) in rows {
@@ -516,7 +514,6 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
 /// The track list, with its column names in a full-width window.
 fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usize) {
     let focused = state.focus == Pane::Tracks;
-    // The artist goes under the title, unless compact.
     let with_artist = state.track_view != ViewMode::Compact;
     let row_h = if with_artist { 2 } else { 1 };
     // The names and their rule: in a smaller window both go,
@@ -612,7 +609,6 @@ fn artist_title(state: &AppState, page: &ArtistPage) -> String {
     parts.join(" · ")
 }
 
-/// Release cards, laid out like the now-playing song.
 const CARD_TEXT_W: usize = 24;
 const CARD_W: usize = COVER_COLS as usize + 1 + CARD_TEXT_W;
 const CARD_GAP: usize = 3;
@@ -654,8 +650,7 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, v
             }
 
             let on = playing.is_some_and(|p| !r.name.is_empty() && p.album == r.name);
-            // As a track row: the cursor lights the ground, what's playing has a
-            // green title, and the second line stays dim.
+            // As a track row.
             let text = if focused && selected { theme::lit_row() } else { theme::white() };
             let ink = theme::on(focused && selected);
             let title_st = if on { text.fg(theme::colors().green) } else { text };
@@ -1042,8 +1037,6 @@ impl Viewports {
         (self.library_max, self.one_pane)
     }
 }
-
-// --- small helpers ---
 
 fn progress_ratio(state: &AppState) -> f64 {
     match &state.playback.track {

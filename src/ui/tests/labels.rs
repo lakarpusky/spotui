@@ -1,5 +1,3 @@
-//! Row text that has to fit its column.
-
 use std::time::Duration;
 
 use unicode_width::UnicodeWidthStr;

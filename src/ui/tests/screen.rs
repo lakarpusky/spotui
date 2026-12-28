@@ -1,5 +1,3 @@
-//! Whole-screen checks: draw the state and read the text back.
-
 use super::{screen, screen_sized};
 use crate::app::model::{Cover, Loadable, Release, ReleaseKind, SearchCategory, SearchResults, Track};
 use crate::app::ports::Page;

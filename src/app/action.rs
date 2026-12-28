@@ -52,7 +52,6 @@ pub enum Action {
     CommandBackspace,
     SubmitCommand,
     CloseOverlay,
-    /// Show or hide the floating key panel.
     ToggleKeys,
 
     LoadedPlaylists(Page<Playlist>),
@@ -88,7 +87,6 @@ pub enum Action {
         offset: u32,
         page: SearchPage,
     },
-    /// The librespot player finished this track → advance.
     TrackEnded(Uri),
     /// librespot couldn't play or preload this track, and why.
     PlaybackFailed(Uri, String),
@@ -96,16 +94,13 @@ pub enum Action {
     Unavailable(Uri),
     /// The player started, resumed or paused this track, or fell behind: where it is.
     PlayerAt(Uri, Duration),
-    /// The song is about to end: get the next one ready.
     PreloadNext,
-    /// The streaming connection changed.
     Connection(Connection),
     /// R: replace the streaming connection with a fresh one, and log in again
     /// if the Web API login was refused.
     Reconnect,
     /// Spotify refused the Web API login.
     LoginExpired,
-    /// Spotify no longer accepts the Client ID.
     ClientRefused,
     LoggedIn,
     Tick,
@@ -116,7 +111,6 @@ pub enum Action {
     Retrying(u64, Option<String>),
     /// `:new` went through.
     CreatedPlaylist(Playlist),
-    /// A library change went through.
     Edited(Edit),
     /// `:add` found the song in the playlist, so nothing was sent.
     AlreadyAdded(Edit),
@@ -258,7 +252,6 @@ pub enum Effect {
     PeekReleases {
         uris: Vec<Uri>,
     },
-    /// Background work (see `is_background`).
     FetchPlaylistLengths {
         uri: Uri,
         offset: u32,

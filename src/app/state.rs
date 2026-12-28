@@ -31,7 +31,6 @@ pub enum Deck {
     Loaded,
 }
 
-/// What the library pane is showing. One pane, three modes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LibraryMode {
     #[default]
@@ -166,8 +165,6 @@ impl<T> Paged<T> {
         (self.items.len() as u32) < self.total
     }
 
-    /// True when the cursor is within `margin` of the loaded end — the cue to
-    /// page in more.
     pub fn near_end(&self, margin: usize) -> bool {
         self.selected + margin >= self.items.len()
     }
@@ -176,13 +173,11 @@ impl<T> Paged<T> {
         self.selected = step(self.selected, self.items.len(), delta, !self.has_more());
     }
 
-    /// Near the loaded end, with more to fetch and no fetch in flight.
     pub fn wants_more(&self, margin: usize) -> bool {
         self.has_more() && !self.loading && self.near_end(margin)
     }
 }
 
-/// What the main panel shows.
 #[derive(Default)]
 #[expect(clippy::large_enum_variant, reason = "only one exists at a time")]
 pub enum View {
@@ -192,7 +187,6 @@ pub enum View {
     Settings(SettingsPage),
 }
 
-/// An artist's page: their albums and singles. Enter plays one.
 pub struct ArtistPage {
     pub uri: Uri,
     /// From the row it was opened from (library or search): no call.
@@ -247,7 +241,6 @@ impl ArtistPage {
     pub fn source(&self) -> Option<ReleaseKind> {
         let kind = self.filter.group()?;
         let read = self.releases_at.is_some();
-        // A kind is complete once a later kind shows up.
         let rank = |k: ReleaseKind| ReleaseKind::ORDER.iter().position(|o| *o == k);
         let kind_all_in = self.releases.items.iter().any(|r| rank(r.kind) > rank(kind));
         if read && (!self.releases.has_more() || kind_all_in) {
@@ -388,7 +381,6 @@ impl ArtistPage {
         self.releases.items.iter().chain(groups).find(|r| r.uri == uri)
     }
 
-    /// Cursor on `uri`'s card, if it's shown.
     pub fn select(&mut self, uri: &str) {
         let Some(list) = self.shown() else { return };
         let at = self.choices().iter().position(|&i| list.items[i].uri == uri);
@@ -490,7 +482,6 @@ impl<V> Timed<V> {
 /// The one background job in flight. A job can take several calls.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Background {
-    /// Summing a playlist's track lengths, page by page.
     PlaylistLength { uri: Uri, offset: u32, sum: Duration },
 }
 
@@ -511,7 +502,6 @@ pub struct CachedTracks {
 }
 
 impl CachedTracks {
-    /// `Paged::next_offset`.
     pub fn next_offset(&self) -> u32 {
         (self.items.len() as u32).saturating_add_signed(self.skipped)
     }
@@ -659,7 +649,6 @@ pub fn step(selected: usize, len: usize, delta: i32, wrap: bool) -> usize {
 }
 
 impl AppState {
-    /// The name filter on the library list shown.
     pub fn lib_filter(&self) -> &str {
         &self.lib_filters[self.lib_mode.index()]
     }
@@ -746,7 +735,6 @@ pub struct AppState {
     pub background: Option<Background>,
     pub albums: Paged<Album>,
 
-    /// What the main panel shows: the track list or an artist page.
     pub view: View,
     /// What Esc goes back to, most recent last: the artist page an album was
     /// opened from, or the list `:go` left.
@@ -768,7 +756,6 @@ pub struct AppState {
     pub tracks: Paged<Track>,
     /// Name filter (`:/text`) on the track list shown; cleared when another opens.
     pub tracks_filter: String,
-    /// Running sum of loaded track durations. Grows as pages arrive.
     pub tracks_duration: std::time::Duration,
     pub track_cache: TrackCache,
     /// What plays next: the list playback was started from, kept apart from
@@ -967,7 +954,6 @@ impl AppState {
         state
     }
 
-    /// What the next start brings back.
     pub fn settings(&self) -> Settings {
         Settings {
             volume: self.playback.volume,
@@ -1087,7 +1073,6 @@ impl AppState {
         self.login_needs_reconnect() || self.stream_needs_reconnect()
     }
 
-    /// A new Web API login can help.
     pub fn login_needs_reconnect(&self) -> bool {
         matches!(self.web_login, WebLogin::Expired | WebLogin::InBrowser)
     }

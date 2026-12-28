@@ -5,7 +5,6 @@ use super::action::Edit;
 use super::filter::{plain, Named};
 use super::model::{Album, Artist, Playlist, Track, LIKED_URI};
 
-/// What `:remove` was asked for by name.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request<'a> {
     Album(&'a str),
@@ -52,7 +51,6 @@ pub enum Added {
     Songs(Playlist),
 }
 
-/// Such a list, read whole.
 #[derive(Debug)]
 pub enum Listed {
     Albums(Vec<Album>),

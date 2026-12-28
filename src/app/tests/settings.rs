@@ -1,5 +1,3 @@
-//! The settings page (`:settings`): the list behind it must stay untouched.
-
 use super::*;
 use crate::app::settings::{CoverEra, Settings, ViewMode};
 

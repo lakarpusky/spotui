@@ -1,13 +1,5 @@
-//! Web API OAuth + the authenticated HTTP layer.
-//!
-//! The user's own app id mints the Web API token (dedicated rate quota). The
-//! refresh token is cached, so first run logs in via the browser and later runs
-//! mint a fresh access token silently. Session auth (keymaster) lives in
-//! `player.rs`, which caches librespot credentials separately.
-//!
-//! We deliberately don't use a typed Web API SDK: Spotify keeps restricting
-//! response fields (audio-features in 2024, `popularity` in 2026). We parse only
-//! the fields we use, so a missing field never breaks us.
+//! Web API OAuth and the authenticated HTTP layer. The user's own app id mints the
+//! token (its own rate quota); streaming logs in separately, in `player.rs`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -228,7 +220,6 @@ pub struct WebAuth {
     expires: RwLock<SystemTime>,
     /// One refresh at a time: Spotify may rotate the refresh token.
     refreshing: tokio::sync::Mutex<()>,
-    /// The keychain is looked at on the first refusal only.
     /// Spotify refused the login: nothing more is sent until a new one.
     expired: AtomicBool,
     /// It's the Client ID that's refused, so no new login helps.
@@ -327,7 +318,6 @@ fn save_blocks(file: &Path, blocks: &HashMap<String, SystemTime>) {
     }
 }
 
-/// What the user can't do while `endpoint` is blocked.
 fn blocked_feature(endpoint: &str) -> &'static str {
     match endpoint {
         "/artists/{id}/albums" => "loading artists' releases",
@@ -356,7 +346,6 @@ fn blocked(endpoint: &str, left: Duration) -> PortError {
 }
 
 impl WebAuth {
-    /// Keeps its files in `dir`.
     pub(super) fn new(
         client_id: String,
         token: OAuthToken,
@@ -410,7 +399,6 @@ impl WebAuth {
         }
     }
 
-    /// How long `endpoint` stays blocked, if it is.
     fn blocked_for(&self, endpoint: &str) -> Option<Duration> {
         let blocks = self.blocks.lock().ok()?;
         blocks.get(endpoint)?.duration_since(SystemTime::now()).ok()
@@ -521,7 +509,6 @@ impl WebAuth {
         self.request(method, path, query, body).await.map(|_| ())
     }
 
-    /// `send`, keeping the reply.
     pub async fn send_json(
         &self,
         method: Method,
@@ -532,7 +519,6 @@ impl WebAuth {
         self.request(method, path, query, body).await
     }
 
-    /// Keep `reply` as the answer to `path` and `query`.
     pub fn store(&self, path: &str, query: &[(&str, String)], fresh: Fresh<'_>, reply: &serde_json::Value) {
         self.disk.put(&cache_key(path, query), fresh, reply);
     }
@@ -549,7 +535,7 @@ impl WebAuth {
         }
     }
 
-    /// Drop a stored answer, so the next read fetches it; false if there was none.
+    /// False if there was none.
     pub fn forget(&self, path: &str, query: &[(&str, String)]) -> bool {
         self.disk.forget(&cache_key(path, query))
     }
@@ -562,7 +548,7 @@ impl WebAuth {
         self.disk.put_cover(url, bytes);
     }
 
-    /// Fetch raw bytes from an absolute URL (album art on i.scdn.co — no auth).
+    /// Album art on the image CDN: no auth.
     pub async fn get_bytes(&self, url: &str) -> PortResult<Vec<u8>> {
         let resp = self.http.get(url).send().await.map_err(no_network)?;
         // A 429 too: the image CDN's limits aren't the Web API's.
@@ -706,7 +692,6 @@ impl WebAuth {
 }
 
 /// Spotify's error body is `{"error": {"status": n, "message": "..."}}`.
-/// Use its message, or the status reason when there's none.
 fn error_message(body: &str, status: StatusCode) -> String {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()

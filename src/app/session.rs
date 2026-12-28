@@ -25,7 +25,6 @@ pub struct Session {
     pub library_focused: bool,
 }
 
-/// What the main panel showed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shown {
     #[default]

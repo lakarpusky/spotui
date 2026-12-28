@@ -1,5 +1,3 @@
-//! Rebuilding a library list from the pages stored on disk.
-
 use crate::adapters::api::assemble_pages;
 
 /// Stored pages of 2 of `total`, `stored` pages deep.

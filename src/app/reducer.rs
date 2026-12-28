@@ -63,13 +63,11 @@ const COVER_CACHE_CAP: usize = 512;
 /// or they would push each other out and load for ever.
 const COVER_WANTED: usize = 500;
 
-/// Covers an artist page fetches at a time.
 const COVER_BATCH: usize = 3;
 
 /// Rest between batches that downloaded something.
 const COVER_PAUSE: Duration = Duration::from_millis(250);
 
-/// How long an error stays on screen.
 const ERROR_TTL: Duration = Duration::from_secs(8);
 
 /// Rows either side of the cursor that background work looks at: about a
@@ -201,7 +199,6 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             t.map(|t| start_track(state, ctx.unwrap_or_default(), t)).unwrap_or_default()
         }
         TogglePlay => {
-            // Reducer owns the decision; the port has explicit pause/resume.
             if state.playback.is_playing {
                 // Freeze the bar at the real position, then stop extrapolating.
                 state.playback.progress = state.display_progress();
@@ -387,7 +384,6 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         LoadedCover(url, Some(cover)) => {
             batch_reply(state, &url, !cover.from_disk);
             state.cover_asks.remove(&url);
-            // LRU: move to back on hit, evict front when over capacity.
             if state.cover_cache.contains_key(&url) {
                 if let Some(pos) = state.cover_order.iter().position(|u| u == &url) {
                     if let Some(u) = state.cover_order.remove(pos) {
@@ -659,7 +655,6 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
     }
 }
 
-/// Initial load fired once at startup — lazy per section.
 pub fn bootstrap_effects(state: &mut AppState, saved: Session) -> Vec<Effect> {
     state.playlists.loading = true;
     // The playlists always: other library lists only if the last session showed one.

@@ -1,5 +1,3 @@
-//! Spacing and the rolling budget, on simulated time.
-
 use super::*;
 
 #[test]

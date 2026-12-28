@@ -1,5 +1,3 @@
-//! The runtime's waits after a rate limit: each try is one more call.
-
 use std::cell::Cell;
 
 use super::{wait_out_limits, Outcome};

@@ -1,5 +1,3 @@
-//! Play queue, next/previous, shuffle, repeat, failures and reconnects.
-
 use super::*;
 
 fn reloaded(effects: &[Effect]) -> Option<(&str, u32, bool)> {

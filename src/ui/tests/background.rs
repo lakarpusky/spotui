@@ -1,5 +1,3 @@
-//! The terminal's answer about its background.
-
 use crate::ui::background::read;
 
 #[test]

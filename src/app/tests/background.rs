@@ -1,5 +1,3 @@
-//! The background lane: playlist lengths near the cursor, one job at a time.
-
 use super::*;
 
 fn lengths(total: u32, fetched: u32, secs: u64) -> Option<LengthPage> {

@@ -1,8 +1,5 @@
-//! Album art: what to fetch next.
-
 use super::*;
 
-/// A fetch for `url` if it's present and not already cached.
 pub(super) fn want_cover(state: &AppState, url: Option<&str>) -> Option<Effect> {
     let url = url?;
     if url.is_empty() || state.cover_cache.contains_key(url) {

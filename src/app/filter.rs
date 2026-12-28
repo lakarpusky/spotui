@@ -120,7 +120,6 @@ fn text_order(a: &str, b: &str) -> Ordering {
     a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase))
 }
 
-/// What a name filter (`:/text`) matches on.
 pub trait Named {
     fn name(&self) -> &str;
 
@@ -183,7 +182,6 @@ pub fn plain(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-/// The filter keeps `item`: its name holds `filter`, any case.
 pub fn shows(item: &impl Named, filter: &str) -> bool {
     filter.is_empty() || item.name().to_lowercase().contains(&filter.to_lowercase())
 }
@@ -209,7 +207,6 @@ impl<T: Named> Paged<T> {
         self.items.get(self.selected).filter(|it| shows(*it, filter))
     }
 
-    /// Move over the matches only.
     pub fn move_matching(&mut self, filter: &str, delta: i32) {
         if filter.is_empty() && self.sorted().is_none() {
             return self.move_by(delta);
@@ -231,7 +228,6 @@ impl<T: Named> Paged<T> {
     }
 }
 
-/// A filter command from the `:` line.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command<'a> {
     /// `:/text`; `:/` clears.

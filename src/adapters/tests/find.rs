@@ -1,5 +1,3 @@
-//! Reading a whole list to find something by name.
-
 use futures_util::FutureExt;
 
 use crate::adapters::find::read_all;

@@ -1,5 +1,3 @@
-//! Rebuilding an artist's releases from the pages stored on disk.
-
 use std::collections::HashMap;
 
 use crate::adapters::api::assemble_releases;
