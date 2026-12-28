@@ -19,6 +19,21 @@ It's unofficial: not affiliated with or endorsed by Spotify.
 - **Spotify Premium**, needed to stream.
 - **A Mac with Apple Silicon** (M1 or later). Nothing else is supported.
 
+## What it can and can't do
+
+Personal Spotify apps run in **Development Mode**, which limits what they reach.
+
+- **Plays:** Liked Songs, your own and collaborative playlists, saved albums,
+  followed artists and search results.
+- **Can't:** other users' playlists, Spotify's own playlists (Discover Weekly,
+  Daily Mix…), radio, recommendations, related artists, new releases, follower
+  counts.
+- Search loads 10 results at a time, up to 1000.
+- Unavailable songs show in grey, except inside albums.
+- Audio is 320 kbps.
+- No Spotify Connect: it can't control other devices.
+- No queue yet: the list you play from is what plays next.
+
 ## Install
 
 Download `spotui-macos-apple-silicon.tar.gz` from the [latest release](https://github.com/lakarpusky/spotui/releases/latest).
@@ -33,18 +48,6 @@ xattr -c spotui
 
 The app isn't signed, so without `xattr -c` macOS refuses to open it. To run it
 from anywhere, move `spotui` to a folder on your `PATH`.
-
-### Build from source
-
-You need [Rust](https://rustup.rs).
-
-```sh
-git clone https://github.com/lakarpusky/spotui.git
-cd spotui
-cargo install --path . --locked
-```
-
-This puts `spotui` in `~/.cargo/bin`. Keep `--locked`, or the build may fail.
 
 ### Your own Spotify app
 
@@ -186,21 +189,6 @@ Repeat a sort to reverse it, or add `:asc` / `:desc`. `:sort` alone resets.
 | `:logout` | delete saved logins and quit |
 | `:q` `:quit` | quit |
 
-## What it can and can't do
-
-Personal Spotify apps run in **Development Mode**, which limits what they reach.
-
-- **Plays:** Liked Songs, your own and collaborative playlists, saved albums,
-  followed artists and search results.
-- **Can't:** other users' playlists, Spotify's own playlists (Discover Weekly,
-  Daily Mix…), radio, recommendations, related artists, new releases, follower
-  counts.
-- Search loads 10 results at a time, up to 1000.
-- Unavailable songs show in grey, except inside albums.
-- Audio is 320 kbps.
-- No Spotify Connect: it can't control other devices.
-- No queue yet: the list you play from is what plays next.
-
 ## Files
 
 All in `~/.config/spotui`, readable only by you:
@@ -230,6 +218,18 @@ with a `vergen_lib::entries::Add` error, restore it:
 ```sh
 cargo update -p vergen --precise 9.0.6
 ```
+
+### Build from source
+
+You need [Rust](https://rustup.rs).
+
+```sh
+git clone https://github.com/lakarpusky/spotui.git
+cd spotui
+cargo install --path . --locked
+```
+
+This puts `spotui` in `~/.cargo/bin`. Keep `--locked`, or the build may fail.
 
 ## Architecture
 
