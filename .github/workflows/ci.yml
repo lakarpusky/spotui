@@ -1,10 +1,8 @@
 name: CI
 
+# Never on a push to main: a release runs these first.
 on:
-  push:
-    branches: [main]
   pull_request:
-  # A release runs these first.
   workflow_call:
 
 permissions:
