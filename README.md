@@ -68,15 +68,8 @@ The ID is saved after the first login. To change it, delete
 `~/.config/spotui/client_id`, or set `SPOTUI_CLIENT_ID`. If Spotify stops
 accepting it (the app was deleted), spotui asks for a new one at the next start.
 
-You don't set scopes in the dashboard. You approve them in the browser at login:
-
-| Scope | Used to |
-|---|---|
-| `playlist-read-private`, `playlist-read-collaborative` | list playlists and their songs |
-| `playlist-modify-private`, `playlist-modify-public` | create and remove playlists and songs |
-| `user-library-read`, `user-library-modify` | see, like, save and remove songs and albums |
-| `user-follow-read`, `user-follow-modify` | see, follow and unfollow artists |
-| `streaming`, `user-read-email`, `user-read-private` | play audio |
+You don't set scopes in the dashboard; the browser asks you to approve them at
+login.
 
 ## First run
 
@@ -90,7 +83,7 @@ keychain. After an update, macOS may ask for access: choose **Always Allow**.
 
 To log in with another account, use `:logout`, or `spotui --logout` if spotui
 closes before you can (an account without Premium), and sign out of Spotify in
-your browser.
+your browser. `:logout` keeps the Client ID and settings.
 
 Next time, spotui starts where you left it, with the song paused (Space plays).
 If you left from a search, it opens Liked Songs.
@@ -179,7 +172,6 @@ Personal Spotify apps run in **Development Mode**, which limits what they reach.
 - **Can't:** other users' playlists, Spotify's own playlists (Discover Weekly,
   Daily Mix…), radio, recommendations, related artists, new releases, follower
   counts.
-- An artist page lists albums, then singles and EPs.
 - Search loads 10 results at a time, up to 1000.
 - Unavailable songs show in grey, except inside albums.
 - Audio is 320 kbps.
@@ -200,9 +192,6 @@ All in `~/.config/spotui`, readable only by you:
 | `spotui.log` | the log (`RUST_LOG=spotui=debug` for more) |
 | `lock` | allows only one running copy |
 
-`:logout` keeps the Client ID and settings. To switch accounts, also sign out of
-Spotify in your browser.
-
 ## Development
 
 ```sh
@@ -212,9 +201,6 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI runs the last three on macOS, plus `cargo audit`, on pushes to `main` and on
-pull requests.
-
 Don't run `cargo update`: librespot 0.8 needs `vergen` 9.0.6. If the build fails
 with a `vergen_lib::entries::Add` error, restore it:
 
@@ -223,33 +209,6 @@ cargo update -p vergen --precise 9.0.6
 ```
 
 ## Architecture
-
-```
-src/
-  app/            pure core: no I/O, no UI framework
-    model.rs      entities, Playback, Loadable
-    state.rs      AppState, Pane, Overlay, Paged<T>
-    ports.rs      SpotifyApi and Player traits
-    action.rs     Action (changes state) and Effect (I/O to run)
-    reducer.rs    reduce(state, action) -> Vec<Effect>
-    reducer/      its parts, by feature
-    lookup.rs     finding items by name, for :remove
-    filter.rs     all filters and filter commands
-    settings.rs   settings and the settings page
-    session.rs    where you left off
-  adapters/
-    api.rs        Web API calls
-    auth.rs       OAuth and HTTP
-    disk_cache.rs cached Web API replies
-    player.rs     librespot player
-    vault.rs      logins in the system keychain
-    settings.rs   settings.json
-    session.rs    session.json
-  gate.rs         paces Web API calls
-  ui/             drawing and key mapping
-  runtime.rs      owns AppState and runs effects
-  main.rs         terminal setup and wiring
-```
 
 - **One-way flow:** keys, a 250ms tick and player events become `Action`s. The
   reducer changes `AppState` and returns `Effect`s. Their results come back as
