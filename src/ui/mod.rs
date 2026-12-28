@@ -1,3 +1,4 @@
+pub mod background;
 pub mod covers;
 pub mod keymap;
 mod labels;

@@ -4,6 +4,7 @@
 use crate::app::AppState;
 use crate::ui::render::{draw, Viewports};
 
+mod background;
 mod keymap;
 mod labels;
 mod screen;

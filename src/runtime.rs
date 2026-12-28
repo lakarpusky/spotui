@@ -29,7 +29,7 @@ use crate::app::state::Overlay;
 use crate::app::{bootstrap_effects, reduce, snapshot, Action, AppState, Effect};
 use crate::gate::{retrying, OnRetry, RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, ON_RETRY, UPDATE};
 use crate::ui::covers::Covers;
-use crate::ui::{keymap, render};
+use crate::ui::{background, keymap, render, theme};
 
 #[cfg(test)]
 mod tests;
@@ -111,7 +111,8 @@ impl Runtime {
 
         #[cfg(unix)]
         quit_on_signals(&self.tx)?;
-        // Before the events: it reads the terminal's answers itself.
+        // Before the events: both read the terminal's answers themselves.
+        theme::use_light(background::is_light());
         self.viewports.covers = Covers::query();
         let mut events = EventStream::new();
         let mut tick = time::interval(TICK);

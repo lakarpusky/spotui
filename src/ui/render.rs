@@ -2,7 +2,7 @@
 //! is its own small function so the layout stays readable.
 
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use ratatui::Frame;
@@ -155,9 +155,9 @@ fn no_song(f: &mut Frame, area: Rect) {
     let text_w = usize::from(area.width.saturating_sub(COVER_COLS + 1));
     let line = |bar: usize| {
         Line::from(vec![
-            Span::styled(" ".repeat(usize::from(COVER_COLS)), Style::default().bg(theme::ROW_BG)),
+            Span::styled(" ".repeat(usize::from(COVER_COLS)), Style::default().bg(theme::colors().row_bg)),
             Span::raw(" "),
-            Span::styled("▬".repeat(bar.min(text_w)), Style::default().fg(theme::FAINT)),
+            Span::styled("▬".repeat(bar.min(text_w)), Style::default().fg(theme::colors().faint)),
         ])
     };
     f.render_widget(Paragraph::new(vec![line(NO_SONG_W), line(10)]), area);
@@ -287,7 +287,7 @@ fn library_pane(
                 let opened = state.opened_list_info(&a.uri);
                 let count = a.track_count.or(opened.map(|(n, _)| n));
                 let info = album_info(&a.artist, count, opened.and_then(|(_, d)| d), list_area.width as usize);
-                lines.push(Line::from(Span::styled(info, theme::dim())));
+                lines.push(Line::from(Span::styled(info, Style::default().fg(theme::colors().sub))));
                 lines.push(divider());
             }
             (state.albums.has_more(), nothing_in(&state.albums, "No saved albums"))
@@ -298,7 +298,7 @@ fn library_pane(
                 let style = library_row_style(focused, sel, open == Some(p.uri.as_str()));
                 lines.push(Line::from(Span::styled(fit(&p.name), style)));
                 let info = playlist_info(p, state.playlist_lengths.get(&p.uri).copied().flatten());
-                lines.push(Line::from(Span::styled(fit(&info), theme::dim())));
+                lines.push(Line::from(Span::styled(fit(&info), Style::default().fg(theme::colors().sub))));
                 lines.push(divider());
             }
             (state.playlists.has_more(), nothing_in(&state.playlists, "No playlists"))
@@ -309,7 +309,7 @@ fn library_pane(
                 let style = library_row_style(focused, sel, open == Some(a.uri.as_str()));
                 let about = catalog_label(state.release_totals.get(&a.uri)).unwrap_or_else(|| "Artist".into());
                 lines.push(Line::from(Span::styled(fit(&a.name), style)));
-                lines.push(Line::from(Span::styled(fit(&about), theme::dim())));
+                lines.push(Line::from(Span::styled(fit(&about), Style::default().fg(theme::colors().sub))));
                 lines.push(divider());
             }
             (state.artists.has_more(), nothing_in(&state.artists, "No followed artists"))
@@ -406,8 +406,8 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
     let choice = |text: &'static str, on: bool| Span::styled(text, if on { theme::green() } else { theme::dim() });
     let dot = || Span::styled(" · ", theme::dim());
     let switch = |on: bool| vec![choice("off", !on), dot(), choice("on", on)];
-    // As the track list's column names.
-    let heading = |text: &'static str| Line::from(Span::styled(text, theme::dim()));
+    // As a list item's second line.
+    let heading = |text: &'static str| Line::from(Span::styled(text, Style::default().fg(theme::colors().sub)));
     let width = area.width as usize;
     let mut lines = Vec::new();
     let mut cursor_line = 0;
@@ -472,17 +472,17 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
             }
         };
         let cursor = state.focus == Pane::Tracks && i == page.selected;
-        let text = if cursor { theme::white().fg(theme::ROW_FG) } else { theme::white() };
+        let text = if cursor { theme::white().fg(theme::colors().row_fg) } else { theme::white() };
         let mut spans = vec![Span::styled(cell(name, NAME_W), text)];
         let mut value = value;
         // Too narrow for every choice: the current one, in green, alone.
         if value.iter().chain(&spans).map(|span| span.width()).sum::<usize>() > width {
-            value.retain(|span| span.style.fg == Some(theme::GREEN));
+            value.retain(|span| span.style.fg == Some(theme::colors().green));
         }
         if cursor {
             // As a track row's time: the dim parts come up with the name.
-            for span in value.iter_mut().filter(|span| span.style.fg == Some(theme::DIM)) {
-                span.style = span.style.fg(theme::ROW_TIME);
+            for span in value.iter_mut().filter(|span| span.style.fg == Some(theme::colors().dim)) {
+                span.style = span.style.fg(theme::colors().row_time);
             }
             cursor_line = lines.len();
         }
@@ -502,7 +502,7 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
     };
     let foot = vec![
         Line::from(""),
-        Line::from(Span::styled(truncate(about, width), Style::default().fg(theme::FAINT))),
+        Line::from(Span::styled(truncate(about, width), Style::default().fg(theme::colors().faint))),
         Line::from(Span::styled("↑↓ pick · ←→ change · Esc close", theme::dim())),
     ];
     // The foot follows the options; a short screen keeps it at the bottom and
@@ -556,8 +556,9 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
         // The cursor's row lights up. The current song has a green title, and its
         // number turns into ▶ while it sounds.
         let text = if is_sel { theme::lit_row() } else { theme::white() };
-        let text = if t.playable { text } else { text.patch(theme::dim()) };
-        let title_style = if is_playing { text.fg(theme::GREEN) } else { text };
+        let ink = theme::on(is_sel);
+        let text = if t.playable { text } else { text.fg(ink.off) };
+        let title_style = if is_playing { text.fg(theme::colors().green) } else { text };
         let sounding = is_playing && state.playback.is_playing;
         let num = if sounding || (is_sel && t.playable) { "▶".to_string() } else { format!("{}", n + 1) };
         let num_style = match (is_sel, is_playing) {
@@ -565,7 +566,11 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
             (false, true) => theme::green(),
             (false, false) => theme::dim(),
         };
-        let time_style = if is_sel && t.playable { text.fg(theme::ROW_TIME) } else { text.patch(theme::dim()) };
+        let time_style = match (t.playable, is_sel) {
+            (true, true) => text.fg(ink.row_time),
+            (true, false) => text.patch(theme::dim()),
+            (false, _) => text,
+        };
         lines.push(Line::from(vec![
             Span::styled(cell(&num, num_w), num_style),
             Span::styled(column(&t.title, title_w), title_style),
@@ -574,7 +579,7 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
         ]));
         if with_artist {
             // Dimmed on every row; only the cursor's ground shows under it.
-            let artist_style = text.fg(theme::FAINT);
+            let artist_style = text.fg(ink.sub_track);
             // Padded to the end, so a highlight covers both lines alike.
             let artist = cell(&column(or_placeholder(&t.artist_line()), title_w), w.saturating_sub(num_w));
             lines.push(Line::from(vec![Span::styled(cell("", num_w), num_style), Span::styled(artist, artist_style)]));
@@ -629,7 +634,7 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, v
     let text_w = card_w.saturating_sub(COVER_COLS as usize + 1);
     let (cover_w, cover_h) = (COVER_COLS as usize, COVER_ROWS as usize);
     let gap = " ".repeat(CARD_GAP);
-    let blank_cover = Style::default().bg(Color::Rgb(32, 32, 32));
+    let blank_cover = Style::default().bg(theme::colors().blank);
 
     let shown: &[Release] = page.shown().map_or(&[], |list| &list.items);
     let loading = page.shown().is_none_or(|list| list.loading);
@@ -652,8 +657,9 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, v
             // As a track row: the cursor lights the ground, what's playing has a
             // green title, and the second line stays dim.
             let text = if focused && selected { theme::lit_row() } else { theme::white() };
-            let title_st = if on { text.fg(theme::GREEN) } else { text };
-            let meta_st = text.fg(theme::DIM);
+            let ink = theme::on(focused && selected);
+            let title_st = if on { text.fg(theme::colors().green) } else { text };
+            let meta_st = text.fg(ink.sub);
             let title = if on { format!("▶ {}", r.name) } else { r.name.clone() };
             let meta = match r.year {
                 Some(y) => format!("{y} · {}", release_type(r)),
@@ -973,8 +979,8 @@ fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usiz
             };
             let playable = |i: usize| !matches!(res, SearchResults::Tracks(v) if !v[i].playable);
             for (i, text) in rows.into_iter().skip(start).take(max) {
-                let style = if i == *selected { theme::selected() } else { theme::white() };
-                let style = if playable(i) { style } else { style.patch(theme::dim()) };
+                let style = if i == *selected { theme::result_cursor() } else { theme::white() };
+                let style = if playable(i) { style } else { style.fg(theme::on(i == *selected).off) };
                 let marker = if i == *selected { "▶ " } else { "  " };
                 let text = truncate(&text, width.saturating_sub(2));
                 lines.push(Line::from(Span::styled(format!("{marker}{text}"), style)));
