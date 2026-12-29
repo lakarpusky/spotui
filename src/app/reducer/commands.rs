@@ -1,14 +1,14 @@
 use crate::app::model::Connection;
 use crate::app::nav::filter::{Sort, SortBy};
-use crate::app::nav::open::{change_setting, go_command, load_releases, open_settings, read_to_sort};
+use crate::app::nav::open::{change_setting, go_command, open_settings};
 use crate::app::nav::{filter, LibraryMode, Overlay, Pane, Screen};
 use crate::app::reducer::edits::{
     add_command, change_refused, library_command, remove_command, send_change, CHANGES, STILL_CHANGING,
 };
-use crate::app::reducer::lists::{request_more_tracks, updating};
 use crate::app::reducer::{apply_action, fail, quit, set_error, set_notice};
 use crate::app::settings::{Row, ViewMode};
-use crate::app::state::{Recheck, Typing};
+use crate::app::state::Typing;
+use crate::app::sync::{ask_recheck, load_releases, read_to_sort, reload_list, request_more_tracks, updating};
 use crate::app::{model, Action, AppState, Effect};
 use std::time::{Duration, Instant};
 
@@ -236,7 +236,7 @@ pub(in crate::app) fn refresh_command(state: &mut AppState) -> Vec<Effect> {
         (Some(uri), Screen::Tracks(_)) => uri == model::LIKED_URI || uri.starts_with("spotify:playlist:"),
         _ => false,
     };
-    if loading || songs.as_ref().is_some_and(|uri| updating(state, uri)) || state.recheck.is_some() {
+    if loading || songs.as_ref().is_some_and(|uri| updating(state, uri)) || state.sync.recheck.is_some() {
         return fail(state, "It's still loading.");
     }
     if !failed && recheck && state.changing {
@@ -245,28 +245,18 @@ pub(in crate::app) fn refresh_command(state: &mut AppState) -> Vec<Effect> {
     if !failed && !recheck {
         return fail(state, "This panel loaded fine, so there's nothing to refresh.");
     }
-    if let Some(left) = state.refreshed_at.and_then(|at| REFRESH_EVERY.checked_sub(at.elapsed())) {
+    if let Some(left) = state.sync.refreshed_at.and_then(|at| REFRESH_EVERY.checked_sub(at.elapsed())) {
         return fail(state, &format!("You can refresh again in {}s.", left.as_secs() + 1));
     }
-    state.refreshed_at = Some(Instant::now());
+    state.sync.refreshed_at = Some(Instant::now());
     if !failed {
-        state.recheck = Some(Recheck::default());
-        return vec![match songs {
-            Some(uri) => Effect::RecheckList { uri },
-            None => Effect::RecheckPlaylists,
-        }];
+        return ask_recheck(state, songs);
     }
     match (state.nav.focus, &state.nav.screen) {
         // Switching to a list that failed asks for it again.
         (Pane::Library, _) => apply_action(state, Action::SetLibraryMode(state.nav.lib_mode)),
         (Pane::Tracks, Screen::Artist(_)) => load_releases(state),
-        (Pane::Tracks, Screen::Tracks(_)) => {
-            let Some(context) = state.nav.list().map(str::to_string) else { return vec![] };
-            if let Some(list) = state.songs_mut() {
-                list.loading = true;
-            }
-            vec![Effect::FetchTracks { context, offset: 0 }]
-        }
+        (Pane::Tracks, Screen::Tracks(_)) => reload_list(state),
         (Pane::Tracks, Screen::Settings { .. }) => vec![],
     }
 }

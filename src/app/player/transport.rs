@@ -2,9 +2,9 @@
 
 use crate::app::model::{Connection, RepeatMode, Track, Uri};
 use crate::app::player::Transport;
-use crate::app::reducer::covers::want_cover;
 use crate::app::reducer::set_error;
 use crate::app::store::Paged;
+use crate::app::sync::{queue_page, want_cover};
 use crate::app::{AppState, Effect};
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ pub(in crate::app) fn start_track(state: &mut AppState, context: Uri, t: Track) 
     state.player.track = Some(t.clone());
     state.pending.held = false;
     state.player.retried = false;
-    state.cover_asks.retain(|_, failed| !*failed);
+    state.sync.cover_asks.retain(|_, failed| !*failed);
     state.player.transport = Transport::Loading { paused: false };
     state.player.progress = Duration::ZERO;
     state.player.last_sync = Instant::now();
@@ -171,8 +171,7 @@ pub(in crate::app) fn skip(state: &mut AppState, delta: i32) -> Vec<Effect> {
         (Some(ctx), Some(turn)) => play_turn(state, ctx, turn),
         (Some(ctx), None) if delta > 0 && state.player.queue.has_more() && !state.player.queue.loading => {
             state.player.pending_advance = true;
-            state.player.queue.loading = true;
-            vec![Effect::FetchTracks { context: ctx, offset: state.player.queue.next_offset() }]
+            queue_page(state, ctx)
         }
         _ => vec![],
     }
@@ -199,8 +198,7 @@ pub(in crate::app) fn next_in_queue(state: &mut AppState) -> Vec<Effect> {
     }
     if state.player.queue.has_more() && !state.player.queue.loading {
         state.player.pending_advance = true;
-        state.player.queue.loading = true;
-        return vec![Effect::FetchTracks { context: ctx, offset: state.player.queue.next_offset() }];
+        return queue_page(state, ctx);
     }
     state.player.transport.set_playing(false);
     state.player.progress = Duration::ZERO;

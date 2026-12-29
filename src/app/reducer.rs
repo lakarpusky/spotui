@@ -3,38 +3,37 @@
 //! perform. No awaits, no I/O, no framework types.
 
 use crate::app::action::Edit;
-use crate::app::model::{Loadable, Uri};
-use crate::app::nav::cursor::{cursor, move_selection, page_in, rest_then_page, searching};
+use crate::app::model::Loadable;
+use crate::app::nav::cursor::{cursor, move_selection, searching};
 use crate::app::nav::open::{
     activate, artist_page_mut, back_to_list, change_setting, clamp_artist_cursor, close_settings, go_to_playing,
-    load_releases, open_artist, play_artist_release, read_to_sort,
+    open_artist, play_artist_release,
 };
 use crate::app::nav::{ArtistPage, LibraryMode, Overlay, Pane, Screen};
 use crate::app::player::transport::{
     advance, connection_changed, play_album, preload_next, reload, skip, song_unavailable, start_track,
 };
 use crate::app::player::Transport;
-use crate::app::reducer::background::{next_background, playlist_length_page};
 use crate::app::reducer::commands::submit_command;
-use crate::app::reducer::covers::{batch_reply, next_covers};
 use crate::app::reducer::edits::{
     add_playlist, already_in, change_checked, edit_icon, edited, keep_list, remove_found,
 };
 use crate::app::reducer::lists::{
-    edited_during_recheck, liked_elsewhere, liked_now, next_update, read_liked, rechecked, rechecked_list,
-    tracks_loaded, updated_page,
+    edited_during_recheck, liked_elsewhere, liked_now, rechecked, rechecked_list, tracks_loaded, updated_page,
 };
-use crate::app::reducer::search::{clear_search_results, due_search, search_edit, search_terms};
+use crate::app::reducer::search::{clear_search_results, search_edit, search_terms};
 use crate::app::session::{restore, row_back, waiting_list, Session};
 use crate::app::settings::Row;
 use crate::app::state::{Typing, WebLogin};
 use crate::app::store::{step, Listing, Paged, Search};
-use crate::app::{model, Action, AppState, Effect};
+use crate::app::sync::{
+    batch_reply, due_search, load_releases, next_background, next_covers, next_update, once, page_in,
+    playlist_length_page, read_liked, read_to_sort, rest_then_page,
+};
+use crate::app::{model, sync, Action, AppState, Effect};
 use std::time::{Duration, Instant};
 
-pub(in crate::app) mod background;
 pub(in crate::app) mod commands;
-pub(in crate::app) mod covers;
 pub(in crate::app) mod edits;
 pub(in crate::app) mod lists;
 pub(in crate::app) mod search;
@@ -100,19 +99,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
     once(state, effects)
 }
 
-/// A page of tracks or a cover on its way isn't asked for again, however it
-/// came to be wanted: its reply serves. Applied once, to what leaves the reducer.
-pub(in crate::app) fn once(state: &mut AppState, mut effects: Vec<Effect>) -> Vec<Effect> {
-    effects.retain(|e| match e {
-        Effect::FetchTracks { context, offset } => state.fetching.insert((context.clone(), *offset)),
-        Effect::FetchCover { url } => {
-            !state.cover_asks.contains_key(url) && state.cover_asks.insert(url.clone(), false).is_none()
-        }
-        _ => true,
-    });
-    effects
-}
-
 pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
     use Action::*;
     match action {
@@ -123,23 +109,7 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
         SetLibraryMode(mode) => {
             state.nav.focus = Pane::Library;
             state.nav.lib_mode = mode;
-            // Artists and albums load the first time they're shown, and any list
-            // again if that failed. One already on its way is never asked twice.
-            match mode {
-                LibraryMode::Playlists if state.store.playlists.items.is_empty() && !state.store.playlists.loading => {
-                    state.store.playlists.loading = true;
-                    vec![Effect::FetchPlaylists { offset: 0 }]
-                }
-                LibraryMode::Artists if state.store.artists.items.is_empty() && !state.store.artists.loading => {
-                    state.store.artists.loading = true;
-                    vec![Effect::FetchArtists { after: None }]
-                }
-                LibraryMode::Albums if state.store.albums.items.is_empty() && !state.store.albums.loading => {
-                    state.store.albums.loading = true;
-                    vec![Effect::FetchAlbums { offset: 0 }]
-                }
-                _ => vec![],
-            }
+            sync::library(state, mode)
         }
         CyclePane => {
             state.nav.focus = state.nav.focus.next();
@@ -263,13 +233,13 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
                 let due = search_terms(query).len() >= 2;
                 clear_search_results(state);
                 if due {
-                    state.search_due = Some(Instant::now() + SEARCH_IDLE);
+                    state.sync.search_due = Some(Instant::now() + SEARCH_IDLE);
                 }
             }
             vec![]
         }
         CloseSearch | CloseOverlay => {
-            state.search_due = None;
+            state.sync.search_due = None;
             // A search error belongs to the search; don't carry it back to the list.
             if searching(state) && matches!(state.store.search.results, Loadable::Failed) {
                 state.last_error = None;
@@ -323,20 +293,7 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
         LoadedArtists(p) => {
             state.store.artists.absorb(p);
             row_back(state, LibraryMode::Artists);
-            // Rows show what's already on disk from earlier visits: no HTTP.
-            let uris: Vec<Uri> = state
-                .store
-                .artists
-                .items
-                .iter()
-                .map(|a| a.uri.clone())
-                .filter(|u| state.store.release_totals.get(u).is_none())
-                .collect();
-            if uris.is_empty() {
-                vec![]
-            } else {
-                vec![Effect::PeekReleases { uris }]
-            }
+            sync::peek_releases(state)
         }
         PeekedReleases(found) => {
             for (uri, total) in found {
@@ -349,14 +306,14 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
         LoadedAlbums(p) => {
             // Asked for before an edit moved where it starts.
             if state.store.albums.outdated.take_if(|at| *at == p.offset).is_some() {
-                return vec![Effect::FetchAlbums { offset: state.store.albums.next_offset() }];
+                return sync::albums_again(state);
             }
             state.store.albums.absorb(p);
             row_back(state, LibraryMode::Albums);
             vec![]
         }
         LoadedTracks(ctx, p) => {
-            state.fetching.remove(&(ctx.clone(), p.offset));
+            state.sync.fetching.remove(&(ctx.clone(), p.offset));
             // An album picked to play (Ctrl+Enter on an artist page) plays once its
             // first page is in; the same page also fills the list if it's on screen.
             let picked = state
@@ -372,12 +329,12 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
         }
         LoadedCover(url, None) => {
             batch_reply(state, &url, true);
-            state.cover_asks.insert(url, true);
+            state.sync.cover_asks.insert(url, true);
             vec![]
         }
         LoadedCover(url, Some(cover)) => {
             batch_reply(state, &url, !cover.from_disk);
-            state.cover_asks.remove(&url);
+            state.sync.cover_asks.remove(&url);
             state.store.covers.put(url, cover);
             vec![]
         }
@@ -403,8 +360,7 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
                 // isn't left waiting at the end.
                 if let Loadable::Loaded(loaded) = results {
                     if raw > 0 && *fetched < *total && *selected + SEARCH_MARGIN >= loaded.len() {
-                        *loading_more = true;
-                        return vec![Effect::Search { query: search_terms(query), cat, offset: *fetched }];
+                        return sync::search_page(state);
                     }
                 }
             }
@@ -579,7 +535,7 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
                 state.should_quit = true;
             }
             let mut fx = due_search(state);
-            if let Some((_, list)) = state.page_due.take_if(|(due, _)| Instant::now() >= *due) {
+            if let Some((_, list)) = state.sync.page_due.take_if(|(due, _)| Instant::now() >= *due) {
                 // Not for another list the keys have moved to since.
                 if list == cursor(state).0 {
                     fx.extend(page_in(state));
@@ -606,7 +562,7 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
             fx
         }
         CheckedSaved(uri, saved) => {
-            state.checking.remove(&uri);
+            state.sync.checking.remove(&uri);
             // An edit since then knows better.
             if let Some(saved) = saved {
                 state.store.saved.entry(uri.clone()).or_insert(saved);
@@ -635,7 +591,7 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
             vec![]
         }
         PortFailed(effect, msg) => {
-            request_failed(state, &effect);
+            sync::failed(state, &effect);
             set_error(state, msg);
             match effect {
                 Effect::FetchPlaylists { .. } => waiting_list(state),
@@ -649,9 +605,8 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
 }
 
 pub fn bootstrap_effects(state: &mut AppState, saved: Session) -> Vec<Effect> {
-    state.store.playlists.loading = true;
     // The playlists always: other library lists only if the last session showed one.
-    let mut effects = vec![Effect::FetchPlaylists { offset: 0 }];
+    let mut effects = sync::library(state, LibraryMode::Playlists);
     effects.extend(restore(state, saved));
     once(state, effects)
 }
@@ -676,77 +631,4 @@ pub(in crate::app) fn quit(state: &mut AppState) -> Vec<Effect> {
 pub(in crate::app) fn fail(state: &mut AppState, msg: &str) -> Vec<Effect> {
     set_error(state, msg.into());
     vec![]
-}
-
-/// Only what waited for this request stops waiting; the rest is still on its way.
-pub(in crate::app) fn request_failed(state: &mut AppState, effect: &Effect) {
-    match effect {
-        Effect::FetchPlaylists { .. } => state.store.playlists.load_failed(),
-        Effect::RecheckPlaylists | Effect::RecheckList { .. } => state.recheck = None,
-        // Still marked as changed, so `:refresh` or opening it reads it.
-        Effect::UpdateTracks { context, .. } => state.updates.retain(|u| u.uri != *context),
-        Effect::FetchArtists { .. } => state.store.artists.load_failed(),
-        Effect::FetchAlbums { .. } => state.store.albums.load_failed(),
-        Effect::FetchTracks { context, offset } => {
-            state.fetching.remove(&(context.clone(), *offset));
-            if state.nav.list() == Some(context.as_str()) {
-                if let Some(list) = state.songs_mut() {
-                    list.load_failed();
-                }
-                // Read for a sort: don't go on asking.
-                if state.songs().has_more() {
-                    state.sort_songs_by(None);
-                }
-                state.nav.set_finding(None);
-            } else if let Some(list) = state.store.get_mut(context).filter(|l| l.next_offset() == *offset) {
-                list.load_failed();
-            }
-            if state.player.context.as_ref() == Some(context) {
-                state.player.queue.load_failed();
-                // The song ended waiting for this page, so nothing plays now.
-                if std::mem::take(&mut state.player.pending_advance) && state.player.transport.is_empty() {
-                    state.player.transport.set_playing(false);
-                }
-            }
-            state.player.pending_album.take_if(|(uri, _)| uri == context);
-        }
-        Effect::FetchReleases { uri, group, .. } => {
-            if let Some((page, data)) = artist_page_mut(state, uri) {
-                data.stop_loading(*group);
-                // Read for a sort: don't go on asking.
-                if !data.fully_loaded(page.filter) {
-                    page.sort = None;
-                }
-            }
-        }
-        Effect::Search { query: q, cat, .. } => {
-            if let Overlay::Search { category, query, .. } = &state.nav.overlay {
-                let Search { results, loading_more, .. } = &mut state.store.search;
-                if category == cat && search_terms(query) == *q {
-                    *loading_more = false;
-                    if matches!(results, Loadable::Loading) {
-                        *results = Loadable::Failed;
-                    }
-                }
-            }
-        }
-        Effect::ReadLiked { .. } => state.liked_reading = None,
-        Effect::Edit(Edit::Like(track) | Edit::Unlike(track)) => {
-            state.own_likes.remove(&track.uri);
-            state.changing = false;
-        }
-        Effect::Edit(_) | Effect::CreatePlaylist { .. } | Effect::ReadAdded(_) => state.changing = false,
-        Effect::Login => state.web_login = WebLogin::Expired,
-        Effect::FetchCover { url } => {
-            batch_reply(state, url, true);
-            state.cover_asks.insert(url.clone(), true);
-        }
-        Effect::CheckSaved { uri } => {
-            state.checking.remove(uri);
-            if state.pending_check.take_if(|e| e.uri() == uri).is_some() {
-                state.changing = false;
-            }
-        }
-        _ => {}
-    }
 }

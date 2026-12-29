@@ -9,8 +9,8 @@ use crate::app::reducer::commands::to_top;
 use crate::app::reducer::edits::onto_shown;
 use crate::app::reducer::{fail, set_error, set_notice};
 use crate::app::session::song_back;
-use crate::app::state::{LikedReading, Update};
 use crate::app::store::{Cursor, Listing, Paged};
+use crate::app::sync::{next_update, read_again, read_liked, request_more_tracks, start_update, Update};
 use crate::app::{model, AppState, Effect};
 use std::time::Duration;
 
@@ -101,37 +101,13 @@ pub(in crate::app) fn read_whole(state: &mut AppState, uri: &Uri, songs: usize, 
     }
 }
 
-/// Read a changed list again in the background, after any that wait already.
-/// The songs here stay up until it's in.
-pub(in crate::app) fn start_update(state: &mut AppState, uri: Uri) -> Vec<Effect> {
-    match state.updates.iter_mut().find(|u| u.uri == uri) {
-        Some(update) => update.restart(),
-        None => state.updates.push_back(Update { uri, new: Listing::empty(), quiet: false }),
-    }
-    set_notice(state, "↻", "There are new changes. Updating in the background.".into());
-    next_update(state)
-}
-
-pub(in crate::app) fn updating(state: &AppState, uri: &str) -> bool {
-    state.updates.iter().any(|u| u.uri == uri)
-}
-
-/// The next page of the first list being updated: one call at a time, none
-/// while a library change is on its way.
-pub(in crate::app) fn next_update(state: &mut AppState) -> Vec<Effect> {
-    let Some(Update { uri, new, .. }) = state.updates.front_mut().filter(|u| !u.new.loading && !state.changing) else {
-        return vec![];
-    };
-    new.loading = true;
-    vec![Effect::UpdateTracks { context: uri.clone(), offset: new.next_offset() }]
-}
-
 /// A page read again. The new list takes over once it holds as many songs as
 /// were loaded, the one under the cursor included.
 pub(in crate::app) fn updated_page(state: &mut AppState, uri: Uri, p: Page<Track>) -> Vec<Effect> {
     let on_screen = state.nav.list() == Some(uri.as_str());
     let old = if on_screen { state.store.get(&uri) } else { state.store.held(&uri) }.map(Listing::copy);
-    let Some(Update { new, quiet, .. }) = state.updates.front_mut().filter(|u| u.uri == uri && u.new.loading) else {
+    let Some(Update { new, quiet, .. }) = state.sync.updates.front_mut().filter(|u| u.uri == uri && u.new.loading)
+    else {
         return vec![];
     };
     let quiet = *quiet;
@@ -141,7 +117,7 @@ pub(in crate::app) fn updated_page(state: &mut AppState, uri: Uri, p: Page<Track
         return next_update(state);
     }
     let Some(old) = old else {
-        state.updates.pop_front(); // it left the cache, so opening it reads it anyway
+        state.sync.updates.pop_front(); // it left the cache, so opening it reads it anyway
         return next_update(state);
     };
     let from = new.next_offset();
@@ -167,7 +143,7 @@ pub(in crate::app) fn updated_page(state: &mut AppState, uri: Uri, p: Page<Track
     let same = same && (known.is_some() || !new.has_more());
     let selected = copies.get(copy).or(copies.last()).copied().unwrap_or(row);
     let mut list = Paged { list: std::mem::take(new), selected, sort: cursor.sort };
-    state.updates.pop_front();
+    state.sync.updates.pop_front();
     if on_screen {
         // A page the cursor asked for may be on its way: it counts if it still fits.
         let shown = state.songs();
@@ -202,27 +178,16 @@ pub(in crate::app) fn liked_elsewhere(state: &mut AppState, mut songs: Vec<Uri>)
     for song in &songs {
         state.store.saved.remove(song);
     }
-    state.liked_pushed.extend(songs);
+    state.sync.liked_pushed.extend(songs);
     read_liked(state)
-}
-
-/// One read for all that's waiting: one at a time, and none while a library
-/// change is on its way.
-pub(in crate::app) fn read_liked(state: &mut AppState) -> Vec<Effect> {
-    if state.liked_pushed.is_empty() || state.liked_reading.is_some() || state.changing {
-        return vec![];
-    }
-    let songs = std::mem::take(&mut state.liked_pushed);
-    state.liked_reading = Some(LikedReading { songs: songs.clone(), crossed: false });
-    vec![Effect::ReadLiked { songs }]
 }
 
 /// The top of Liked Songs after a push: its row follows, and a list that's
 /// held takes the page as an update does, reading on only as far as it must.
 pub(in crate::app) fn liked_now(state: &mut AppState, now: LikedNow) -> Vec<Effect> {
-    let Some(reading) = state.liked_reading.take() else { return vec![] };
+    let Some(reading) = state.sync.liked_reading.take() else { return vec![] };
     if reading.crossed || state.changing {
-        state.liked_pushed.extend(reading.songs);
+        state.sync.liked_pushed.extend(reading.songs);
         return read_liked(state);
     }
     let uri: Uri = model::LIKED_URI.into();
@@ -238,12 +203,12 @@ pub(in crate::app) fn liked_now(state: &mut AppState, now: LikedNow) -> Vec<Effe
     let mut fx = vec![];
     if state.store.held(&uri).is_some() {
         state.store.outdate(&uri);
-        let idle = state.updates.is_empty();
-        match state.updates.iter_mut().find(|u| u.uri == uri) {
+        let idle = state.sync.updates.is_empty();
+        match state.sync.updates.iter_mut().find(|u| u.uri == uri) {
             Some(update) => update.restart(),
             None => {
                 let new = Listing { loading: idle, ..Listing::empty() };
-                state.updates.push_back(Update { uri: uri.clone(), new, quiet: true });
+                state.sync.updates.push_back(Update { uri: uri.clone(), new, quiet: true });
             }
         }
         fx = if idle { updated_page(state, uri, now.page) } else { next_update(state) };
@@ -264,32 +229,11 @@ pub(in crate::app) fn known_rest(old: &Listing<Track>, new: &Listing<Track>) -> 
     (old.total.checked_sub(at as u32) == new.total.checked_sub(new.items.len() as u32)).then_some(at)
 }
 
-/// The page at `offset` was on its way when its list was edited: ask for it
-/// where it starts now. One call when both lists wait for the same page.
-pub(in crate::app) fn read_again(state: &mut AppState, ctx: &Uri, offset: u32) -> Vec<Effect> {
-    let mut starts = Vec::new();
-    let on_screen = state.nav.list() == Some(ctx.as_str());
-    if let Some(list) = state.store.get_mut(ctx).filter(|_| on_screen) {
-        if list.outdated.take_if(|at| *at == offset).is_some() {
-            starts.push(list.next_offset());
-        }
-    }
-    let queued = state.player.context.as_ref() == Some(ctx);
-    if queued && state.player.queue.outdated.take_if(|at| *at == offset).is_some() {
-        starts.push(state.player.queue.next_offset());
-        if !on_screen {
-            no_longer_coming(state, ctx, offset);
-        }
-    }
-    starts.dedup();
-    starts.into_iter().map(|offset| Effect::FetchTracks { context: ctx.clone(), offset }).collect()
-}
-
 pub(in crate::app) fn edited_during_recheck(state: &mut AppState) {
-    if let Some(asked) = &mut state.recheck {
+    if let Some(asked) = &mut state.sync.recheck {
         asked.edited = true;
     }
-    if let Some(reading) = &mut state.liked_reading {
+    if let Some(reading) = &mut state.sync.liked_reading {
         reading.crossed = true;
     }
 }
@@ -297,9 +241,9 @@ pub(in crate::app) fn edited_during_recheck(state: &mut AppState) {
 /// False when an edit made here crossed the answer to `:refresh`: it may be from
 /// before that, and would undo it here.
 pub(in crate::app) fn recheck_holds(state: &mut AppState) -> bool {
-    let holds = state.recheck.take().is_some_and(|asked| !asked.edited) && !state.changing;
+    let holds = state.sync.recheck.take().is_some_and(|asked| !asked.edited) && !state.changing;
     if !holds {
-        state.refreshed_at = None;
+        state.sync.refreshed_at = None;
         set_error(state, "Your library changed meanwhile. Type :refresh again.".into());
     }
     holds
@@ -351,7 +295,7 @@ pub(in crate::app) fn update_playlist(state: &mut AppState, mut new: model::Play
     if !same {
         state.store.outdate(&new.uri);
         // It changed again: what was read of it is old too.
-        state.updates.iter_mut().filter(|u| u.uri == new.uri).for_each(Update::restart);
+        state.sync.updates.iter_mut().filter(|u| u.uri == new.uri).for_each(Update::restart);
         // An edit made here moved the count and the length already.
         if old.track_count != new.track_count && new.track_count <= LENGTH_AGAIN_MAX {
             state.store.playlist_lengths.remove(&new.uri);
@@ -382,21 +326,4 @@ pub(in crate::app) fn drop_cut_sort(state: &mut AppState, uri: &str) {
             cursor.sort = None;
         }
     }
-}
-
-/// An album or artist opened, when nothing here says whether it's saved or
-/// followed: one check.
-pub(in crate::app) fn check_saved(state: &mut AppState, uri: &str) -> Option<Effect> {
-    if !["spotify:album:", "spotify:artist:", "spotify:track:"].iter().any(|kind| uri.starts_with(kind)) {
-        return None;
-    }
-    (state.library_says(uri).is_none() && state.checking.insert(uri.to_string()))
-        .then(|| Effect::CheckSaved { uri: uri.to_string() })
-}
-
-pub(in crate::app) fn request_more_tracks(state: &mut AppState) -> Vec<Effect> {
-    let Some(context) = state.nav.list().map(str::to_string) else { return vec![] };
-    let Some(list) = state.store.get_mut(&context).filter(|l| l.has_more() && !l.loading) else { return vec![] };
-    list.loading = true;
-    vec![Effect::FetchTracks { offset: list.next_offset(), context }]
 }

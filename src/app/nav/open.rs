@@ -5,11 +5,12 @@ use crate::app::nav::cursor::searching;
 use crate::app::nav::{filter, ArtistPage, LibraryMode, Overlay, Pane, Screen, TrackScreen, Under};
 use crate::app::player::transport::{play_album, play_from_view, unavailable};
 use crate::app::reducer::edits::picked_song;
-use crate::app::reducer::lists::{check_saved, drop_cut_sort, request_more_tracks, updating};
-use crate::app::reducer::search::{search_terms, send_search};
-use crate::app::reducer::{apply_action, fail, ARTIST_PAGES_CAP, RELEASE_MARGIN};
+use crate::app::reducer::lists::drop_cut_sort;
+use crate::app::reducer::search::search_terms;
+use crate::app::reducer::{apply_action, fail, ARTIST_PAGES_CAP};
 use crate::app::settings::{Row, ViewMode};
 use crate::app::store::{Cursor, Discography, Listing};
+use crate::app::sync::{check_saved, first_page, load_releases, request_more_tracks, send_search, updating};
 use crate::app::{Action, AppState, Effect};
 
 pub(in crate::app) fn activate(state: &mut AppState) -> Vec<Effect> {
@@ -186,54 +187,10 @@ pub(in crate::app) fn open_artist(state: &mut AppState, uri: Uri, keep_filter: b
     // No track list behind the page, so keys that act on a track find none.
     state.nav.screen = Screen::Artist(page);
     clamp_artist_cursor(state);
-    state.cover_asks.retain(|_, failed| !*failed);
+    state.sync.cover_asks.retain(|_, failed| !*failed);
     let mut fx = load_releases(state);
     fx.extend(check_saved(state, &uri));
     fx
-}
-
-pub(in crate::app) fn wants_more_releases(state: &AppState) -> bool {
-    let margin = RELEASE_MARGIN.max(state.nav.artist_cols as usize);
-    let Screen::Artist(page) = &state.nav.screen else { return false };
-    let page = page.with(state.store.discography(&page.uri));
-    // Name-filtered, more is read only from the last match.
-    let margin = if page.name_filter.is_empty() { margin } else { 1 };
-    page.shown().is_some_and(|list| !list.loading)
-        && !page.fully_loaded()
-        && page.selected + margin >= page.choices().len()
-}
-
-pub(in crate::app) fn more_releases(state: &mut AppState) -> Vec<Effect> {
-    if !wants_more_releases(state) {
-        return vec![];
-    }
-    next_releases(state)
-}
-
-/// A sort needs every release the filters leave room for: the next page of them,
-/// one at a time.
-pub(in crate::app) fn read_to_sort(state: &mut AppState) -> Vec<Effect> {
-    let Screen::Artist(page) = &state.nav.screen else { return vec![] };
-    let page = page.with(state.store.discography(&page.uri));
-    if page.sort.is_none() || page.fully_loaded() || page.shown().is_none_or(|list| list.loading) {
-        return vec![];
-    }
-    next_releases(state)
-}
-
-pub(in crate::app) fn next_releases(state: &mut AppState) -> Vec<Effect> {
-    let Screen::Artist(page) = &state.nav.screen else { return vec![] };
-    let data = state.store.releases.entry(page.uri.clone()).or_default();
-    // Read on from the filter's own group, so its exact total comes with this call.
-    if data.source(page.filter).is_none() {
-        if let Some(kind) = page.filter.group() {
-            data.seed_group(kind);
-        }
-    }
-    let (uri, group) = (page.uri.clone(), data.source(page.filter));
-    let list = data.shown_mut(page.filter);
-    list.loading = true;
-    vec![Effect::FetchReleases { uri, group, offset: list.items.len() as u32 }]
 }
 
 /// The name on the row the artist was opened from: the library list, a search
@@ -251,23 +208,6 @@ pub(in crate::app) fn artist_name(state: &AppState, uri: &str) -> String {
             song.and_then(|t| t.artists.first().cloned()).unwrap_or_default()
         }
     }
-}
-
-/// The shown list's first page, if missing or past its TTL: one call.
-pub(in crate::app) fn load_releases(state: &mut AppState) -> Vec<Effect> {
-    let Screen::Artist(page) = &state.nav.screen else { return vec![] };
-    let data = state.store.releases.entry(page.uri.clone()).or_default();
-    let filter = page.filter;
-    if !data.stale(filter) || data.shown(filter).is_some_and(|list| list.loading) {
-        return vec![];
-    }
-    // Wait for the first page on its way: it may hold every release.
-    if data.source(filter).is_some() && data.fetched_at().is_none() && data.releases.loading {
-        return vec![];
-    }
-    let (uri, group) = (page.uri.clone(), data.source(filter));
-    data.shown_mut(filter).loading = true;
-    vec![Effect::FetchReleases { uri, group, offset: 0 }]
 }
 
 /// `:settings`: over what's in the main panel, which Esc comes back to.
@@ -415,7 +355,7 @@ pub(in crate::app) fn play_artist_release(state: &mut AppState) -> Vec<Effect> {
         return vec![]; // already on its way
     }
     state.player.pending_album = Some((uri.clone(), back));
-    vec![Effect::FetchTracks { context: uri, offset: 0 }]
+    first_page(uri)
 }
 
 /// Switch the track list to `uri`: as held when that's fresh (instant,
@@ -443,7 +383,7 @@ pub(in crate::app) fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect
     if state.player.pending_album.as_ref().is_some_and(|(u, _)| *u == uri) {
         return check;
     }
-    let mut fx = vec![Effect::FetchTracks { context: uri, offset: 0 }];
+    let mut fx = first_page(uri);
     fx.extend(check);
     fx
 }

@@ -7,10 +7,10 @@ use crate::app::nav::filter::plain;
 use crate::app::nav::open::open_list;
 use crate::app::nav::{filter, LibraryMode, Pane, Screen};
 use crate::app::ports::Page;
-use crate::app::reducer::lists::{check_saved, edited_during_recheck};
+use crate::app::reducer::lists::edited_during_recheck;
 use crate::app::reducer::{apply_action, fail, set_notice};
-use crate::app::state::Update;
 use crate::app::store::{Listing, Paged};
+use crate::app::sync::{check_saved, Update};
 use crate::app::{lookup, model, Action, AppState, Effect};
 use std::time::Duration;
 
@@ -477,7 +477,7 @@ pub(in crate::app) fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
             state.player.back.retain(|u| *u != p.uri);
             state.store.remove(&p.uri);
             state.nav.cursors.remove(&p.uri);
-            state.updates.retain(|u| u.uri != p.uri);
+            state.sync.updates.retain(|u| u.uri != p.uri);
             state.store.playlist_lengths.remove(&p.uri);
             format!("Removed “{}”", p.name)
         }
@@ -569,7 +569,7 @@ pub(in crate::app) fn edit_list(
     if let Some(list) = state.store.get_mut(uri) {
         list.about_to_change();
     }
-    if let Some(Update { new, .. }) = state.updates.iter_mut().find(|u| u.uri == uri) {
+    if let Some(Update { new, .. }) = state.sync.updates.iter_mut().find(|u| u.uri == uri) {
         new.about_to_change();
         if !new.items.is_empty() {
             let mut list = Paged::from(std::mem::take(new));

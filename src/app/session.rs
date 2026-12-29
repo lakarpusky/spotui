@@ -8,8 +8,8 @@ use crate::app::nav::open::{open_artist, open_context};
 use crate::app::nav::{ArtistPage, LibraryMode, Pane, Screen, Under};
 use crate::app::player::transport::reload;
 use crate::app::reducer::apply_action;
-use crate::app::reducer::covers::want_cover;
 use crate::app::store::{Cursor, Listing, Paged};
+use crate::app::sync::{first_page, want_cover};
 use crate::app::{model, Action, AppState, Effect};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -266,7 +266,7 @@ pub(in crate::app) fn waiting_list(state: &mut AppState) -> Vec<Effect> {
     if state.nav.list() != Some(uri.as_str()) {
         return vec![];
     }
-    vec![Effect::FetchTracks { context: uri, offset: 0 }]
+    first_page(uri)
 }
 
 /// Put the track list's cursor back on its song, once the list is as it shows.

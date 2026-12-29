@@ -9,7 +9,8 @@ use crate::app::player::Player;
 use crate::app::session::Pending;
 use crate::app::settings::{fit_width, Prefs, Settings};
 use crate::app::store::{rows_at, with_cursor, Cursor, Listing, Paged, Rows, Store};
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::app::sync::Sync;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -23,41 +24,6 @@ pub enum WebLogin {
     InBrowser,
     /// The Client ID itself: only a restart asks for another.
     ClientRefused,
-}
-
-/// The one background job in flight. A job can take several calls.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Background {
-    PlaylistLength { uri: Uri, offset: u32, sum: Duration },
-}
-
-#[derive(Debug, Default)]
-pub struct Recheck {
-    /// The library was edited here meanwhile, so the answer may be from before.
-    pub edited: bool,
-}
-
-/// A list that changed in another app, read again page by page.
-pub struct Update {
-    pub uri: Uri,
-    pub new: Listing<Track>,
-    /// Not asked for with `:refresh`, so nothing is said.
-    pub quiet: bool,
-}
-
-/// The read of Liked Songs on its way after a push.
-pub struct LikedReading {
-    pub songs: Vec<Uri>,
-    /// The library was edited here meanwhile, so the answer may be from before.
-    pub crossed: bool,
-}
-
-impl Update {
-    /// From the first page, once the one on its way is in.
-    pub fn restart(&mut self) {
-        let loading = self.new.loading;
-        self.new = Listing { loading, outdated: loading.then_some(0), ..Listing::empty() };
-    }
 }
 
 /// How the open `:` command is being entered.
@@ -85,24 +51,13 @@ impl Typing {
 }
 
 pub struct AppState {
+    pub sync: Sync,
     pub player: Player,
     pub settings: Prefs,
     pub nav: Nav,
 
-    /// `:refresh` is asking what changed in other apps.
-    pub recheck: Option<Recheck>,
-    /// Read again in the background, the first one now.
-    pub updates: VecDeque<Update>,
-    pub background: Option<Background>,
-
     /// The query whose results are the `spotui:search` track list.
     pub search_query: Option<String>,
-    /// When the search box's query goes out: pushed back by every edit and sent
-    /// by `Tick` once typing pauses, so a query costs one call, not one per key.
-    pub search_due: Option<Instant>,
-    /// When the resting cursor's next page is asked for, and for which list
-    /// (`rest_then_page`).
-    pub page_due: Option<(Instant, u8)>,
     /// Every track list seen (`songs()` is the one on screen).
     pub store: Store,
     pub connection: Connection,
@@ -117,17 +72,6 @@ pub struct AppState {
     /// Songs keep failing though the connection looks fine.
     pub stream_failing: bool,
 
-    /// Covers on their way (false) or that failed (true): neither is asked for
-    /// again. Failures are forgotten when an artist page opens or a song starts.
-    pub cover_asks: HashMap<Uri, bool>,
-    /// The artist page's covers being fetched now; the next few wait for them.
-    pub cover_batch: HashSet<Uri>,
-    /// No new batch before this, after one that downloaded something.
-    pub cover_due: Option<Instant>,
-
-    /// Track pages asked for and not answered yet: (list, offset).
-    pub fetching: HashSet<(Uri, u32)>,
-
     pub last_error: Option<String>,
     /// What to say of each call being tried again, newest last.
     pub retrying: Vec<(u64, String)>,
@@ -139,19 +83,12 @@ pub struct AppState {
     pub changing: bool,
     /// Songs liked or unliked here: Spotify pushes them back, already applied.
     pub own_likes: HashSet<Uri>,
-    /// Songs changed elsewhere, waiting for Liked Songs to be read.
-    pub liked_pushed: Vec<Uri>,
-    pub liked_reading: Option<LikedReading>,
     /// The last change came from a paste or script: until one is typed by
     /// hand, no other of those goes out.
     pub batch: bool,
     /// A change waiting for Spotify to say whether it's in the library: an
     /// album to remove, a song to like.
     pub pending_check: Option<Edit>,
-    /// Albums whose saved check is on its way.
-    pub checking: HashSet<Uri>,
-    /// When `:refresh` last went out: it's allowed every 30 s.
-    pub refreshed_at: Option<Instant>,
     /// Quit was asked for while a library change was on its way.
     pub quitting: Option<Instant>,
     pub should_quit: bool,
@@ -166,13 +103,9 @@ impl AppState {
         Self {
             nav: Nav::new(fit_width(i32::MAX)),
             player: Player::default(),
+            sync: Sync::default(),
             settings: Prefs::default(),
-            recheck: None,
-            updates: VecDeque::new(),
-            background: None,
             search_query: None,
-            search_due: None,
-            page_due: None,
             store: Store::default(),
             connection: Connection::Online,
             start_failed: None,
@@ -180,22 +113,14 @@ impl AppState {
             web_login: WebLogin::Good,
             reconnected_at: None,
             stream_failing: false,
-            cover_asks: HashMap::new(),
-            cover_batch: HashSet::new(),
-            cover_due: None,
-            fetching: HashSet::new(),
             last_error: None,
             retrying: Vec::new(),
             error_at: Instant::now(),
             notice: None,
             changing: false,
             own_likes: HashSet::new(),
-            liked_pushed: Vec::new(),
-            liked_reading: None,
             batch: false,
             pending_check: None,
-            checking: HashSet::new(),
-            refreshed_at: None,
             quitting: None,
             should_quit: false,
             logout: false,

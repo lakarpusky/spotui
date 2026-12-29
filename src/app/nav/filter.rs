@@ -6,15 +6,14 @@
 
 use std::cmp::Ordering;
 
-use serde::{Deserialize, Serialize};
-
 use crate::app::model::{Album, Artist, Playlist, Release, ReleaseKind, Track};
 use crate::app::nav::cursor::move_library;
-use crate::app::nav::open::{load_releases, read_to_sort};
 use crate::app::nav::{ArtistPage, Pane, Screen};
 use crate::app::reducer::set_error;
 use crate::app::store::{step, Paged, Rows};
+use crate::app::sync::{load_releases, read_to_sort};
 use crate::app::{AppState, Effect};
+use serde::{Deserialize, Serialize};
 
 /// What an artist page shows (`:albums` … `:all`). Singles and EPs share
 /// Spotify's singles group.
