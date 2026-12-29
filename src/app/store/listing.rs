@@ -3,8 +3,8 @@
 use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
-use crate::app::filter::Sort;
 use crate::app::model::Track;
+use crate::app::nav::filter::Sort;
 use crate::app::ports::Page;
 
 /// What Spotify's pages of one list have brought.

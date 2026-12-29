@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::model::{RepeatMode, Uri};
+use super::model::RepeatMode;
 
 /// How the main panel lays out what it shows (`:view:…`). A track list is a
 /// list or compact (a line per song, no artist); an artist page a grid or a list.
@@ -121,12 +121,4 @@ impl Row {
         Self::TimeColumn,
         Self::CoverEra,
     ];
-}
-
-pub struct SettingsPage {
-    /// Index into `Row::ALL`.
-    pub selected: usize,
-    /// The artist page it was opened over, for Esc. A track list needs no
-    /// note: it stays loaded behind the page.
-    pub artist: Option<Uri>,
 }

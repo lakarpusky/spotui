@@ -8,11 +8,13 @@ use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
-use super::action::Effect;
-use super::model::{Album, Artist, Playlist, Release, ReleaseKind, Track};
-use super::reducer::{load_releases, move_library, read_to_sort, set_error};
-use super::state::{AppState, ArtistPage, Pane, View};
-use super::store::{step, Paged, Rows};
+use crate::app::model::{Album, Artist, Playlist, Release, ReleaseKind, Track};
+use crate::app::nav::cursor::move_library;
+use crate::app::nav::open::{load_releases, read_to_sort};
+use crate::app::nav::{ArtistPage, Pane, Screen};
+use crate::app::reducer::set_error;
+use crate::app::store::{step, Paged, Rows};
+use crate::app::{AppState, Effect};
 
 /// What an artist page shows (`:albums` … `:all`). Singles and EPs share
 /// Spotify's singles group.
@@ -117,7 +119,7 @@ impl Sort {
 }
 
 /// Any case, without a copy of each text: sorting runs on every draw.
-fn text_order(a: &str, b: &str) -> Ordering {
+pub(in crate::app) fn text_order(a: &str, b: &str) -> Ordering {
     a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase))
 }
 
@@ -280,7 +282,7 @@ pub fn apply(state: &mut AppState, cmd: Command) -> Vec<Effect> {
         Command::Name(name) => set_name(state, name),
         Command::Release(filter, name) => {
             // Off the artist page `set_release` refuses, so the name stays as is.
-            if let (Some(name), View::Artist(page)) = (name, &mut state.view) {
+            if let (Some(name), Screen::Artist(page)) = (name, &mut state.nav.screen) {
                 page.name_filter = name.to_string();
                 page.selected = 0;
             }
@@ -300,8 +302,8 @@ pub fn reset(page: &mut ArtistPage) {
 }
 
 /// Only on the artist page itself, not on a release opened from it.
-fn set_release(state: &mut AppState, filter: ReleaseFilter) -> Vec<Effect> {
-    let View::Artist(page) = &mut state.view else {
+pub(in crate::app) fn set_release(state: &mut AppState, filter: ReleaseFilter) -> Vec<Effect> {
+    let Screen::Artist(page) = &mut state.nav.screen else {
         set_error(state, "Filters work on an artist page.".into());
         return vec![];
     };
@@ -317,23 +319,23 @@ fn set_release(state: &mut AppState, filter: ReleaseFilter) -> Vec<Effect> {
 
 /// The focused panel's list by name. No call: more is read only when ↓ asks
 /// at the last match.
-fn set_name(state: &mut AppState, name: &str) -> Vec<Effect> {
-    match state.focus {
+pub(in crate::app) fn set_name(state: &mut AppState, name: &str) -> Vec<Effect> {
+    match state.nav.focus {
         Pane::Library => {
-            state.lib_filters[state.lib_mode.index()] = name.to_string();
+            state.nav.lib_filters[state.nav.lib_mode.index()] = name.to_string();
             move_library(state, 0);
         }
-        Pane::Tracks => match &mut state.view {
-            View::Artist(page) => {
+        Pane::Tracks => match &mut state.nav.screen {
+            Screen::Artist(page) => {
                 page.name_filter = name.to_string();
                 page.selected = 0;
             }
-            View::Tracks => {
-                state.tracks_filter = name.to_string();
+            Screen::Tracks(_) => {
+                state.nav.set_list_filter(name.to_string());
                 let to = state.rows().moved(name, 0);
                 state.select_song(to);
             }
-            View::Settings(_) => set_error(state, "There's nothing to filter on this page.".into()),
+            Screen::Settings { .. } => set_error(state, "There's nothing to filter on this page.".into()),
         },
     }
     vec![]

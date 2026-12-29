@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use super::lookup::{Listed, Lookup};
 use super::model::{Album, Artist, Connection, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri};
+use super::nav::{LibraryMode, Pane};
 use super::ports::{LengthPage, LikedNow, Page, SearchPage};
-use super::state::{LibraryMode, Pane};
 
 #[derive(Debug)]
 pub enum Action {

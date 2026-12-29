@@ -8,9 +8,10 @@ use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::model::{Connection, Cover, Loadable, Release, RepeatMode, SearchCategory, SearchResults, Uri};
+use crate::app::nav::{ArtistPage, LibraryMode, Overlay, Pane, Screen, Under};
 use crate::app::ports::PortError;
-use crate::app::settings::{fit_width, library_max, CoverEra, Row, SettingsPage, ViewMode, TWO_PANES};
-use crate::app::state::{ArtistPage, LibraryMode, Overlay, Pane, View, WebLogin};
+use crate::app::settings::{fit_width, library_max, CoverEra, Row, ViewMode, TWO_PANES};
+use crate::app::state::WebLogin;
 use crate::app::store::Search;
 use crate::app::store::{Listing, Rows};
 use crate::app::AppState;
@@ -28,17 +29,17 @@ pub fn draw(f: &mut Frame, state: &AppState, view: &mut Viewports) {
     let area = f.area();
     let list_area = panes(f, area, state, view);
 
-    match &state.overlay {
+    match &state.nav.overlay {
         Overlay::Search { .. } => search_overlay(f, area, state, &mut view.search),
         // Over the bottom border, so it takes no row of its own.
         Overlay::Command { input } => {
             command_line(f, Rect { y: area.bottom().saturating_sub(1), height: 1.min(area.height), ..area }, input)
         }
-        Overlay::None if state.keys_open => key_panel(f, list_area, state),
+        Overlay::None if state.nav.keys_open => key_panel(f, list_area, state),
         Overlay::None => {}
     }
     // Drawn last so it floats over the list and any overlay.
-    if let Some((_, prompt)) = &state.confirm {
+    if let Some((_, prompt)) = &state.nav.confirm {
         // Over anything else: Enter mustn't confirm what isn't on screen.
         toast(f, list_area, "⚠", prompt, theme::amber());
     } else if let Some(msg) =
@@ -89,7 +90,7 @@ fn panes(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> R
     // With one pane nothing limits the saved width, so settings shows it.
     view.library_max = if view.one_pane { fit_width(i32::MAX) } else { library_max(area.width) };
     if view.one_pane {
-        return match state.focus {
+        return match state.nav.focus {
             Pane::Library => library_pane(f, area, state, &mut view.library, &mut view.hits, Some(&mut view.covers)),
             Pane::Tracks => tracks_pane(f, area, state, view),
         };
@@ -192,13 +193,13 @@ fn list_switcher(mode: LibraryMode, width: usize) -> Line<'static> {
 /// The library item the main panel belongs to: where the Esc trail started,
 /// else what's on screen.
 fn open_item(state: &AppState) -> Option<&str> {
-    if let Some(root) = state.back.first() {
+    if let Some(root) = state.nav.back.first() {
         return Some(root);
     }
-    match &state.view {
-        View::Artist(page) => Some(&page.uri),
-        View::Settings(SettingsPage { artist: Some(uri), .. }) => Some(uri),
-        View::Tracks | View::Settings(_) => state.active_context.as_deref(),
+    match &state.nav.screen {
+        Screen::Artist(page) => Some(&page.uri),
+        Screen::Settings { under: Under::Artist(uri), .. } => Some(uri),
+        Screen::Tracks(_) | Screen::Settings { .. } => state.nav.list(),
     }
 }
 
@@ -223,9 +224,9 @@ fn library_pane(
     hits: &mut [Option<Vec<usize>>],
     player: Option<&mut Covers>,
 ) -> Rect {
-    let focused = state.focus == Pane::Library;
-    let filter = state.lib_filter();
-    let mut title = format!("[1] {}", state.lib_mode.label().to_uppercase());
+    let focused = state.nav.focus == Pane::Library;
+    let filter = state.nav.lib_filter();
+    let mut title = format!("[1] {}", state.nav.lib_mode.label().to_uppercase());
     if !filter.is_empty() {
         title.push_str(&format!(" · “{filter}”"));
     }
@@ -242,7 +243,7 @@ fn library_pane(
         now_playing_bar(f, parts[1], state, covers);
     }
     let above = Rect { height: inner.height, ..above };
-    let hint = list_switcher(state.lib_mode, inner.width as usize);
+    let hint = list_switcher(state.nav.lib_mode, inner.width as usize);
 
     // Hint, separator, then the scrolling list, level with the tracks' where
     // they have column names. A very low terminal has no room for them all.
@@ -256,7 +257,7 @@ fn library_pane(
 
     let open = open_item(state);
     let row_h = 3usize;
-    let loading = match state.lib_mode {
+    let loading = match state.nav.lib_mode {
         LibraryMode::Albums => state.store.albums.loading,
         LibraryMode::Playlists => state.store.playlists.loading,
         LibraryMode::Artists => state.store.artists.loading,
@@ -267,7 +268,7 @@ fn library_pane(
     let divider = || Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider()));
     let fit = |text: &str| truncate(text, list_area.width as usize);
     // The rows the filter keeps, and where the cursor sits among them.
-    fn rows<T: crate::app::filter::Named>(
+    fn rows<T: crate::app::nav::filter::Named>(
         list: Rows<'_, T>,
         filter: &str,
         offset: &mut usize,
@@ -280,7 +281,7 @@ fn library_pane(
         hits.iter().skip(start).take(visible + 1).map(|&i| (i, i == list.selected)).collect()
     }
     let mut lines = Vec::new();
-    let (has_more, empty) = match state.lib_mode {
+    let (has_more, empty) = match state.nav.lib_mode {
         LibraryMode::Albums => {
             for (i, sel) in rows(state.albums(), filter, &mut offsets[2], visible_rows, &mut hits[2]) {
                 let a = &state.store.albums.items[i];
@@ -354,18 +355,18 @@ fn nothing_in<T>(list: &Listing<T>, none: &'static str) -> Option<&'static str> 
 }
 
 fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> Rect {
-    let focused = state.focus == Pane::Tracks;
-    let title = match &state.view {
-        View::Artist(page) => format!("[2] {}", artist_title(state, page)),
-        View::Settings(_) => "[2] SETTINGS".into(),
-        View::Tracks => {
+    let focused = state.nav.focus == Pane::Tracks;
+    let title = match &state.nav.screen {
+        Screen::Artist(page) => format!("[2] {}", artist_title(state, page)),
+        Screen::Settings { .. } => "[2] SETTINGS".into(),
+        Screen::Tracks(_) => {
             let songs = state.songs();
             let total = songs.total.max(songs.items.len() as u32);
             let loading = if songs.loading { " · loading…" } else { "" };
-            let mut filter = if state.tracks_filter.is_empty() {
+            let mut filter = if state.nav.list_filter().is_empty() {
                 String::new()
             } else {
-                format!(" · “{}”", state.tracks_filter)
+                format!(" · “{}”", state.nav.list_filter())
             };
             if let Some(sort) = state.track_cursor().sort {
                 filter.push_str(&format!(" · {}", sort_label(sort)));
@@ -392,10 +393,10 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
     let list_area = parts[0];
     let np_area = parts[1];
 
-    match &state.view {
-        View::Artist(page) => artist_page(f, list_area, state, page, view),
-        View::Tracks => track_list(f, list_area, state, &mut view.tracks, &mut view.hits[3]),
-        View::Settings(page) => settings_page(f, list_area, state, page, view.covers.images()),
+    match &state.nav.screen {
+        Screen::Artist(page) => artist_page(f, list_area, state, page, view),
+        Screen::Tracks(_) => track_list(f, list_area, state, &mut view.tracks, &mut view.hits[3]),
+        Screen::Settings { selected, .. } => settings_page(f, list_area, state, *selected, view.covers.images()),
     }
     now_playing_bar(f, np_area, state, &mut view.covers);
     list_area
@@ -404,7 +405,7 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
 /// Settings in groups, a line each: the name with every choice (the current one
 /// green). The cursor lights its texts, without a ground. Below, what the
 /// picked option is for.
-fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPage, images: bool) {
+fn settings_page(f: &mut Frame, area: Rect, state: &AppState, picked: usize, images: bool) {
     const NAME_W: usize = 17;
     let choice = |text: &'static str, on: bool| Span::styled(text, if on { theme::green() } else { theme::dim() });
     let dot = || Span::styled(" · ", theme::dim());
@@ -474,7 +475,7 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
                 ("Covers", eras)
             }
         };
-        let cursor = state.focus == Pane::Tracks && i == page.selected;
+        let cursor = state.nav.focus == Pane::Tracks && i == picked;
         let text = if cursor { theme::white().fg(theme::colors().row_fg) } else { theme::white() };
         let mut spans = vec![Span::styled(cell(name, NAME_W), text)];
         let mut value = value;
@@ -492,7 +493,7 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
         spans.extend(value);
         lines.push(Line::from(spans));
     }
-    let about = match Row::ALL[page.selected] {
+    let about = match Row::ALL[picked] {
         Row::Shuffle => "Play songs in random order",
         Row::Repeat => "Play a song or a list again when it ends",
         Row::LibraryWidth => "How wide the left panel is",
@@ -518,14 +519,14 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
 
 /// The track list, with its column names in a full-width window.
 fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usize, kept: &mut Option<Vec<usize>>) {
-    let focused = state.focus == Pane::Tracks;
+    let focused = state.nav.focus == Pane::Tracks;
     let with_artist = state.track_view != ViewMode::Compact;
     let row_h = if with_artist { 2 } else { 1 };
     // The names and their rule: in a smaller window both go,
     // and the songs take their rows.
     let head: u16 = if f.area().width >= FULL_COLS { 2 } else { 0 };
     let visible = (list_area.height.saturating_sub(head) as usize / row_h).max(1);
-    let filter = state.tracks_filter.as_str();
+    let filter = state.nav.list_filter();
     let songs = state.songs();
     let selected = state.track_cursor().selected;
     let hits = kept.get_or_insert_with(|| state.rows().matching(filter));
@@ -630,7 +631,7 @@ fn grid_cols(width: usize) -> usize {
 /// Reports its column count, which the reducer's up/down needs.
 fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, view: &mut Viewports) {
     let page = page.with(state.store.discography(&page.uri));
-    let focused = state.focus == Pane::Tracks;
+    let focused = state.nav.focus == Pane::Tracks;
     let playing = state.playback.track.as_ref();
     let w = area.width as usize;
     // As a list: the same cards, one per row, at full width.
@@ -856,15 +857,15 @@ fn key_hint(key: &'static str, desc: &'static str) -> [Span<'static>; 4] {
 
 /// The legend's keys: (key, action).
 fn legend_keys(state: &AppState) -> Vec<(&'static str, &'static str)> {
-    let on_artist = state.focus == Pane::Tracks && matches!(state.view, View::Artist(_));
-    let playing_shown = matches!(state.view, View::Tracks)
-        && state.active_context.is_some()
-        && state.active_context == state.playing_context;
+    let on_artist = state.nav.focus == Pane::Tracks && matches!(state.nav.screen, Screen::Artist(_));
+    let playing_shown = matches!(state.nav.screen, Screen::Tracks(_))
+        && state.nav.list().is_some()
+        && state.nav.list() == state.playing_context.as_deref();
 
-    let on_settings = state.focus == Pane::Tracks && matches!(state.view, View::Settings(_));
+    let on_settings = state.nav.focus == Pane::Tracks && matches!(state.nav.screen, Screen::Settings { .. });
 
     let mut keys = Vec::new();
-    if !state.back.is_empty() || matches!(state.view, View::Settings(_)) {
+    if !state.nav.back.is_empty() || matches!(state.nav.screen, Screen::Settings { .. }) {
         keys.push(("Esc", "Back"));
     }
     if state.playing_context.is_some() && !playing_shown {
@@ -880,7 +881,7 @@ fn legend_keys(state: &AppState) -> Vec<(&'static str, &'static str)> {
     keys.extend([("␣", "Pause"), ("n/p", "Skip"), ("s", "Shuffle"), ("r", "Repeat"), ("+/-", "Volume")]);
     // Resize's place goes to Reconnect while that can help.
     // With one pane there's nothing to resize, and switching is what's needed.
-    let resize = if state.one_pane { ("1/2", "Panel") } else { ("</>", "Resize") };
+    let resize = if state.nav.one_pane { ("1/2", "Panel") } else { ("</>", "Resize") };
     keys.push(if state.can_reconnect() { ("R", "Reconnect") } else { resize });
     keys.extend([("/", "Search"), (":", "Commands")]);
     keys
@@ -911,7 +912,7 @@ fn key_panel(f: &mut Frame, area: Rect, state: &AppState) {
 }
 
 fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usize) {
-    let Overlay::Search { query, category, selected } = &state.overlay else {
+    let Overlay::Search { query, category, selected } = &state.nav.overlay else {
         return;
     };
     let Search { results, total, fetched, loading_more } = &state.store.search;

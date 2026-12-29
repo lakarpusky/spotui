@@ -7,27 +7,27 @@ use unicode_width::UnicodeWidthStr;
 
 use super::text::{fmt_length, plural, truncate};
 use super::theme;
-use crate::app::filter::{ReleaseFilter, Sort, SortBy};
 use crate::app::model::{Playback, Playlist, Release, ReleaseKind, RepeatMode};
-use crate::app::state::ArtistShown;
+use crate::app::nav::filter::{ReleaseFilter, Sort, SortBy};
+use crate::app::nav::ArtistShown;
 use crate::app::AppState;
 
 /// Where the list sits in the trail: "Artist › Album" when opened from an
 /// artist page, otherwise the list's name, or "TRACKS".
 pub fn list_name(state: &AppState) -> String {
-    if state.active_context.as_deref() == Some("spotui:search") {
+    if state.nav.list() == Some("spotui:search") {
         return match &state.search_query {
             Some(q) => format!("SEARCH RESULTS · “{q}”"),
             None => "SEARCH RESULTS".into(),
         };
     }
-    let ctx = state.active_context.as_deref();
+    let ctx = state.nav.list();
     // ✓ on a saved album, as on a followed artist's page.
     let mark = match ctx {
         Some(c) if c.starts_with("spotify:album:") && state.in_library(c) => " ✓",
         _ => "",
     };
-    let Some(page) = state.back.last().and_then(|a| state.artist_pages.get(a)) else {
+    let Some(page) = state.nav.back.last().and_then(|a| state.nav.pages.get(a)) else {
         let name = ctx.and_then(|c| state.context_name(c)).unwrap_or_else(|| "TRACKS".into());
         return format!("{name}{mark}");
     };

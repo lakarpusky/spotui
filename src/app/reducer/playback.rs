@@ -1,6 +1,15 @@
-use super::*;
+use crate::app::model::{Connection, RepeatMode, Track, Uri};
+use crate::app::nav::open::park_view;
+use crate::app::nav::{Pane, Screen};
+use crate::app::reducer::covers::want_cover;
+use crate::app::reducer::lists::{check_saved, drop_cut_sort};
+use crate::app::reducer::set_error;
+use crate::app::state::Deck;
+use crate::app::store::{Cursor, Listing, Paged};
+use crate::app::{AppState, Effect};
+use std::time::{Duration, Instant};
 
-pub(super) fn start_track(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
+pub(in crate::app) fn start_track(state: &mut AppState, context: Uri, t: Track) -> Vec<Effect> {
     state.playback.track = Some(t.clone());
     state.pending.held = false;
     state.retried = false;
@@ -30,7 +39,7 @@ pub(super) fn start_track(state: &mut AppState, context: Uri, t: Track) -> Vec<E
 /// The stream dropped or came back. While it's down the progress bar holds
 /// still; once it's back the track reloads where it stopped, because the new
 /// connection has nothing loaded.
-pub(super) fn connection_changed(state: &mut AppState, c: Connection) -> Vec<Effect> {
+pub(in crate::app) fn connection_changed(state: &mut AppState, c: Connection) -> Vec<Effect> {
     let was_online = state.connection == Connection::Online;
     if was_online && c != Connection::Online {
         // Their pushes may be lost with it.
@@ -54,7 +63,7 @@ pub(super) fn connection_changed(state: &mut AppState, c: Connection) -> Vec<Eff
 }
 
 /// Load the current song again where it was, playing or paused.
-pub(super) fn reload(state: &mut AppState, track: Uri) -> Vec<Effect> {
+pub(in crate::app) fn reload(state: &mut AppState, track: Uri) -> Vec<Effect> {
     state.deck = Deck::Loading;
     state.last_sync = Instant::now();
     vec![Effect::Play {
@@ -68,15 +77,15 @@ pub(super) fn reload(state: &mut AppState, track: Uri) -> Vec<Effect> {
 /// Show the list that's playing with the cursor on the current song: the copy
 /// in memory, or rebuilt from the play queue (search results aren't cached).
 /// No calls either way.
-pub(super) fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     let Some(ctx) = state.playing_context.clone() else { return vec![] };
-    state.focus = Pane::Tracks;
-    if matches!(state.view, View::Settings(_)) {
-        state.view = View::Tracks; // the list behind it may be the one playing
+    state.nav.focus = Pane::Tracks;
+    if matches!(state.nav.screen, Screen::Settings { .. }) {
+        park_view(state); // the list behind it may be the one playing
     }
     let playing = state.playback.track.as_ref().map(|t| t.uri.clone());
     let is_playing = |t: &Track| Some(&t.uri) == playing.as_ref();
-    let on_screen = matches!(state.view, View::Tracks) && state.active_context.as_deref() == Some(ctx.as_str());
+    let on_screen = matches!(state.nav.screen, Screen::Tracks(_)) && state.nav.list() == Some(ctx.as_str());
     if !on_screen {
         park_view(state);
         // The list held follows edits, the queue doesn't. Read as far as the
@@ -89,15 +98,13 @@ pub(super) fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
             state.store.show(&ctx);
         } else {
             state.store.put(&ctx, state.play_queue.copy());
-            state.cursors.insert(ctx.clone(), Cursor { selected: 0, sort: state.play_queue.sort });
+            state.nav.cursors.insert(ctx.clone(), Cursor { selected: 0, sort: state.play_queue.sort });
         }
-        state.active_context = Some(ctx);
     }
     // Also when on screen: it may have been opened another way since.
-    state.back = state.playing_back.clone();
+    state.nav.back = state.playing_back.clone();
     // The playing song must show, if it's still in the list.
-    state.tracks_filter.clear();
-    state.go_to_song = None;
+    state.nav.show_list(ctx.clone());
     // The list on screen may have changed since: then the first copy will do.
     let at = state.play_queue.selected;
     let found = if state.songs().items.get(at).is_some_and(is_playing) {
@@ -108,13 +115,12 @@ pub(super) fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     if let Some(i) = found {
         state.select_song(i);
     }
-    let ctx = state.active_context.clone().unwrap_or_default();
     check_saved(state, &ctx).into_iter().collect()
 }
 
 /// Marked in the queue, so it's passed over from now on. Not a failed
 /// connection, so it doesn't count towards stopping.
-pub(super) fn song_unavailable(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+pub(in crate::app) fn song_unavailable(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     let playing = state.playback.track.iter_mut();
     playing.chain(&mut state.play_queue.items).filter(|t| t.uri == uri).for_each(|t| t.playable = false);
     state.queue = upcoming(state, 10);
@@ -130,27 +136,27 @@ pub(super) fn song_unavailable(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     advance(state)
 }
 
-pub(super) fn unavailable(t: &Track) -> String {
+pub(in crate::app) fn unavailable(t: &Track) -> String {
     format!("“{}” isn't available on Spotify, so it can't play.", t.title)
 }
 
 /// Play the list on screen from its cursor: it becomes the play queue.
-pub(super) fn play_from_view(state: &mut AppState, context: Uri) -> Vec<Effect> {
+pub(in crate::app) fn play_from_view(state: &mut AppState, context: Uri) -> Vec<Effect> {
     // Only an order on screen is played: not one still waiting for the list.
     let rows = state.rows();
     let list = Paged { list: rows.list.copy(), selected: rows.selected, sort: rows.sorted() };
-    let back = state.back.clone();
+    let back = state.nav.back.clone();
     play_list(state, context, list, back)
 }
 
 /// An album from an artist page, from track 1, with it as the queue. Kept in
 /// the store, so playing it again costs nothing.
-pub(super) fn play_album(state: &mut AppState, album: Uri, list: Paged<Track>, back: Vec<Uri>) -> Vec<Effect> {
+pub(in crate::app) fn play_album(state: &mut AppState, album: Uri, list: Paged<Track>, back: Vec<Uri>) -> Vec<Effect> {
     // From track 1, whatever order it was last seen in.
     let list = Paged { selected: 0, sort: None, ..list };
     // Its cursor stays if it's the one on screen.
-    if state.active_context.as_ref() != Some(&album) {
-        state.cursors.remove(&album);
+    if state.nav.list() != Some(album.as_str()) {
+        state.nav.cursors.remove(&album);
     }
     state.store.put(&album, list.copy());
     play_list(state, album, list, back)
@@ -158,7 +164,7 @@ pub(super) fn play_album(state: &mut AppState, album: Uri, list: Paged<Track>, b
 
 /// Play `list` (from `context`) from its cursor, as the play queue; `back` is
 /// the Esc trail `g` returns with.
-pub(super) fn play_list(state: &mut AppState, context: Uri, list: Paged<Track>, back: Vec<Uri>) -> Vec<Effect> {
+pub(in crate::app) fn play_list(state: &mut AppState, context: Uri, list: Paged<Track>, back: Vec<Uri>) -> Vec<Effect> {
     let at = list.selected;
     if at >= list.items.len() {
         return vec![];
@@ -176,7 +182,7 @@ pub(super) fn play_list(state: &mut AppState, context: Uri, list: Paged<Track>, 
     play_at(state, context, at)
 }
 
-pub(super) fn play_at(state: &mut AppState, context: Uri, at: usize) -> Vec<Effect> {
+pub(in crate::app) fn play_at(state: &mut AppState, context: Uri, at: usize) -> Vec<Effect> {
     let Some(t) = state.play_queue.items.get(at).cloned() else { return vec![] };
     state.play_queue.selected = at;
     // A page still on its way for `n` mustn't move on from here.
@@ -188,7 +194,7 @@ pub(super) fn play_at(state: &mut AppState, context: Uri, at: usize) -> Vec<Effe
 /// shuffling, and the start of the list again on repeat-all once the whole
 /// list has played. Repeat-one isn't spelled out here (↻¹ shows it), so
 /// "Next:" names the song `n` moves to.
-pub(super) fn upcoming(state: &AppState, n: usize) -> Vec<Track> {
+pub(in crate::app) fn upcoming(state: &AppState, n: usize) -> Vec<Track> {
     let len = state.play_queue.items.len();
     let songs = |turns: std::ops::Range<usize>, n| -> Vec<Track> {
         turns.filter_map(|turn| song_at(state, turn)).filter(|t| t.playable).take(n).cloned().collect()
@@ -201,7 +207,7 @@ pub(super) fn upcoming(state: &AppState, n: usize) -> Vec<Track> {
 }
 
 /// Shuffle the play queue, the current track first.
-pub(super) fn rebuild_shuffle_order(state: &mut AppState) {
+pub(in crate::app) fn rebuild_shuffle_order(state: &mut AppState) {
     let len = state.play_queue.items.len();
     let mut order: Vec<usize> = (0..len).collect();
     state.rng.shuffle(&mut order);
@@ -214,7 +220,7 @@ pub(super) fn rebuild_shuffle_order(state: &mut AppState) {
 
 /// Tracks from `from` on joined the queue: each goes to a random place among
 /// the songs still to come, so what played (Previous) stays as it was.
-pub(super) fn extend_shuffle_order(state: &mut AppState, from: usize) {
+pub(in crate::app) fn extend_shuffle_order(state: &mut AppState, from: usize) {
     if state.shuffle_order.is_empty() {
         return rebuild_shuffle_order(state);
     }
@@ -226,12 +232,12 @@ pub(super) fn extend_shuffle_order(state: &mut AppState, from: usize) {
 }
 
 /// Repeat-all starts the list over after its last song, once all of it is here.
-pub(super) fn goes_round(state: &AppState) -> bool {
+pub(in crate::app) fn goes_round(state: &AppState) -> bool {
     state.playback.repeat == RepeatMode::Context && !state.play_queue.has_more()
 }
 
 /// The queue index of the `turn`th song to play: shuffle has its own order.
-pub(super) fn queue_index(state: &AppState, turn: usize) -> Option<usize> {
+pub(in crate::app) fn queue_index(state: &AppState, turn: usize) -> Option<usize> {
     if state.playback.shuffle {
         return state.shuffle_order.get(turn).copied();
     }
@@ -241,13 +247,13 @@ pub(super) fn queue_index(state: &AppState, turn: usize) -> Option<usize> {
     (turn < state.play_queue.items.len()).then_some(turn)
 }
 
-pub(super) fn song_at(state: &AppState, turn: usize) -> Option<&Track> {
+pub(in crate::app) fn song_at(state: &AppState, turn: usize) -> Option<&Track> {
     state.play_queue.items.get(queue_index(state, turn)?)
 }
 
 /// The current song's turn. By place, not by song: a list can hold the same
 /// one twice.
-pub(super) fn turn_now(state: &AppState) -> usize {
+pub(in crate::app) fn turn_now(state: &AppState) -> usize {
     if state.playback.shuffle {
         return state.shuffle_cursor;
     }
@@ -257,7 +263,7 @@ pub(super) fn turn_now(state: &AppState) -> usize {
 
 /// The turn of the nearest song that can play, going `step` (1 or -1) at a
 /// time. None at either end, or if more has to be read.
-pub(super) fn turn_at(state: &AppState, step: i32) -> Option<usize> {
+pub(in crate::app) fn turn_at(state: &AppState, step: i32) -> Option<usize> {
     let mut turn = turn_now(state);
     // Once round at most, back to the current one.
     for _ in 0..state.play_queue.items.len() {
@@ -277,7 +283,7 @@ pub(super) fn turn_at(state: &AppState, step: i32) -> Option<usize> {
 
 /// What plays next, made ready. Never a page of the list: that waits until
 /// it's needed.
-pub(super) fn preload_next(state: &AppState) -> Vec<Effect> {
+pub(in crate::app) fn preload_next(state: &AppState) -> Vec<Effect> {
     // Repeat-one needs nothing: the player still holds the song.
     if state.playback.repeat == RepeatMode::Track {
         return vec![];
@@ -286,7 +292,7 @@ pub(super) fn preload_next(state: &AppState) -> Vec<Effect> {
     track.map(|t| Effect::Preload { track: t.uri.clone() }).into_iter().collect()
 }
 
-pub(super) fn play_turn(state: &mut AppState, context: Uri, turn: usize) -> Vec<Effect> {
+pub(in crate::app) fn play_turn(state: &mut AppState, context: Uri, turn: usize) -> Vec<Effect> {
     let Some(at) = queue_index(state, turn) else { return vec![] };
     if state.playback.shuffle {
         state.shuffle_cursor = turn;
@@ -297,7 +303,7 @@ pub(super) fn play_turn(state: &mut AppState, context: Uri, turn: usize) -> Vec<
 /// Manual skip (n / p keys). Previous always goes to the prior track (in shuffle
 /// order while shuffling), and does nothing on the first one. May request more
 /// tracks when crossing a page boundary.
-pub(super) fn skip(state: &mut AppState, delta: i32) -> Vec<Effect> {
+pub(in crate::app) fn skip(state: &mut AppState, delta: i32) -> Vec<Effect> {
     match (state.playing_context.clone(), turn_at(state, delta)) {
         (Some(ctx), Some(turn)) => play_turn(state, ctx, turn),
         (Some(ctx), None) if delta > 0 && state.play_queue.has_more() && !state.play_queue.loading => {
@@ -311,7 +317,7 @@ pub(super) fn skip(state: &mut AppState, delta: i32) -> Vec<Effect> {
 
 /// Fired when the player finishes a track: advance per repeat mode, or stop at
 /// the end of the list. Requests the next page when the loaded list is exhausted.
-pub(super) fn advance(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn advance(state: &mut AppState) -> Vec<Effect> {
     let Some(ctx) = state.playing_context.clone() else { return vec![] };
     if state.playback.repeat == RepeatMode::Track {
         if let Some(t) = state.playback.track.clone().filter(|t| t.playable) {
@@ -323,7 +329,7 @@ pub(super) fn advance(state: &mut AppState) -> Vec<Effect> {
 
 /// The song after this one, whatever the repeat mode says about this one: the
 /// next page first if it isn't here yet.
-pub(super) fn next_in_queue(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn next_in_queue(state: &mut AppState) -> Vec<Effect> {
     let Some(ctx) = state.playing_context.clone() else { return vec![] };
     if let Some(turn) = turn_at(state, 1) {
         return play_turn(state, ctx, turn);

@@ -1,12 +1,24 @@
-use super::*;
+use crate::app::model::Connection;
+use crate::app::nav::filter::{Sort, SortBy};
+use crate::app::nav::open::{change_setting, go_command, load_releases, open_settings, read_to_sort};
+use crate::app::nav::{filter, LibraryMode, Overlay, Pane, Screen};
+use crate::app::reducer::edits::{
+    add_command, change_refused, library_command, remove_command, send_change, CHANGES, STILL_CHANGING,
+};
+use crate::app::reducer::lists::{request_more_tracks, updating};
+use crate::app::reducer::{apply_action, fail, quit, set_error, set_notice};
+use crate::app::settings::{Row, ViewMode};
+use crate::app::state::{Recheck, Typing};
+use crate::app::{model, Action, AppState, Effect};
+use std::time::{Duration, Instant};
 
-pub(super) fn submit_command(state: &mut AppState) -> Vec<Effect> {
-    let Overlay::Command { input } = &state.overlay else {
+pub(in crate::app) fn submit_command(state: &mut AppState) -> Vec<Effect> {
+    let Overlay::Command { input } = &state.nav.overlay else {
         return vec![];
     };
     let line = input.trim().to_string();
-    state.overlay = Overlay::None;
-    let confirmed = state.confirm.take().map(|(uri, _)| uri);
+    state.nav.overlay = Overlay::None;
+    let confirmed = state.nav.confirm.take().map(|(uri, _)| uri);
     if let Some(cmd) = filter::parse(&line) {
         return match cmd {
             Ok(cmd) => filter::apply(state, cmd),
@@ -64,10 +76,10 @@ pub(super) fn submit_command(state: &mut AppState) -> Vec<Effect> {
         }
         "remove" => {
             let fx = remove_command(state, &parts[1..].join(" "), confirmed);
-            if state.confirm.is_some() {
+            if state.nav.confirm.is_some() {
                 // Enter is judged alone, so confirming a pasted name works.
-                state.typing = Typing::default();
-                state.overlay = Overlay::Command { input: line };
+                state.nav.typing = Typing::default();
+                state.nav.overlay = Overlay::Command { input: line };
             }
             fx
         }
@@ -96,31 +108,31 @@ pub(super) fn submit_command(state: &mut AppState) -> Vec<Effect> {
 
 /// `:view:list` / `:view:compact` on a track list, `:view:grid` / `:view:list`
 /// on an artist page.
-fn view_command(state: &mut AppState, line: &str) -> Vec<Effect> {
+pub(in crate::app) fn view_command(state: &mut AppState, line: &str) -> Vec<Effect> {
     let view = match line.strip_prefix("view:") {
         Some("grid") => ViewMode::Grid,
         Some("list") => ViewMode::List,
         Some("compact") => ViewMode::Compact,
         _ => return fail(state, "Usage: :view:list, :view:grid or :view:compact"),
     };
-    match (&state.view, view) {
-        (View::Tracks, ViewMode::List | ViewMode::Compact) => state.track_view = view,
-        (View::Artist(_), ViewMode::List | ViewMode::Grid) => state.artist_view = view,
+    match (&state.nav.screen, view) {
+        (Screen::Tracks(_), ViewMode::List | ViewMode::Compact) => state.track_view = view,
+        (Screen::Artist(_), ViewMode::List | ViewMode::Grid) => state.artist_view = view,
         (_, ViewMode::Grid) => return fail(state, ":view:grid is only available on an artist page."),
         (_, ViewMode::Compact) => return fail(state, ":view:compact is only available inside a playlist or album."),
-        (View::Settings(_), ViewMode::List) => return fail(state, "The settings have no list view."),
+        (Screen::Settings { .. }, ViewMode::List) => return fail(state, "The settings have no list view."),
     }
     vec![]
 }
 
 /// `:col:album` / `:col:time`: hide that column of the track list, or show it.
-fn column_command(state: &mut AppState, line: &str) -> Vec<Effect> {
+pub(in crate::app) fn column_command(state: &mut AppState, line: &str) -> Vec<Effect> {
     let row = match line.strip_prefix("col:") {
         Some("album") => Row::AlbumColumn,
         Some("time") => Row::TimeColumn,
         _ => return fail(state, "Usage: :col:album or :col:time"),
     };
-    if !matches!(state.view, View::Tracks) {
+    if !matches!(state.nav.screen, Screen::Tracks(_)) {
         return fail(state, ":col is only available inside a playlist or album.");
     }
     change_setting(state, row, 1)
@@ -131,11 +143,11 @@ fn column_command(state: &mut AppState, line: &str) -> Vec<Effect> {
 /// again turns it around. `:sort` alone gives the usual order back. The cursor
 /// goes to the top. What's only partly here is read to its end first, and shows
 /// sorted once it is.
-fn sort_command(state: &mut AppState, line: &str) -> Vec<Effect> {
-    let now = match &state.view {
-        View::Artist(page) => page.sort,
-        View::Tracks => state.track_cursor().sort,
-        View::Settings(_) => None,
+pub(in crate::app) fn sort_command(state: &mut AppState, line: &str) -> Vec<Effect> {
+    let now = match &state.nav.screen {
+        Screen::Artist(page) => page.sort,
+        Screen::Tracks(_) => state.track_cursor().sort,
+        Screen::Settings { .. } => None,
     };
     let sort = line.strip_prefix("sort:").and_then(|words| Sort::parse(words, now));
     if sort.is_none() && line != "sort" {
@@ -143,29 +155,29 @@ fn sort_command(state: &mut AppState, line: &str) -> Vec<Effect> {
         return fail(state, usage);
     }
     let by = sort.map(|s| s.by);
-    match state.view {
-        View::Artist(_) if matches!(by, Some(SortBy::Album | SortBy::Artist | SortBy::Time)) => {
+    match state.nav.screen {
+        Screen::Artist(_) if matches!(by, Some(SortBy::Album | SortBy::Artist | SortBy::Time)) => {
             fail(state, "An artist page sorts by title or year.")
         }
-        View::Artist(_) => sort_releases(state, sort),
-        View::Tracks if by == Some(SortBy::Year) => fail(state, ":sort:year is only available on an artist page."),
-        View::Tracks if sortable(state) => sort_songs(state, sort),
-        View::Tracks | View::Settings(_) => {
+        Screen::Artist(_) => sort_releases(state, sort),
+        Screen::Tracks(_) if by == Some(SortBy::Year) => fail(state, ":sort:year is only available on an artist page."),
+        Screen::Tracks(_) if sortable(state) => sort_songs(state, sort),
+        Screen::Tracks(_) | Screen::Settings { .. } => {
             fail(state, ":sort is only available inside a playlist, an album, Liked Songs or an artist page.")
         }
     }
 }
 
 /// A playlist, an album or Liked Songs; not search results.
-fn sortable(state: &AppState) -> bool {
+pub(in crate::app) fn sortable(state: &AppState) -> bool {
     state
-        .active_context
-        .as_deref()
+        .nav
+        .list()
         .is_some_and(|c| c == model::LIKED_URI || c.starts_with("spotify:playlist:") || c.starts_with("spotify:album:"))
 }
 
 /// 1 call per 50 songs not on disk.
-fn sort_songs(state: &mut AppState, sort: Option<Sort>) -> Vec<Effect> {
+pub(in crate::app) fn sort_songs(state: &mut AppState, sort: Option<Sort>) -> Vec<Effect> {
     if state.track_cursor().sort == sort {
         return vec![];
     }
@@ -178,14 +190,14 @@ fn sort_songs(state: &mut AppState, sort: Option<Sort>) -> Vec<Effect> {
     vec![]
 }
 
-pub(super) fn to_top(state: &mut AppState) {
-    let first = state.rows().matching(&state.tracks_filter).first().copied();
+pub(in crate::app) fn to_top(state: &mut AppState) {
+    let first = state.rows().matching(state.nav.list_filter()).first().copied();
     state.select_song(first.unwrap_or(0));
 }
 
 /// 1 call per 10 releases still missing of what the type filter shows.
-fn sort_releases(state: &mut AppState, sort: Option<Sort>) -> Vec<Effect> {
-    let View::Artist(page) = &mut state.view else { return vec![] };
+pub(in crate::app) fn sort_releases(state: &mut AppState, sort: Option<Sort>) -> Vec<Effect> {
+    let Screen::Artist(page) = &mut state.nav.screen else { return vec![] };
     if page.sort == sort {
         return vec![];
     }
@@ -199,29 +211,29 @@ fn sort_releases(state: &mut AppState, sort: Option<Sort>) -> Vec<Effect> {
 }
 
 /// Between two `:refresh`.
-pub(super) const REFRESH_EVERY: Duration = Duration::from_secs(30);
+pub(in crate::app) const REFRESH_EVERY: Duration = Duration::from_secs(30);
 
 /// `:refresh`: ask again for what the active panel couldn't load, or whether
 /// the playlists or songs it shows changed in another app.
-pub(super) fn refresh_command(state: &mut AppState) -> Vec<Effect> {
-    let (loading, failed) = match (state.focus, &state.view) {
-        (Pane::Library, _) => match state.lib_mode {
+pub(in crate::app) fn refresh_command(state: &mut AppState) -> Vec<Effect> {
+    let (loading, failed) = match (state.nav.focus, &state.nav.screen) {
+        (Pane::Library, _) => match state.nav.lib_mode {
             LibraryMode::Playlists => (state.store.playlists.loading, state.store.playlists.failed),
             LibraryMode::Artists => (state.store.artists.loading, state.store.artists.failed),
             LibraryMode::Albums => (state.store.albums.loading, state.store.albums.failed),
         },
-        (Pane::Tracks, View::Tracks) => (state.songs().loading, state.songs().failed),
-        (Pane::Tracks, View::Artist(page)) => {
+        (Pane::Tracks, Screen::Tracks(_)) => (state.songs().loading, state.songs().failed),
+        (Pane::Tracks, Screen::Artist(page)) => {
             let page = page.with(state.store.discography(&page.uri));
             (page.shown().is_some_and(|list| list.loading), !page.shown_read())
         }
-        (Pane::Tracks, View::Settings(_)) => (false, false),
+        (Pane::Tracks, Screen::Settings { .. }) => (false, false),
     };
     // A list of the user's own may have changed in another app.
-    let songs = state.active_context.clone().filter(|_| state.focus == Pane::Tracks);
-    let recheck = match (&songs, &state.view) {
-        (None, _) => state.focus == Pane::Library && state.lib_mode == LibraryMode::Playlists,
-        (Some(uri), View::Tracks) => uri == model::LIKED_URI || uri.starts_with("spotify:playlist:"),
+    let songs = state.nav.list().map(str::to_string).filter(|_| state.nav.focus == Pane::Tracks);
+    let recheck = match (&songs, &state.nav.screen) {
+        (None, _) => state.nav.focus == Pane::Library && state.nav.lib_mode == LibraryMode::Playlists,
+        (Some(uri), Screen::Tracks(_)) => uri == model::LIKED_URI || uri.starts_with("spotify:playlist:"),
         _ => false,
     };
     if loading || songs.as_ref().is_some_and(|uri| updating(state, uri)) || state.recheck.is_some() {
@@ -244,17 +256,17 @@ pub(super) fn refresh_command(state: &mut AppState) -> Vec<Effect> {
             None => Effect::RecheckPlaylists,
         }];
     }
-    match (state.focus, &state.view) {
+    match (state.nav.focus, &state.nav.screen) {
         // Switching to a list that failed asks for it again.
-        (Pane::Library, _) => apply_action(state, Action::SetLibraryMode(state.lib_mode)),
-        (Pane::Tracks, View::Artist(_)) => load_releases(state),
-        (Pane::Tracks, View::Tracks) => {
-            let Some(context) = state.active_context.clone() else { return vec![] };
+        (Pane::Library, _) => apply_action(state, Action::SetLibraryMode(state.nav.lib_mode)),
+        (Pane::Tracks, Screen::Artist(_)) => load_releases(state),
+        (Pane::Tracks, Screen::Tracks(_)) => {
+            let Some(context) = state.nav.list().map(str::to_string) else { return vec![] };
             if let Some(list) = state.songs_mut() {
                 list.loading = true;
             }
             vec![Effect::FetchTracks { context, offset: 0 }]
         }
-        (Pane::Tracks, View::Settings(_)) => vec![],
+        (Pane::Tracks, Screen::Settings { .. }) => vec![],
     }
 }

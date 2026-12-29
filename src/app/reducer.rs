@@ -2,94 +2,93 @@
 //! takes an Action, updates state, and returns Effects for the runtime to
 //! perform. No awaits, no I/O, no framework types.
 
-mod background;
-mod commands;
-mod covers;
-mod edits;
-mod lists;
-mod navigation;
-mod paging;
-mod playback;
-mod resume;
-mod search;
-
-use super::action::{Action, Edit, Effect};
-use super::filter;
-use super::filter::{plain, shows, Sort, SortBy};
-use super::lookup::{self, Added, Listed, Lookup, Request};
-use super::model::{self, Connection, Loadable, RepeatMode, SearchResults, Track, Uri};
-use super::ports::{LengthPage, LikedNow, Page, LENGTH_MAX_TRACKS};
-use super::session::Session;
-use super::settings::{Row, SettingsPage, ViewMode};
-use super::state::{
-    AppState, ArtistPage, Background, Deck, LibraryMode, LikedReading, Overlay, Pane, Recheck, Typing, Update, View,
-    WebLogin,
+use crate::app::action::Edit;
+use crate::app::model::{Loadable, Uri};
+use crate::app::nav::cursor::{cursor, move_selection, page_in, rest_then_page, searching};
+use crate::app::nav::open::{
+    activate, artist_page_mut, back_to_list, change_setting, clamp_artist_cursor, close_settings, load_releases,
+    open_artist, play_artist_release, read_to_sort,
 };
-use super::store::{step, Cursor, Discography, Listing, Paged, Rows, Search};
-use background::*;
-use commands::*;
-use covers::*;
-use edits::*;
-use lists::*;
-use navigation::*;
-pub(super) use navigation::{load_releases, read_to_sort};
-pub(super) use paging::move_library;
-use paging::*;
-use playback::*;
-pub use resume::snapshot;
-use resume::*;
-use search::*;
+use crate::app::nav::{ArtistPage, LibraryMode, Overlay, Pane, Screen};
+use crate::app::reducer::background::{next_background, playlist_length_page};
+use crate::app::reducer::commands::submit_command;
+use crate::app::reducer::covers::{batch_reply, next_covers};
+use crate::app::reducer::edits::{
+    add_playlist, already_in, change_checked, edit_icon, edited, keep_list, remove_found,
+};
+use crate::app::reducer::lists::{
+    edited_during_recheck, liked_elsewhere, liked_now, next_update, read_liked, rechecked, rechecked_list,
+    tracks_loaded, updated_page,
+};
+use crate::app::reducer::playback::{
+    advance, connection_changed, go_to_playing, play_album, preload_next, rebuild_shuffle_order, reload, skip,
+    song_unavailable, start_track, upcoming,
+};
+use crate::app::reducer::search::{clear_search_results, due_search, search_edit, search_terms};
+use crate::app::session::{restore, row_back, waiting_list, Session};
+use crate::app::settings::Row;
+use crate::app::state::{Deck, Typing, WebLogin};
+use crate::app::store::{step, Listing, Paged, Search};
+use crate::app::{model, Action, AppState, Effect};
 use std::time::{Duration, Instant};
 
-const LOAD_MARGIN: usize = 10;
+pub(in crate::app) mod background;
+pub(in crate::app) mod commands;
+pub(in crate::app) mod covers;
+pub(in crate::app) mod edits;
+pub(in crate::app) mod lists;
+pub(in crate::app) mod playback;
+pub(in crate::app) mod search;
+
+pub(in crate::app) const LOAD_MARGIN: usize = 10;
 
 /// Releases come 10 per call, so page in closer to the end.
-const RELEASE_MARGIN: usize = 3;
+pub(in crate::app) const RELEASE_MARGIN: usize = 3;
 
 /// Rest before the next page is asked for (`page_due`).
-const PAGE_IDLE: Duration = Duration::from_millis(300);
+pub(in crate::app) const PAGE_IDLE: Duration = Duration::from_millis(300);
 
 /// Search pages are only 10 long, so page in a little before the end.
-const SEARCH_MARGIN: usize = 3;
+pub(in crate::app) const SEARCH_MARGIN: usize = 3;
 
 /// Spotify refuses a longer query.
-const QUERY_MAX: usize = 250;
+pub(in crate::app) const QUERY_MAX: usize = 250;
 
 /// Typing pause after which the query is sent.
-const SEARCH_IDLE: Duration = Duration::from_millis(300);
+pub(in crate::app) const SEARCH_IDLE: Duration = Duration::from_millis(300);
 
 /// Cards, nearest the cursor, whose covers an artist page loads. Under the cap,
 /// or they would push each other out and load for ever.
-const COVER_WANTED: usize = 500;
+pub(in crate::app) const COVER_WANTED: usize = 500;
 
-const COVER_BATCH: usize = 3;
+pub(in crate::app) const COVER_BATCH: usize = 3;
 
 /// Rest between batches that downloaded something.
-const COVER_PAUSE: Duration = Duration::from_millis(250);
+pub(in crate::app) const COVER_PAUSE: Duration = Duration::from_millis(250);
 
-const ERROR_TTL: Duration = Duration::from_secs(8);
+pub(in crate::app) const ERROR_TTL: Duration = Duration::from_secs(8);
 
 /// Rows either side of the cursor that background work looks at: about a
 /// screenful, never the whole list.
-const BACKGROUND_WINDOW: usize = 25;
+pub(in crate::app) const BACKGROUND_WINDOW: usize = 25;
 
 /// Artist pages kept for instant revisits.
-const ARTIST_PAGES_CAP: usize = 16;
+pub(in crate::app) const ARTIST_PAGES_CAP: usize = 16;
 
 /// Tracks that may fail to load in a row before playback stops.
-const MAX_FAILED_IN_ROW: u8 = 3;
+pub(in crate::app) const MAX_FAILED_IN_ROW: u8 = 3;
 
 /// How long quitting waits for a library change on its way.
-const QUIT_WAIT: Duration = Duration::from_secs(5);
+pub(in crate::app) const QUIT_WAIT: Duration = Duration::from_secs(5);
 
-pub(super) fn set_error(state: &mut AppState, msg: String) {
+pub(in crate::app) fn set_error(state: &mut AppState, msg: String) {
     let msg = if msg.trim().is_empty() { "Something went wrong, and Spotify gave no details.".into() } else { msg };
     state.last_error = Some(msg);
     state.notice = None;
     state.error_at = Instant::now();
 }
 
-fn set_notice(state: &mut AppState, icon: &'static str, msg: String) {
+pub(in crate::app) fn set_notice(state: &mut AppState, icon: &'static str, msg: String) {
     state.notice = Some((icon, msg));
     state.last_error = None;
     state.error_at = Instant::now();
@@ -104,7 +103,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
 
 /// A page of tracks or a cover on its way isn't asked for again, however it
 /// came to be wanted: its reply serves. Applied once, to what leaves the reducer.
-fn once(state: &mut AppState, mut effects: Vec<Effect>) -> Vec<Effect> {
+pub(in crate::app) fn once(state: &mut AppState, mut effects: Vec<Effect>) -> Vec<Effect> {
     effects.retain(|e| match e {
         Effect::FetchTracks { context, offset } => state.fetching.insert((context.clone(), *offset)),
         Effect::FetchCover { url } => {
@@ -115,16 +114,16 @@ fn once(state: &mut AppState, mut effects: Vec<Effect>) -> Vec<Effect> {
     effects
 }
 
-fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
+pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
     use Action::*;
     match action {
         FocusPane(p) => {
-            state.focus = p;
+            state.nav.focus = p;
             vec![]
         }
         SetLibraryMode(mode) => {
-            state.focus = Pane::Library;
-            state.lib_mode = mode;
+            state.nav.focus = Pane::Library;
+            state.nav.lib_mode = mode;
             // Artists and albums load the first time they're shown, and any list
             // again if that failed. One already on its way is never asked twice.
             match mode {
@@ -144,31 +143,31 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
         }
         CyclePane => {
-            state.focus = state.focus.next();
+            state.nav.focus = state.nav.focus.next();
             vec![]
         }
         ResizePane(delta) => {
             // With one pane there's no edge to move.
-            if state.focus == Pane::Library && !state.one_pane {
+            if state.nav.focus == Pane::Library && !state.nav.one_pane {
                 state.resize_library(delta);
             }
             vec![]
         }
         Layout { library_max, one_pane } => {
-            state.lib_max = library_max;
-            state.one_pane = one_pane;
+            state.nav.lib_max = library_max;
+            state.nav.one_pane = one_pane;
             vec![]
         }
         MoveSelection(delta) => move_selection(state, delta),
         MoveAcross(delta) => {
-            if state.focus != Pane::Tracks {
+            if state.nav.focus != Pane::Tracks {
                 return vec![];
             }
-            if let View::Settings(page) = &state.view {
-                return change_setting(state, Row::ALL[page.selected], delta);
+            if let Screen::Settings { selected, .. } = &state.nav.screen {
+                return change_setting(state, Row::ALL[*selected], delta);
             }
             let before = cursor(state);
-            if let View::Artist(page) = &mut state.view {
+            if let Screen::Artist(page) = &mut state.nav.screen {
                 let shown = page.with(state.store.discography(&page.uri));
                 let (n, wrap) = (shown.choices().len(), shown.fully_loaded());
                 page.selected = step(page.selected, n, delta, wrap);
@@ -176,12 +175,12 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             rest_then_page(state, before)
         }
         ArtistColumns(n) => {
-            state.artist_cols = n.max(1);
+            state.nav.artist_cols = n.max(1);
             vec![]
         }
         ActivateSelection => activate(state),
-        PlaySelection => match (&state.overlay, &state.view, state.focus) {
-            (Overlay::None, View::Artist(_), Pane::Tracks) => play_artist_release(state),
+        PlaySelection => match (&state.nav.overlay, &state.nav.screen, state.nav.focus) {
+            (Overlay::None, Screen::Artist(_), Pane::Tracks) => play_artist_release(state),
             _ => activate(state),
         },
 
@@ -244,12 +243,12 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
 
         OpenSearch => {
-            state.overlay =
+            state.nav.overlay =
                 Overlay::Search { query: String::new(), category: model::SearchCategory::Songs, selected: 0 };
             state.store.search = Default::default();
             vec![]
         }
-        SearchInput(c) => match &state.overlay {
+        SearchInput(c) => match &state.nav.overlay {
             Overlay::Search { query, .. } if query.chars().count() >= QUERY_MAX => {
                 fail(state, &format!("A search can be {QUERY_MAX} characters at most."))
             }
@@ -259,7 +258,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             q.pop();
         }),
         Action::SearchCategory(cat) => {
-            if let Overlay::Search { category, query, .. } = &mut state.overlay {
+            if let Overlay::Search { category, query, .. } = &mut state.nav.overlay {
                 *category = cat;
                 let due = search_terms(query).len() >= 2;
                 clear_search_results(state);
@@ -275,36 +274,36 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             if searching(state) && matches!(state.store.search.results, Loadable::Failed) {
                 state.last_error = None;
             }
-            state.overlay = Overlay::None;
-            state.confirm = None;
+            state.nav.overlay = Overlay::None;
+            state.nav.confirm = None;
             vec![]
         }
 
         OpenCommand => {
-            state.overlay = Overlay::Command { input: String::new() };
-            state.typing = Typing::default();
-            state.confirm = None;
+            state.nav.overlay = Overlay::Command { input: String::new() };
+            state.nav.typing = Typing::default();
+            state.nav.confirm = None;
             vec![]
         }
         KeyAfter(waited) => {
-            state.typing.key(waited);
+            state.nav.typing.key(waited);
             vec![]
         }
         ToggleKeys => {
-            state.keys_open = !state.keys_open;
+            state.nav.keys_open = !state.nav.keys_open;
             vec![]
         }
         CommandInput(c) => {
-            if let Overlay::Command { input } = &mut state.overlay {
+            if let Overlay::Command { input } = &mut state.nav.overlay {
                 input.push(c);
-                state.confirm = None;
+                state.nav.confirm = None;
             }
             vec![]
         }
         CommandBackspace => {
-            if let Overlay::Command { input } = &mut state.overlay {
+            if let Overlay::Command { input } = &mut state.nav.overlay {
                 input.pop();
-                state.confirm = None;
+                state.nav.confirm = None;
             }
             vec![]
         }
@@ -382,7 +381,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         LoadedSearch { query: q, cat, offset, page } => {
-            if let Overlay::Search { category, query, selected } = &mut state.overlay {
+            if let Overlay::Search { category, query, selected } = &mut state.nav.overlay {
                 let Search { results, total, fetched, loading_more } = &mut state.store.search;
                 // Drop replies for an older query or another category.
                 if *category != cat || search_terms(query) != q {
@@ -434,31 +433,31 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             clamp_artist_cursor(state);
             // A filter that waited for this page reads its group now, if it must.
             let unread = |p: &ArtistPage| !p.with(state.store.discography(&p.uri)).shown_read();
-            if first && group.is_none() && matches!(&state.view, View::Artist(p) if p.uri == uri && unread(p)) {
+            if first && group.is_none() && matches!(&state.nav.screen, Screen::Artist(p) if p.uri == uri && unread(p)) {
                 return load_releases(state);
             }
             // A sort reads on to the end, unless a page brought nothing.
-            match &mut state.view {
-                View::Artist(page) if page.uri == uri && !brought => {
+            match &mut state.nav.screen {
+                Screen::Artist(page) if page.uri == uri && !brought => {
                     let shown = page.with(state.store.discography(&page.uri));
                     if shown.source() == group && !shown.fully_loaded() {
                         page.sort = None;
                     }
                     vec![]
                 }
-                View::Artist(page) if page.uri == uri => read_to_sort(state),
+                Screen::Artist(page) if page.uri == uri => read_to_sort(state),
                 _ => vec![],
             }
         }
         GoToPlaying => go_to_playing(state),
-        Back if matches!(state.view, View::Settings(_)) => close_settings(state),
-        Back => match state.back.pop() {
+        Back if matches!(state.nav.screen, Screen::Settings { .. }) => close_settings(state),
+        Back => match state.nav.back.pop() {
             Some(uri) if !uri.starts_with("spotify:artist:") => back_to_list(state, uri),
             Some(uri) => {
-                let left = state.active_context.clone();
+                let left = state.nav.list().map(str::to_string);
                 let fx = open_artist(state, uri, true);
                 // On the card just left, which after `g` isn't the last one opened.
-                if let (View::Artist(page), Some(left)) = (&mut state.view, left) {
+                if let (Screen::Artist(page), Some(left)) = (&mut state.nav.screen, left) {
                     page.select(state.store.discography(&page.uri), &left);
                 }
                 fx
@@ -658,7 +657,7 @@ pub fn bootstrap_effects(state: &mut AppState, saved: Session) -> Vec<Effect> {
 
 /// At once, unless a library change is on its way: that would be lost. Asked
 /// again, it doesn't wait.
-fn quit(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn quit(state: &mut AppState) -> Vec<Effect> {
     if state.changing && state.quitting.is_none() {
         state.quitting = Some(Instant::now());
         let text = if state.logout {
@@ -673,13 +672,13 @@ fn quit(state: &mut AppState) -> Vec<Effect> {
     vec![]
 }
 
-fn fail(state: &mut AppState, msg: &str) -> Vec<Effect> {
+pub(in crate::app) fn fail(state: &mut AppState, msg: &str) -> Vec<Effect> {
     set_error(state, msg.into());
     vec![]
 }
 
 /// Only what waited for this request stops waiting; the rest is still on its way.
-fn request_failed(state: &mut AppState, effect: &Effect) {
+pub(in crate::app) fn request_failed(state: &mut AppState, effect: &Effect) {
     match effect {
         Effect::FetchPlaylists { .. } => state.store.playlists.load_failed(),
         Effect::RecheckPlaylists | Effect::RecheckList { .. } => state.recheck = None,
@@ -689,7 +688,7 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
         Effect::FetchAlbums { .. } => state.store.albums.load_failed(),
         Effect::FetchTracks { context, offset } => {
             state.fetching.remove(&(context.clone(), *offset));
-            if state.active_context.as_ref() == Some(context) {
+            if state.nav.list() == Some(context.as_str()) {
                 if let Some(list) = state.songs_mut() {
                     list.load_failed();
                 }
@@ -697,7 +696,7 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
                 if state.songs().has_more() {
                     state.sort_songs_by(None);
                 }
-                state.go_to_song = None;
+                state.nav.set_finding(None);
             } else if let Some(list) = state.store.get_mut(context).filter(|l| l.next_offset() == *offset) {
                 list.load_failed();
             }
@@ -720,7 +719,7 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
             }
         }
         Effect::Search { query: q, cat, .. } => {
-            if let Overlay::Search { category, query, .. } = &state.overlay {
+            if let Overlay::Search { category, query, .. } = &state.nav.overlay {
                 let Search { results, loading_more, .. } = &mut state.store.search;
                 if category == cat && search_terms(query) == *q {
                     *loading_more = false;

@@ -1,7 +1,7 @@
 pub mod action;
-pub mod filter;
 pub mod lookup;
 pub mod model;
+pub mod nav;
 pub mod ports;
 pub mod reducer;
 pub mod session;
@@ -12,5 +12,6 @@ pub mod store;
 mod tests;
 
 pub use action::{Action, Effect};
-pub use reducer::{bootstrap_effects, reduce, snapshot};
+pub use reducer::{bootstrap_effects, reduce};
+pub use session::snapshot;
 pub use state::AppState;

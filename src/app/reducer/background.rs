@@ -1,17 +1,25 @@
 //! The background lane: playlist lengths.
 
-use super::*;
+use crate::app::model::Uri;
+use crate::app::nav::filter::shows;
+use crate::app::nav::LibraryMode;
+use crate::app::ports::{LengthPage, LENGTH_MAX_TRACKS};
+use crate::app::reducer::BACKGROUND_WINDOW;
+use crate::app::state::{Background, WebLogin};
+use crate::app::store::Rows;
+use crate::app::{AppState, Effect};
+use std::time::Duration;
 
 /// Start the next background job unless one is running: the row nearest the
 /// cursor, in the library list on screen, whose extra info isn't cached or
 /// has gone stale.
-pub(super) fn next_background(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn next_background(state: &mut AppState) -> Vec<Effect> {
     if state.background.is_some() || !state.updates.is_empty() || state.web_login != WebLogin::Good {
         return vec![];
     }
-    let (job, effect) = match state.lib_mode {
+    let (job, effect) = match state.nav.lib_mode {
         LibraryMode::Playlists => {
-            let f = state.lib_filter();
+            let f = state.nav.lib_filter();
             let Some(p) =
                 near_cursor(state.playlists()).find(|p| shows(*p, f) && !state.store.playlist_lengths.is_fresh(&p.uri))
             else {
@@ -32,7 +40,7 @@ pub(super) fn next_background(state: &mut AppState) -> Vec<Effect> {
 
 /// The list's items nearest the cursor first: the cursor, then one below,
 /// one above, and so on, up to `BACKGROUND_WINDOW` rows away.
-pub(super) fn near_cursor<T>(rows: Rows<'_, T>) -> impl Iterator<Item = &T> {
+pub(in crate::app) fn near_cursor<T>(rows: Rows<'_, T>) -> impl Iterator<Item = &T> {
     let Rows { list, selected: sel, .. } = rows;
     let len = list.items.len();
     (0..=BACKGROUND_WINDOW)
@@ -42,7 +50,7 @@ pub(super) fn near_cursor<T>(rows: Rows<'_, T>) -> impl Iterator<Item = &T> {
         .map(move |i| &list.items[i])
 }
 
-pub(super) fn playlist_length_page(
+pub(in crate::app) fn playlist_length_page(
     state: &mut AppState,
     uri: Uri,
     offset: u32,

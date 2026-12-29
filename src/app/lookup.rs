@@ -2,8 +2,8 @@
 //! full name wherever they are, whatever the cursor is on.
 
 use super::action::Edit;
-use super::filter::{plain, Named};
 use super::model::{Album, Artist, Playlist, Track, LIKED_URI};
+use crate::app::nav::filter::{plain, Named};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request<'a> {

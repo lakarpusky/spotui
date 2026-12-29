@@ -5,8 +5,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::model::SearchCategory;
+use crate::app::nav::{Overlay, Pane, Screen};
 use crate::app::settings::ViewMode;
-use crate::app::state::{Overlay, Pane, View};
 use crate::app::{Action, AppState};
 
 pub fn resolve(state: &AppState, key: KeyEvent) -> Option<Action> {
@@ -18,7 +18,7 @@ pub fn resolve(state: &AppState, key: KeyEvent) -> Option<Action> {
     if matches!(key.code, KeyCode::Char(_)) && shortcut && !key.modifiers.contains(KeyModifiers::ALT) {
         return None;
     }
-    match &state.overlay {
+    match &state.nav.overlay {
         Overlay::Search { category, .. } => search_keys(key, *category),
         Overlay::Command { .. } => command_keys(key),
         Overlay::None => pane_keys(state, key),
@@ -32,16 +32,18 @@ fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
         Tab => Action::CyclePane,
         Char('1') => Action::FocusPane(Pane::Library),
         Char('2') => Action::FocusPane(Pane::Tracks),
-        Char('[') => Action::SetLibraryMode(state.lib_mode.step(-1)),
-        Char(']') => Action::SetLibraryMode(state.lib_mode.step(1)),
+        Char('[') => Action::SetLibraryMode(state.nav.lib_mode.step(-1)),
+        Char(']') => Action::SetLibraryMode(state.nav.lib_mode.step(1)),
 
         Up | Char('k') => Action::MoveSelection(-1),
         Down | Char('j') => Action::MoveSelection(1),
         Enter if key.modifiers.contains(KeyModifiers::CONTROL) => Action::PlaySelection,
         Enter => Action::ActivateSelection,
         // Ctrl+Enter for terminals that send it as a plain Enter.
-        Char('P') if state.focus == Pane::Tracks && matches!(state.view, View::Artist(_)) => Action::PlaySelection,
-        Esc | Backspace if state.keys_open => Action::ToggleKeys,
+        Char('P') if state.nav.focus == Pane::Tracks && matches!(state.nav.screen, Screen::Artist(_)) => {
+            Action::PlaySelection
+        }
+        Esc | Backspace if state.nav.keys_open => Action::ToggleKeys,
         Esc | Backspace => Action::Back,
         Char('<') | Char(',') => Action::ResizePane(-2),
         Char('>') | Char('.') => Action::ResizePane(2),
@@ -70,12 +72,12 @@ fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
 
 /// Left/right belong to the page shown instead of seeking.
 fn takes_across(state: &AppState) -> bool {
-    let across = match state.view {
-        View::Artist(_) => state.artist_view == ViewMode::Grid,
-        View::Settings(_) => true,
-        View::Tracks => false,
+    let across = match state.nav.screen {
+        Screen::Artist(_) => state.artist_view == ViewMode::Grid,
+        Screen::Settings { .. } => true,
+        Screen::Tracks(_) => false,
     };
-    state.focus == Pane::Tracks && across
+    state.nav.focus == Pane::Tracks && across
 }
 
 fn search_keys(key: KeyEvent, category: SearchCategory) -> Option<Action> {

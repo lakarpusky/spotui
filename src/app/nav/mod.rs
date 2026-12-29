@@ -1,0 +1,203 @@
+//! Only what the user chose: the screen and the way back from it, panes,
+//! overlays, cursors, filters and sort. Spotify's data is in the store.
+
+mod artist;
+pub mod cursor;
+pub mod filter;
+pub mod open;
+
+use std::collections::HashMap;
+
+use super::model::{SearchCategory, Uri};
+use super::state::Typing;
+use super::store::Cursor;
+pub use artist::{ArtistPage, ArtistShown};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Library,
+    Tracks,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LibraryMode {
+    #[default]
+    Playlists,
+    Artists,
+    Albums,
+}
+
+impl LibraryMode {
+    const ORDER: [Self; 3] = [Self::Playlists, Self::Artists, Self::Albums];
+
+    /// The list `dir` steps away, wrapping: what `[` and `]` switch to.
+    pub fn step(self, dir: i32) -> Self {
+        let i = Self::ORDER.iter().position(|m| *m == self).unwrap_or(0) as i32;
+        Self::ORDER[(i + dir).rem_euclid(Self::ORDER.len() as i32) as usize]
+    }
+
+    pub fn index(self) -> usize {
+        Self::ORDER.iter().position(|m| *m == self).unwrap_or(0)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Playlists => "Playlists",
+            Self::Artists => "Artists",
+            Self::Albums => "Albums",
+        }
+    }
+}
+
+impl Pane {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Library => Self::Tracks,
+            Self::Tracks => Self::Library,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Overlay {
+    None,
+    Search { query: String, category: SearchCategory, selected: usize },
+    Command { input: String },
+}
+
+/// What the main panel shows.
+pub enum Screen {
+    Tracks(TrackScreen),
+    Artist(ArtistPage),
+    /// Index into `Row::ALL`, over what Esc comes back to.
+    Settings {
+        selected: usize,
+        under: Under,
+    },
+}
+
+/// What the settings were opened over.
+pub enum Under {
+    /// The track list stays loaded behind the page.
+    List(TrackScreen),
+    /// The artist page is kept with the others meanwhile.
+    Artist(Uri),
+}
+
+/// A track list on screen.
+#[derive(Default)]
+pub struct TrackScreen {
+    pub list: Option<Uri>,
+    /// Name filter (`:/text`).
+    pub filter: String,
+    /// `:go:album`: the song to put the cursor on once it's in.
+    pub find: Option<Uri>,
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self::Tracks(TrackScreen::default())
+    }
+}
+
+pub struct Nav {
+    pub focus: Pane,
+    pub lib_mode: LibraryMode,
+    pub overlay: Overlay,
+    /// The floating key panel (`?`). Not modal: every key still works.
+    pub keys_open: bool,
+    /// The most this window shows of the library pane (`Action::Layout`).
+    pub lib_max: u16,
+    /// Too narrow for both panes: the focused one shows.
+    pub one_pane: bool,
+    /// Cards per row as last drawn (`Action::ArtistColumns`).
+    pub artist_cols: u16,
+    /// Each library list's cursor, by `LibraryMode::index`.
+    pub lib_cursors: [Cursor; 3],
+    /// Each library list's name filter (`:/text`), by `LibraryMode::index`.
+    pub lib_filters: [String; 3],
+    pub screen: Screen,
+    /// What Esc goes back to, most recent last: the artist page an album was
+    /// opened from, or the list `:go` left.
+    pub back: Vec<Uri>,
+    /// Artist pages left this session, so revisiting one is instant.
+    pub pages: HashMap<Uri, ArtistPage>,
+    /// Where each track list's cursor is, and its order.
+    pub cursors: HashMap<Uri, Cursor>,
+    /// How the open `:` command is being typed.
+    pub typing: Typing,
+    /// The playlist `:remove` waits on Enter to remove, and its prompt. The
+    /// command line stays open meanwhile; editing or closing it calls it off.
+    pub confirm: Option<(Uri, String)>,
+}
+
+impl Nav {
+    pub fn new(lib_max: u16) -> Self {
+        Self {
+            focus: Pane::Tracks,
+            lib_mode: LibraryMode::Playlists,
+            overlay: Overlay::None,
+            keys_open: false,
+            lib_max,
+            one_pane: false,
+            artist_cols: 1,
+            lib_cursors: Default::default(),
+            lib_filters: Default::default(),
+            screen: Screen::default(),
+            back: Vec::new(),
+            pages: HashMap::new(),
+            cursors: HashMap::new(),
+            typing: Typing::default(),
+            confirm: None,
+        }
+    }
+
+    pub fn lib_filter(&self) -> &str {
+        &self.lib_filters[self.lib_mode.index()]
+    }
+
+    fn tracks(&self) -> Option<&TrackScreen> {
+        match &self.screen {
+            Screen::Tracks(t) | Screen::Settings { under: Under::List(t), .. } => Some(t),
+            Screen::Artist(_) | Screen::Settings { .. } => None,
+        }
+    }
+
+    fn tracks_mut(&mut self) -> Option<&mut TrackScreen> {
+        match &mut self.screen {
+            Screen::Tracks(t) | Screen::Settings { under: Under::List(t), .. } => Some(t),
+            Screen::Artist(_) | Screen::Settings { .. } => None,
+        }
+    }
+
+    /// The track list in the main panel, or behind the settings.
+    pub fn list(&self) -> Option<&str> {
+        self.tracks()?.list.as_deref()
+    }
+
+    pub fn list_filter(&self) -> &str {
+        self.tracks().map_or("", |t| &t.filter)
+    }
+
+    pub fn set_list_filter(&mut self, filter: String) {
+        if let Some(t) = self.tracks_mut() {
+            t.filter = filter;
+        }
+    }
+
+    /// The song `:go:album` is still looking for in the list on screen.
+    pub fn finding(&self) -> Option<&str> {
+        self.tracks()?.find.as_deref()
+    }
+
+    pub fn set_finding(&mut self, song: Option<Uri>) {
+        if let Some(t) = self.tracks_mut() {
+            t.find = song;
+        }
+    }
+
+    /// Put the track list `uri` in the main panel, unfiltered.
+    pub fn show_list(&mut self, uri: Uri) {
+        self.screen = Screen::Tracks(TrackScreen { list: Some(uri), ..Default::default() });
+    }
+}

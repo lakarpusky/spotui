@@ -18,10 +18,10 @@ use tokio::time;
 use crate::adapters::find::read_added;
 use crate::adapters::{session, settings};
 use crate::app::model::Connection;
+use crate::app::nav::Overlay;
 use crate::app::ports::{Player, PortError, PortResult, SpotifyApi, PAGE};
 use crate::app::session::Session;
 use crate::app::settings::Settings;
-use crate::app::state::Overlay;
 use crate::app::{bootstrap_effects, reduce, snapshot, Action, AppState, Effect};
 use crate::gate::{retrying, OnRetry, RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, ON_RETRY, UPDATE};
 use crate::timing::{self, Tally, Timer};
@@ -152,7 +152,7 @@ impl Runtime {
                                 let gap = std::mem::take(&mut waited);
                                 // A held Backspace repeats faster than a hand types.
                                 let counts = !matches!(action, Action::CommandBackspace);
-                                if counts && matches!(self.state.overlay, Overlay::Command { .. }) {
+                                if counts && matches!(self.state.nav.overlay, Overlay::Command { .. }) {
                                     self.apply(Action::KeyAfter(gap)).await;
                                 }
                                 self.apply(action).await;
@@ -249,12 +249,12 @@ impl Runtime {
     async fn sync_columns(&mut self) -> bool {
         let mut changed = false;
         let cols = self.viewports.artist_cols();
-        if cols != self.state.artist_cols {
+        if cols != self.state.nav.artist_cols {
             self.apply(Action::ArtistColumns(cols)).await;
             changed = true;
         }
         let (library_max, one_pane) = self.viewports.layout();
-        if (library_max, one_pane) != (self.state.lib_max, self.state.one_pane) {
+        if (library_max, one_pane) != (self.state.nav.lib_max, self.state.nav.one_pane) {
             self.apply(Action::Layout { library_max, one_pane }).await;
             changed = true;
         }
@@ -274,7 +274,7 @@ impl Runtime {
             tracing::debug!(
                 action,
                 effects = ?effects.iter().map(name).collect::<Vec<_>>(),
-                list = self.state.active_context.as_deref().unwrap_or("-"),
+                list = self.state.nav.list().unwrap_or("-"),
                 loaded = songs.items.len(),
                 total = songs.total,
                 loading = songs.loading,
