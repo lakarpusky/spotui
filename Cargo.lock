@@ -2809,6 +2809,7 @@ dependencies = [
  "cpal",
  "dasp_sample",
  "num-rational",
+ "tracing",
 ]
 
 [[package]]
@@ -3278,6 +3279,7 @@ dependencies = [
  "ratatui",
  "ratatui-image",
  "reqwest",
+ "rodio",
  "serde",
  "serde_json",
  "tempfile",

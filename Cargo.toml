@@ -40,6 +40,9 @@ keyring = { version = "3", features = ["apple-native"] }
 
 # librespot's own audio layer, asked once at start whether there's an output.
 cpal = "0.16"
+# librespot's too: with `tracing` it logs a stream error instead of printing it
+# over the screen.
+rodio = { version = "0.21", default-features = false, features = ["tracing"] }
 
 # Pin vergen to avoid the librespot 0.8.0 build-script conflict
 # (two incompatible vergen_lib versions otherwise get pulled in).
