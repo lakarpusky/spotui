@@ -4,6 +4,7 @@
 use crate::adapters::login::*;
 use crate::adapters::storage::cache::{DiskCache, Fresh};
 use crate::adapters::storage::vault::Vault;
+use crate::adapters::storage::write_whole;
 use crate::adapters::storage::SESSION_FILE;
 use crate::adapters::web::gate::{in_background, retrying, RateGate};
 use crate::app::ports::{PortError, PortResult};
@@ -171,7 +172,7 @@ pub(in crate::adapters) fn save_blocks(file: &Path, blocks: &HashMap<String, Sys
         .filter_map(|(k, t)| Some((k, t.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs())))
         .collect();
     if let Ok(json) = serde_json::to_string(&secs) {
-        let _ = std::fs::write(file, json);
+        let _ = write_whole(file, json.as_bytes());
     }
 }
 
