@@ -25,7 +25,7 @@ use super::state::{
     AppState, ArtistPage, Background, Deck, LibraryMode, LikedReading, Overlay, Pane, Recheck, Typing, Update, View,
     WebLogin,
 };
-use super::store::{step, Cursor, Listing, Paged};
+use super::store::{step, Cursor, Discography, Listing, Paged, Rows, Search};
 use background::*;
 use commands::*;
 use covers::*;
@@ -33,6 +33,7 @@ use edits::*;
 use lists::*;
 use navigation::*;
 pub(super) use navigation::{load_releases, read_to_sort};
+pub(super) use paging::move_library;
 use paging::*;
 use playback::*;
 pub use resume::snapshot;
@@ -127,16 +128,16 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             // Artists and albums load the first time they're shown, and any list
             // again if that failed. One already on its way is never asked twice.
             match mode {
-                LibraryMode::Playlists if state.playlists.items.is_empty() && !state.playlists.loading => {
-                    state.playlists.loading = true;
+                LibraryMode::Playlists if state.store.playlists.items.is_empty() && !state.store.playlists.loading => {
+                    state.store.playlists.loading = true;
                     vec![Effect::FetchPlaylists { offset: 0 }]
                 }
-                LibraryMode::Artists if state.artists.items.is_empty() && !state.artists.loading => {
-                    state.artists.loading = true;
+                LibraryMode::Artists if state.store.artists.items.is_empty() && !state.store.artists.loading => {
+                    state.store.artists.loading = true;
                     vec![Effect::FetchArtists { after: None }]
                 }
-                LibraryMode::Albums if state.albums.items.is_empty() && !state.albums.loading => {
-                    state.albums.loading = true;
+                LibraryMode::Albums if state.store.albums.items.is_empty() && !state.store.albums.loading => {
+                    state.store.albums.loading = true;
                     vec![Effect::FetchAlbums { offset: 0 }]
                 }
                 _ => vec![],
@@ -168,8 +169,9 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             let before = cursor(state);
             if let View::Artist(page) = &mut state.view {
-                let n = page.choices().len();
-                page.selected = step(page.selected, n, delta, page.fully_loaded());
+                let shown = page.with(state.store.discography(&page.uri));
+                let (n, wrap) = (shown.choices().len(), shown.fully_loaded());
+                page.selected = step(page.selected, n, delta, wrap);
             }
             rest_then_page(state, before)
         }
@@ -242,15 +244,9 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
 
         OpenSearch => {
-            state.overlay = Overlay::Search {
-                query: String::new(),
-                category: model::SearchCategory::Songs,
-                results: Loadable::NotLoaded,
-                selected: 0,
-                total: 0,
-                fetched: 0,
-                loading_more: false,
-            };
+            state.overlay =
+                Overlay::Search { query: String::new(), category: model::SearchCategory::Songs, selected: 0 };
+            state.store.search = Default::default();
             vec![]
         }
         SearchInput(c) => match &state.overlay {
@@ -276,7 +272,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         CloseSearch | CloseOverlay => {
             state.search_due = None;
             // A search error belongs to the search; don't carry it back to the list.
-            if let Overlay::Search { results: Loadable::Failed, .. } = &state.overlay {
+            if searching(state) && matches!(state.store.search.results, Loadable::Failed) {
                 state.last_error = None;
             }
             state.overlay = Overlay::None;
@@ -315,7 +311,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         SubmitCommand => submit_command(state),
 
         LoadedPlaylists(p) => {
-            state.playlists.absorb(p);
+            state.store.playlists.absorb(p);
             row_back(state, LibraryMode::Playlists);
             waiting_list(state)
         }
@@ -326,15 +322,16 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         LikedNow(now) => liked_now(state, *now),
         LoadedPlaylistLengths { uri, offset, page } => playlist_length_page(state, uri, offset, page),
         LoadedArtists(p) => {
-            state.artists.absorb(p);
+            state.store.artists.absorb(p);
             row_back(state, LibraryMode::Artists);
             // Rows show what's already on disk from earlier visits: no HTTP.
             let uris: Vec<Uri> = state
+                .store
                 .artists
                 .items
                 .iter()
                 .map(|a| a.uri.clone())
-                .filter(|u| state.release_totals.get(u).is_none())
+                .filter(|u| state.store.release_totals.get(u).is_none())
                 .collect();
             if uris.is_empty() {
                 vec![]
@@ -344,18 +341,18 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         PeekedReleases(found) => {
             for (uri, total) in found {
-                if state.release_totals.get(&uri).is_none() {
-                    state.release_totals.put(&uri, total);
+                if state.store.release_totals.get(&uri).is_none() {
+                    state.store.release_totals.put(&uri, total);
                 }
             }
             vec![]
         }
         LoadedAlbums(p) => {
             // Asked for before an edit moved where it starts.
-            if state.albums.outdated.take_if(|at| *at == p.offset).is_some() {
-                return vec![Effect::FetchAlbums { offset: state.albums.next_offset() }];
+            if state.store.albums.outdated.take_if(|at| *at == p.offset).is_some() {
+                return vec![Effect::FetchAlbums { offset: state.store.albums.next_offset() }];
             }
-            state.albums.absorb(p);
+            state.store.albums.absorb(p);
             row_back(state, LibraryMode::Albums);
             vec![]
         }
@@ -381,13 +378,12 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         LoadedCover(url, Some(cover)) => {
             batch_reply(state, &url, !cover.from_disk);
             state.cover_asks.remove(&url);
-            state.cover_cache.put(url, cover);
+            state.store.covers.put(url, cover);
             vec![]
         }
         LoadedSearch { query: q, cat, offset, page } => {
-            if let Overlay::Search { category, query, results, selected, total, fetched, loading_more } =
-                &mut state.overlay
-            {
+            if let Overlay::Search { category, query, selected } = &mut state.overlay {
+                let Search { results, total, fetched, loading_more } = &mut state.store.search;
                 // Drop replies for an older query or another category.
                 if *category != cat || search_terms(query) != q {
                     return vec![];
@@ -419,31 +415,33 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             let brought = !releases.items.is_empty();
             // The last session's filter and cursor.
             let left = if first && group.is_none() { state.pending.artists.remove(&uri) } else { None };
-            if let Some(page) = artist_page_mut(state, &uri) {
-                let partial = !page.fully_loaded();
-                page.add_releases(group, releases);
+            if let Some((page, data)) = artist_page_mut(state, &uri) {
+                let partial = !data.fully_loaded(page.filter);
+                data.add_releases(group, releases);
                 if let Some((filter, at)) = left {
                     (page.filter, page.selected) = (filter, at);
                 }
                 // Sorted now that all of it is here: from the top.
-                if page.sort.is_some() && partial && page.fully_loaded() {
+                if page.sort.is_some() && partial && data.fully_loaded(page.filter) {
                     page.selected = 0;
                 }
                 // The library row's release count comes free with the page.
                 if group.is_none() {
-                    let total = page.releases.total;
-                    state.release_totals.put(&uri, total);
+                    let total = data.releases.total;
+                    state.store.release_totals.put(&uri, total);
                 }
             }
             clamp_artist_cursor(state);
             // A filter that waited for this page reads its group now, if it must.
-            if first && group.is_none() && matches!(&state.view, View::Artist(p) if p.uri == uri && !p.shown_read()) {
+            let unread = |p: &ArtistPage| !p.with(state.store.discography(&p.uri)).shown_read();
+            if first && group.is_none() && matches!(&state.view, View::Artist(p) if p.uri == uri && unread(p)) {
                 return load_releases(state);
             }
             // A sort reads on to the end, unless a page brought nothing.
             match &mut state.view {
                 View::Artist(page) if page.uri == uri && !brought => {
-                    if page.source() == group && !page.fully_loaded() {
+                    let shown = page.with(state.store.discography(&page.uri));
+                    if shown.source() == group && !shown.fully_loaded() {
                         page.sort = None;
                     }
                     vec![]
@@ -461,7 +459,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
                 let fx = open_artist(state, uri, true);
                 // On the card just left, which after `g` isn't the last one opened.
                 if let (View::Artist(page), Some(left)) = (&mut state.view, left) {
-                    page.select(&left);
+                    page.select(state.store.discography(&page.uri), &left);
                 }
                 fx
             }
@@ -611,7 +609,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.checking.remove(&uri);
             // An edit since then knows better.
             if let Some(saved) = saved {
-                state.saved.entry(uri.clone()).or_insert(saved);
+                state.store.saved.entry(uri.clone()).or_insert(saved);
             }
             change_checked(state, &uri)
         }
@@ -619,7 +617,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.changing = false;
             edited_during_recheck(state);
             // It has no songs yet, so its length needs no call.
-            state.playlist_lengths.put(&p.uri, Some(Duration::ZERO));
+            state.store.playlist_lengths.put(&p.uri, Some(Duration::ZERO));
             set_notice(state, "+", format!("Created “{}”", p.name));
             add_playlist(state, p);
             vec![]
@@ -651,7 +649,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
 }
 
 pub fn bootstrap_effects(state: &mut AppState, saved: Session) -> Vec<Effect> {
-    state.playlists.loading = true;
+    state.store.playlists.loading = true;
     // The playlists always: other library lists only if the last session showed one.
     let mut effects = vec![Effect::FetchPlaylists { offset: 0 }];
     effects.extend(restore(state, saved));
@@ -683,12 +681,12 @@ fn fail(state: &mut AppState, msg: &str) -> Vec<Effect> {
 /// Only what waited for this request stops waiting; the rest is still on its way.
 fn request_failed(state: &mut AppState, effect: &Effect) {
     match effect {
-        Effect::FetchPlaylists { .. } => state.playlists.load_failed(),
+        Effect::FetchPlaylists { .. } => state.store.playlists.load_failed(),
         Effect::RecheckPlaylists | Effect::RecheckList { .. } => state.recheck = None,
         // Still marked as changed, so `:refresh` or opening it reads it.
         Effect::UpdateTracks { context, .. } => state.updates.retain(|u| u.uri != *context),
-        Effect::FetchArtists { .. } => state.artists.load_failed(),
-        Effect::FetchAlbums { .. } => state.albums.load_failed(),
+        Effect::FetchArtists { .. } => state.store.artists.load_failed(),
+        Effect::FetchAlbums { .. } => state.store.albums.load_failed(),
         Effect::FetchTracks { context, offset } => {
             state.fetching.remove(&(context.clone(), *offset));
             if state.active_context.as_ref() == Some(context) {
@@ -713,16 +711,17 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
             state.pending_album.take_if(|(uri, _)| uri == context);
         }
         Effect::FetchReleases { uri, group, .. } => {
-            if let Some(page) = artist_page_mut(state, uri) {
-                page.stop_loading(*group);
+            if let Some((page, data)) = artist_page_mut(state, uri) {
+                data.stop_loading(*group);
                 // Read for a sort: don't go on asking.
-                if !page.fully_loaded() {
+                if !data.fully_loaded(page.filter) {
                     page.sort = None;
                 }
             }
         }
         Effect::Search { query: q, cat, .. } => {
-            if let Overlay::Search { category, query, results, loading_more, .. } = &mut state.overlay {
+            if let Overlay::Search { category, query, .. } = &state.overlay {
+                let Search { results, loading_more, .. } = &mut state.store.search;
                 if category == cat && search_terms(query) == *q {
                     *loading_more = false;
                     if matches!(results, Loadable::Loading) {

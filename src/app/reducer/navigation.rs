@@ -2,11 +2,13 @@ use super::*;
 
 pub(super) fn activate(state: &mut AppState) -> Vec<Effect> {
     // Enter on an edited query that hasn't gone out yet, or one that failed, sends it now.
-    if let Overlay::Search { results: Loadable::NotLoaded | Loadable::Failed, .. } = &state.overlay {
+    if searching(state) && matches!(state.store.search.results, Loadable::NotLoaded | Loadable::Failed) {
         return send_search(state);
     }
     // Search overlay has priority when open.
-    if let Overlay::Search { results: Loadable::Loaded(res), selected, query, .. } = &state.overlay {
+    if let (Overlay::Search { selected, query, .. }, Loadable::Loaded(res)) =
+        (&state.overlay, &state.store.search.results)
+    {
         let selected = *selected;
         match res {
             SearchResults::Tracks(tracks) => {
@@ -71,9 +73,9 @@ pub(super) fn activate(state: &mut AppState) -> Vec<Effect> {
         Pane::Library => {
             let f = state.lib_filter();
             let uri = match state.lib_mode {
-                LibraryMode::Playlists => state.playlists.picked(f).map(|p| p.uri.clone()),
-                LibraryMode::Artists => state.artists.picked(f).map(|a| a.uri.clone()),
-                LibraryMode::Albums => state.albums.picked(f).map(|a| a.uri.clone()),
+                LibraryMode::Playlists => state.playlists().picked(f).map(|p| p.uri.clone()),
+                LibraryMode::Artists => state.artists().picked(f).map(|a| a.uri.clone()),
+                LibraryMode::Albums => state.albums().picked(f).map(|a| a.uri.clone()),
             };
             if let Some(uri) = uri {
                 return open_root(state, uri);
@@ -186,6 +188,7 @@ pub(super) fn open_artist(state: &mut AppState, uri: Uri, keep_filter: bool) -> 
 pub(super) fn wants_more_releases(state: &AppState) -> bool {
     let margin = RELEASE_MARGIN.max(state.artist_cols as usize);
     let View::Artist(page) = &state.view else { return false };
+    let page = page.with(state.store.discography(&page.uri));
     // Name-filtered, more is read only from the last match.
     let margin = if page.name_filter.is_empty() { margin } else { 1 };
     page.shown().is_some_and(|list| !list.loading)
@@ -204,6 +207,7 @@ pub(super) fn more_releases(state: &mut AppState) -> Vec<Effect> {
 /// one at a time.
 pub(in crate::app) fn read_to_sort(state: &mut AppState) -> Vec<Effect> {
     let View::Artist(page) = &state.view else { return vec![] };
+    let page = page.with(state.store.discography(&page.uri));
     if page.sort.is_none() || page.fully_loaded() || page.shown().is_none_or(|list| list.loading) {
         return vec![];
     }
@@ -211,15 +215,16 @@ pub(in crate::app) fn read_to_sort(state: &mut AppState) -> Vec<Effect> {
 }
 
 fn next_releases(state: &mut AppState) -> Vec<Effect> {
-    let View::Artist(page) = &mut state.view else { return vec![] };
+    let View::Artist(page) = &state.view else { return vec![] };
+    let data = state.store.releases.entry(page.uri.clone()).or_default();
     // Read on from the filter's own group, so its exact total comes with this call.
-    if page.source().is_none() {
+    if data.source(page.filter).is_none() {
         if let Some(kind) = page.filter.group() {
-            page.seed_group(kind);
+            data.seed_group(kind);
         }
     }
-    let (uri, group) = (page.uri.clone(), page.source());
-    let list = page.shown_mut();
+    let (uri, group) = (page.uri.clone(), data.source(page.filter));
+    let list = data.shown_mut(page.filter);
     list.loading = true;
     vec![Effect::FetchReleases { uri, group, offset: list.items.len() as u32 }]
 }
@@ -227,11 +232,11 @@ fn next_releases(state: &mut AppState) -> Vec<Effect> {
 /// The name on the row the artist was opened from: the library list, a search
 /// result (the overlay is still open while the page opens), or a song.
 pub(super) fn artist_name(state: &AppState, uri: &str) -> String {
-    if let Some(a) = state.artists.items.iter().find(|a| a.uri == uri) {
+    if let Some(a) = state.store.artists.items.iter().find(|a| a.uri == uri) {
         return a.name.clone();
     }
-    match &state.overlay {
-        Overlay::Search { results: Loadable::Loaded(SearchResults::Artists(items)), .. } => {
+    match &state.store.search.results {
+        Loadable::Loaded(SearchResults::Artists(items)) if searching(state) => {
             items.iter().find(|a| a.uri == uri).map(|a| a.name.clone()).unwrap_or_default()
         }
         _ => {
@@ -243,16 +248,18 @@ pub(super) fn artist_name(state: &AppState, uri: &str) -> String {
 
 /// The shown list's first page, if missing or past its TTL: one call.
 pub(in crate::app) fn load_releases(state: &mut AppState) -> Vec<Effect> {
-    let View::Artist(page) = &mut state.view else { return vec![] };
-    if !page.releases_stale() || page.shown().is_some_and(|list| list.loading) {
+    let View::Artist(page) = &state.view else { return vec![] };
+    let data = state.store.releases.entry(page.uri.clone()).or_default();
+    let filter = page.filter;
+    if !data.stale(filter) || data.shown(filter).is_some_and(|list| list.loading) {
         return vec![];
     }
     // Wait for the first page on its way: it may hold every release.
-    if page.source().is_some() && page.fetched_at().is_none() && page.releases.loading {
+    if data.source(filter).is_some() && data.fetched_at().is_none() && data.releases.loading {
         return vec![];
     }
-    let (uri, group) = (page.uri.clone(), page.source());
-    page.shown_mut().loading = true;
+    let (uri, group) = (page.uri.clone(), data.source(filter));
+    data.shown_mut(filter).loading = true;
     vec![Effect::FetchReleases { uri, group, offset: 0 }]
 }
 
@@ -304,7 +311,7 @@ pub(super) fn change_setting(state: &mut AppState, row: Row, delta: i32) -> Vec<
 pub(super) fn park_view(state: &mut AppState) {
     let View::Artist(mut page) = std::mem::take(&mut state.view) else { return };
     // A sort cut short by leaving is dropped, not taken up again unasked.
-    if page.sort.is_some() && !page.fully_loaded() {
+    if page.sort.is_some() && !page.with(state.store.discography(&page.uri)).fully_loaded() {
         page.sort = None;
     }
     if state.artist_pages.len() >= ARTIST_PAGES_CAP && !state.artist_pages.contains_key(&page.uri) {
@@ -314,31 +321,38 @@ pub(super) fn park_view(state: &mut AppState) {
             .artist_pages
             .iter()
             .filter(|(u, _)| !kept(u))
-            .min_by_key(|(_, p)| p.fetched_at())
+            .min_by_key(|(u, _)| state.store.discography(u).fetched_at())
             .map(|(u, _)| u.clone());
         if let Some(uri) = oldest {
             state.artist_pages.remove(&uri);
+            state.store.releases.remove(&uri);
         }
     }
     state.artist_pages.insert(page.uri.clone(), page);
 }
 
-pub(super) fn artist_page_mut<'a>(state: &'a mut AppState, uri: &str) -> Option<&'a mut ArtistPage> {
-    match &mut state.view {
-        View::Artist(page) if page.uri == uri => Some(page),
-        _ => state.artist_pages.get_mut(uri),
-    }
+/// The page of `uri`, on screen or left, with its releases.
+pub(super) fn artist_page_mut<'a>(
+    state: &'a mut AppState,
+    uri: &str,
+) -> Option<(&'a mut ArtistPage, &'a mut Discography)> {
+    let page = match &mut state.view {
+        View::Artist(page) if page.uri == uri => page,
+        _ => state.artist_pages.get_mut(uri)?,
+    };
+    Some((page, state.store.releases.entry(uri.to_string()).or_default()))
 }
 
 pub(super) fn clamp_artist_cursor(state: &mut AppState) {
     if let View::Artist(page) = &mut state.view {
-        let n = page.choices().len();
+        let n = page.with(state.store.discography(&page.uri)).choices().len();
         page.selected = page.selected.min(n.saturating_sub(1));
     }
 }
 
 pub(super) fn selected_release(state: &AppState) -> Option<(Uri, Uri, u32)> {
     let View::Artist(page) = &state.view else { return None };
+    let page = page.with(state.store.discography(&page.uri));
     let r = page.shown()?.items.get(*page.choices().get(page.selected)?)?;
     Some((page.uri.clone(), r.uri.clone(), r.track_count))
 }

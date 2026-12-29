@@ -2,22 +2,21 @@
 //! except the reducer. The UI borrows it immutably to draw.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::num::NonZeroUsize;
-
-use lru::LruCache;
+use std::ops::Deref;
 use std::time::{Duration, Instant};
 
 use super::action::Edit;
 use super::filter::Sort;
 use super::filter::{shows, ReleaseFilter};
 use super::model::{
-    Album, Artist, Connection, Cover, Loadable, Playback, Playlist, Release, ReleaseKind, SearchCategory,
-    SearchResults, Track, Uri, LIKED_URI,
+    Album, Artist, Connection, Playback, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri, LIKED_URI,
 };
-use super::ports::Page;
 use super::session::Pending;
 use super::settings::{fit_width, CoverEra, Settings, SettingsPage, ViewMode};
-use super::store::{Cursor, Listing, Paged, Rows, Store};
+use super::store::{rows_at, with_cursor, Cursor, Discography, Listing, Paged, Rows, Store};
+
+#[cfg(test)]
+use super::ports::Page;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
@@ -87,24 +86,11 @@ impl Pane {
 #[derive(Clone, Debug)]
 pub enum Overlay {
     None,
-    Search {
-        query: String,
-        category: SearchCategory,
-        results: Loadable<SearchResults>,
-        selected: usize,
-        /// Results the search has in total (loaded lazily, a page at a time).
-        total: u32,
-        /// Raw results consumed so far, repeats included: the next page's offset.
-        fetched: u32,
-        loading_more: bool,
-    },
-    Command {
-        input: String,
-    },
+    Search { query: String, category: SearchCategory, selected: usize },
+    Command { input: String },
 }
 
 #[derive(Default)]
-#[expect(clippy::large_enum_variant, reason = "only one exists at a time")]
 pub enum View {
     #[default]
     Tracks,
@@ -112,206 +98,53 @@ pub enum View {
     Settings(SettingsPage),
 }
 
+/// An artist page as the user left it; its releases are in the store.
 pub struct ArtistPage {
     pub uri: Uri,
     /// From the row it was opened from (library or search): no call.
     pub name: String,
-    pub releases: Paged<Release>,
     /// Index into `choices()`.
     pub selected: usize,
-    releases_at: Option<Instant>,
     pub filter: ReleaseFilter,
     /// Name filter (`:/text`), on top of `filter`.
     pub name_filter: String,
     /// `:sort`, over what the filters keep.
     pub sort: Option<Sort>,
-    /// Each filter group's own list, and when its first page came.
-    groups: HashMap<ReleaseKind, (Paged<Release>, Option<Instant>)>,
-    /// Seeded groups still waiting for Spotify's own total.
-    seeded: HashSet<ReleaseKind>,
 }
 
-/// Page 0 replaces the list; any other page must continue it or is dropped.
-fn add_page(list: &mut Paged<Release>, at: &mut Option<Instant>, page: Page<Release>) {
-    if page.offset == 0 {
-        list.items.clear();
-        *at = Some(Instant::now());
-    } else if page.offset as usize != list.items.len() {
-        list.loading = false;
-        return;
-    }
-    list.absorb(page);
+/// A page with its releases: what the filters make of them.
+pub struct ArtistShown<'a> {
+    pub page: &'a ArtistPage,
+    pub data: &'a Discography,
 }
 
-impl ArtistPage {
-    const RELEASES_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+impl Deref for ArtistShown<'_> {
+    type Target = ArtistPage;
 
-    pub fn new(uri: Uri, name: String) -> Self {
-        Self {
-            uri,
-            name,
-            releases: Paged::default(),
-            selected: 0,
-            releases_at: None,
-            filter: ReleaseFilter::All,
-            name_filter: String::new(),
-            sort: None,
-            groups: HashMap::new(),
-            seeded: HashSet::new(),
-        }
+    fn deref(&self) -> &ArtistPage {
+        self.page
     }
+}
 
-    /// Where the filter reads (`None`: the all-releases list). What's here comes
-    /// first; its group is fetched only when nothing of its kind is loaded.
+impl<'a> ArtistShown<'a> {
     pub fn source(&self) -> Option<ReleaseKind> {
-        let kind = self.filter.group()?;
-        let read = self.releases_at.is_some();
-        let rank = |k: ReleaseKind| ReleaseKind::ORDER.iter().position(|o| *o == k);
-        let kind_all_in = self.releases.items.iter().any(|r| rank(r.kind) > rank(kind));
-        if read && (!self.releases.has_more() || kind_all_in) {
-            return None;
-        }
-        if self.groups.get(&kind).is_some_and(|(list, at)| at.is_some() || list.loading) {
-            return Some(kind);
-        }
-        if read && self.releases.items.iter().any(|r| self.filter.keeps(r)) {
-            return None;
-        }
-        Some(kind)
+        self.data.source(self.page.filter)
+    }
+
+    pub fn shown(&self) -> Option<&'a Listing<Release>> {
+        self.data.shown(self.page.filter)
     }
 
     pub fn shown_read(&self) -> bool {
-        match self.source() {
-            None => self.releases_at.is_some(),
-            Some(kind) => self.groups.get(&kind).is_some_and(|(_, at)| at.is_some()),
-        }
+        self.data.shown_read(self.page.filter)
     }
 
-    /// Missing, or past its TTL.
-    pub fn releases_stale(&self) -> bool {
-        let at = match self.source() {
-            None => self.releases_at,
-            Some(kind) => self.groups.get(&kind).and_then(|(_, at)| *at),
-        };
-        !matches!(at, Some(at) if at.elapsed() < Self::RELEASES_TTL)
-    }
-
-    /// `None` for a group not fetched yet.
-    pub fn shown(&self) -> Option<&Paged<Release>> {
-        match self.source() {
-            None => Some(&self.releases),
-            Some(kind) => self.groups.get(&kind).map(|(list, _)| list),
-        }
-    }
-
-    pub fn shown_mut(&mut self) -> &mut Paged<Release> {
-        match self.source() {
-            None => &mut self.releases,
-            Some(kind) => &mut self.groups.entry(kind).or_insert_with(|| (Paged::default(), None)).0,
-        }
-    }
-
-    /// Nothing more of the filter's kind to fetch. Spotify lists the groups in
-    /// order (albums, singles, compilations), so in the all-releases list a kind
-    /// is complete once a later one shows up.
     pub fn fully_loaded(&self) -> bool {
-        let Some(list) = self.shown() else { return false };
-        if !list.has_more() {
-            return true;
-        }
-        match (self.source(), self.filter.group()) {
-            (None, Some(kind)) => {
-                let rank = |k: ReleaseKind| ReleaseKind::ORDER.iter().position(|o| *o == k);
-                list.items.iter().any(|r| rank(r.kind) > rank(kind))
-            }
-            _ => false,
-        }
+        self.data.fully_loaded(self.page.filter)
     }
 
-    /// Start the filter's group from its releases already loaded, to fetch on and
-    /// get its exact total. Until then the all-releases total stands in, so a
-    /// failed call doesn't look complete.
-    pub fn seed_group(&mut self, kind: ReleaseKind) {
-        let items: Vec<Release> = self.releases.items.iter().filter(|r| r.kind == kind).cloned().collect();
-        let list = Paged::from(Listing::of(items, self.releases.total));
-        self.groups.insert(kind, (list, self.releases_at));
-        self.seeded.insert(kind);
-    }
-
-    /// `total` is Spotify's own, not the seed's stand-in.
     pub fn total_known(&self) -> bool {
-        self.source().is_none_or(|kind| !self.seeded.contains(&kind))
-    }
-
-    pub fn stop_loading(&mut self, group: Option<ReleaseKind>) {
-        let list = match group {
-            None => Some(&mut self.releases),
-            Some(kind) => self.groups.get_mut(&kind).map(|(list, _)| list),
-        };
-        if let Some(list) = list {
-            list.loading = false;
-        }
-    }
-
-    /// When its releases were fetched; the oldest page leaves the cache first.
-    pub fn fetched_at(&self) -> Option<Instant> {
-        self.releases_at
-    }
-
-    pub fn add_releases(&mut self, group: Option<ReleaseKind>, page: Page<Release>) {
-        match group {
-            None => add_page(&mut self.releases, &mut self.releases_at, page),
-            Some(kind) => {
-                let (list, at) = self.groups.entry(kind).or_insert_with(|| (Paged::default(), None));
-                let continues = page.offset == 0 || page.offset as usize == list.items.len();
-                add_page(list, at, page);
-                if continues {
-                    self.seeded.remove(&kind);
-                }
-            }
-        }
-        self.sync_groups();
-    }
-
-    /// Whichever list has read further fills in the other (same order), so a
-    /// filter switch never refetches. Only between fresh lists, one a prefix of the other.
-    fn sync_groups(&mut self) {
-        let fresh = |at: Option<Instant>| at.is_some_and(|t| t.elapsed() < Self::RELEASES_TTL);
-        if !fresh(self.releases_at) {
-            return;
-        }
-        for (kind, (group, at)) in self.groups.iter_mut() {
-            if !fresh(*at) {
-                continue;
-            }
-            let mine: Vec<Release> = self.releases.items.iter().filter(|r| r.kind == *kind).cloned().collect();
-            let n = mine.len().min(group.items.len());
-            if mine[..n].iter().zip(&group.items[..n]).any(|(a, b)| a.uri != b.uri) {
-                continue;
-            }
-            if group.items.len() > mine.len() {
-                // Only if the all-releases list ends inside this kind.
-                if self.releases.items.last().is_some_and(|r| r.kind == *kind) {
-                    self.releases.items.extend(group.items[mine.len()..].iter().cloned());
-                }
-            } else {
-                group.items.extend(mine.into_iter().skip(n));
-            }
-        }
-    }
-
-    /// A release on this page, from any list read.
-    pub fn release(&self, uri: &str) -> Option<&Release> {
-        let groups = self.groups.values().flat_map(|(list, _)| &list.items);
-        self.releases.items.iter().chain(groups).find(|r| r.uri == uri)
-    }
-
-    pub fn select(&mut self, uri: &str) {
-        let Some(list) = self.shown() else { return };
-        let at = self.choices().iter().position(|&i| list.items[i].uri == uri);
-        if let Some(i) = at {
-            self.selected = i;
-        }
+        self.data.total_known(self.page.filter)
     }
 
     /// Indexes into `shown()` in display order: albums, singles & EPs,
@@ -330,10 +163,29 @@ impl ArtistPage {
         }
         idx
     }
+}
 
-    /// Move by card rows in a `cols`-wide grid, keeping the column; wraps when `wrap`.
-    pub fn move_rows(&mut self, rows: i32, cols: usize, wrap: bool) {
-        let n = self.choices().len();
+impl ArtistPage {
+    pub fn new(uri: Uri, name: String) -> Self {
+        Self { uri, name, selected: 0, filter: ReleaseFilter::All, name_filter: String::new(), sort: None }
+    }
+
+    pub fn with<'a>(&'a self, data: &'a Discography) -> ArtistShown<'a> {
+        ArtistShown { page: self, data }
+    }
+
+    pub fn select(&mut self, data: &Discography, uri: &str) {
+        let shown = self.with(data);
+        let Some(list) = shown.shown() else { return };
+        if let Some(i) = shown.choices().iter().position(|&i| list.items[i].uri == uri) {
+            self.selected = i;
+        }
+    }
+
+    /// Move by card rows in a `cols`-wide grid, keeping the column.
+    pub fn move_rows(&mut self, data: &Discography, rows: i32, cols: usize) {
+        let shown = self.with(data);
+        let (n, wrap) = (shown.choices().len(), shown.fully_loaded());
         if n == 0 {
             return;
         }
@@ -358,52 +210,6 @@ impl ArtistPage {
             };
         }
         self.selected = i;
-    }
-
-    #[cfg(test)]
-    pub fn age(&mut self, by: Duration) {
-        if let Some(at) = &mut self.releases_at {
-            *at -= by;
-        }
-    }
-}
-
-/// Covers kept in memory (each ~12 KB), least recently used out first.
-const COVER_CACHE_CAP: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
-
-/// Values that cost extra API calls to work out, with when each was fetched.
-/// A stale value still shows until the background refreshes it.
-pub struct Timed<V> {
-    map: HashMap<Uri, (V, Instant)>,
-    ttl: Duration,
-}
-
-impl<V> Timed<V> {
-    pub fn new(ttl: Duration) -> Self {
-        Self { map: HashMap::new(), ttl }
-    }
-
-    pub fn get(&self, uri: &str) -> Option<&V> {
-        self.map.get(uri).map(|(v, _)| v)
-    }
-
-    pub fn is_fresh(&self, uri: &str) -> bool {
-        self.map.get(uri).is_some_and(|(_, at)| at.elapsed() < self.ttl)
-    }
-
-    pub fn remove(&mut self, uri: &str) {
-        self.map.remove(uri);
-    }
-
-    pub fn put(&mut self, uri: &str, value: V) {
-        self.map.insert(uri.to_string(), (value, Instant::now()));
-    }
-
-    #[cfg(test)]
-    pub fn age(&mut self, uri: &str, by: Duration) {
-        if let Some((_, at)) = self.map.get_mut(uri) {
-            *at -= by;
-        }
     }
 }
 
@@ -494,20 +300,15 @@ pub struct AppState {
     /// Cards per row as last drawn (`Action::ArtistColumns`).
     pub artist_cols: u16,
 
-    pub playlists: Paged<Playlist>,
+    /// Each library list's cursor, by `LibraryMode::index`.
+    pub lib_cursors: [Cursor; 3],
     /// `:refresh` is asking what changed in other apps.
     pub recheck: Option<Recheck>,
     /// Read again in the background, the first one now.
     pub updates: VecDeque<Update>,
-    pub artists: Paged<Artist>,
     /// Each library list's name filter (`:/text`), by `LibraryMode::index`.
     pub lib_filters: [String; 3],
-    /// Playlist lengths; `None` when too long or it couldn't be worked out.
-    pub playlist_lengths: Timed<Option<Duration>>,
-    /// Artists' release counts (albums + singles), from their first release page.
-    pub release_totals: Timed<u32>,
     pub background: Option<Background>,
-    pub albums: Paged<Album>,
 
     pub view: View,
     /// What Esc goes back to, most recent last: the artist page an album was
@@ -564,8 +365,6 @@ pub struct AppState {
     /// track was started meanwhile.
     pub resume_on_reconnect: bool,
 
-    /// Decoded album art keyed by URL.
-    pub cover_cache: LruCache<Uri, Cover>,
     /// Covers on their way (false) or that failed (true): neither is asked for
     /// again. Failures are forgotten when an artist page opens or a song starts.
     pub cover_asks: HashMap<Uri, bool>,
@@ -621,9 +420,6 @@ pub struct AppState {
     /// A change waiting for Spotify to say whether it's in the library: an
     /// album to remove, a song to like.
     pub pending_check: Option<Edit>,
-    /// Albums saved, artists followed and songs liked (true) or not (false), as checked or
-    /// edited this session; the loaded lists answer the rest.
-    pub saved: HashMap<Uri, bool>,
     /// Albums whose saved check is on its way.
     pub checking: HashSet<Uri>,
     /// When `:refresh` last went out: it's allowed every 30 s.
@@ -654,17 +450,10 @@ impl AppState {
             album_column: true,
             time_column: true,
             artist_cols: 1,
-            playlists: Paged::default(),
+            lib_cursors: Default::default(),
             recheck: None,
             updates: VecDeque::new(),
-            artists: Paged::default(),
-            // Playlists can be edited elsewhere; release counts rarely change.
-            // Long: opening a playlist refreshes it for free, so this only
-            // keeps the background lane from re-polling every row.
-            playlist_lengths: Timed::new(Duration::from_secs(24 * 60 * 60)),
-            release_totals: Timed::new(Duration::from_secs(24 * 60 * 60)),
             background: None,
-            albums: Paged::default(),
             view: View::Tracks,
             back: Vec::new(),
             go_to_song: None,
@@ -689,7 +478,6 @@ impl AppState {
             reconnected_at: None,
             stream_failing: false,
             resume_on_reconnect: false,
-            cover_cache: LruCache::new(COVER_CACHE_CAP),
             cover_asks: HashMap::new(),
             cover_batch: HashSet::new(),
             cover_due: None,
@@ -716,7 +504,6 @@ impl AppState {
             typing: Typing::default(),
             confirm: None,
             pending_check: None,
-            saved: HashMap::new(),
             checking: HashSet::new(),
             refreshed_at: None,
             quitting: None,
@@ -752,6 +539,31 @@ impl AppState {
             time_column: self.time_column,
             cover_era: self.cover_era,
         }
+    }
+
+    pub fn playlists(&self) -> Rows<'_, Playlist> {
+        rows_at(&self.store.playlists, self.lib_cursors[LibraryMode::Playlists.index()])
+    }
+
+    pub fn artists(&self) -> Rows<'_, Artist> {
+        rows_at(&self.store.artists, self.lib_cursors[LibraryMode::Artists.index()])
+    }
+
+    pub fn albums(&self) -> Rows<'_, Album> {
+        rows_at(&self.store.albums, self.lib_cursors[LibraryMode::Albums.index()])
+    }
+
+    /// Change a library list and where its cursor is, together.
+    pub fn edit_playlists<R>(&mut self, change: impl FnOnce(&mut Paged<Playlist>) -> R) -> R {
+        with_cursor(&mut self.store.playlists, &mut self.lib_cursors[LibraryMode::Playlists.index()], change)
+    }
+
+    pub fn edit_artists<R>(&mut self, change: impl FnOnce(&mut Paged<Artist>) -> R) -> R {
+        with_cursor(&mut self.store.artists, &mut self.lib_cursors[LibraryMode::Artists.index()], change)
+    }
+
+    pub fn edit_albums<R>(&mut self, change: impl FnOnce(&mut Paged<Album>) -> R) -> R {
+        with_cursor(&mut self.store.albums, &mut self.lib_cursors[LibraryMode::Albums.index()], change)
     }
 
     /// The track list on screen; empty when none is.
@@ -804,10 +616,7 @@ impl AppState {
     pub fn edit_rows<R>(&mut self, uri: &str, change: impl FnOnce(&mut Paged<Track>) -> R) -> Option<R> {
         let list = self.store.get_mut(uri)?;
         let cursor = self.cursors.entry(uri.to_string()).or_default();
-        let mut rows = Paged { list: std::mem::take(list), selected: cursor.selected, sort: cursor.sort };
-        let result = change(&mut rows);
-        (*list, cursor.selected) = (rows.list, rows.selected);
-        Some(result)
+        Some(with_cursor(list, cursor, change))
     }
 
     /// What an opened list told us: its song count, and its length once every
@@ -827,7 +636,7 @@ impl AppState {
     /// The same, `None` when nothing here can tell: not checked this session,
     /// and its list isn't fully loaded.
     pub fn library_says(&self, uri: &str) -> Option<bool> {
-        if let Some(saved) = self.saved.get(uri) {
+        if let Some(saved) = self.store.saved.get(uri) {
             return Some(*saved);
         }
         // For a song, no library list answers: `reducer::liked_says` reads Liked Songs.
@@ -835,10 +644,10 @@ impl AppState {
             return None;
         }
         let (listed, complete) = if uri.starts_with("spotify:artist:") {
-            let l = &self.artists;
+            let l = &self.store.artists;
             (l.items.iter().any(|a| a.uri == uri), !l.items.is_empty() && !l.has_more())
         } else {
-            let l = &self.albums;
+            let l = &self.store.albums;
             (l.items.iter().any(|a| a.uri == uri), !l.items.is_empty() && !l.has_more())
         };
         if listed {
@@ -862,13 +671,13 @@ impl AppState {
             });
         }
         let named = |name: &str| Some(name.to_string());
-        if let Some(p) = self.playlists.items.iter().find(|p| p.uri == uri) {
+        if let Some(p) = self.store.playlists.items.iter().find(|p| p.uri == uri) {
             return named(&p.name);
         }
-        if let Some(a) = self.albums.items.iter().find(|a| a.uri == uri) {
+        if let Some(a) = self.store.albums.items.iter().find(|a| a.uri == uri) {
             return named(&a.name);
         }
-        if let Some(a) = self.artists.items.iter().find(|a| a.uri == uri) {
+        if let Some(a) = self.store.artists.items.iter().find(|a| a.uri == uri) {
             return named(&a.name);
         }
         let shown = match &self.view {
@@ -879,7 +688,7 @@ impl AppState {
             if page.uri == uri {
                 return Some(page.name.clone()).filter(|n| !n.is_empty());
             }
-            if let Some(r) = page.release(uri) {
+            if let Some(r) = self.store.discography(&page.uri).release(uri) {
                 return named(&r.name);
             }
         }

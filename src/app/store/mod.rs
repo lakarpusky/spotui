@@ -1,15 +1,39 @@
-//! Every Spotify track list, once, by its address: the one on screen, the one
-//! kept for coming back and the one being edited are the same.
+//! What Spotify told us, once: the library lists, every track list by its
+//! address (the one on screen, the one kept for coming back and the one being
+//! edited are the same), releases, search results, covers and what's saved.
 
 mod listing;
+mod releases;
+mod timed;
 
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use lru::LruCache;
 
-use super::model::{Track, Uri};
+use super::model::{Album, Artist, Cover, Loadable, Playlist, SearchResults, Track, Uri};
 use super::ports::Page;
-pub use listing::{step, Cursor, Listing, Paged, Rows};
+pub use listing::{rows_at, step, with_cursor, Cursor, Listing, Paged, Rows};
+pub use releases::Discography;
+pub use timed::Timed;
+
+/// Covers kept in memory (each ~12 KB), least recently used out first.
+const COVER_CACHE_CAP: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
+
+/// Track lists kept.
+const LISTS_CAP: NonZeroUsize = NonZeroUsize::MIN.saturating_add(31);
+
+/// The results of the query in the search box.
+#[derive(Default)]
+pub struct Search {
+    pub results: Loadable<SearchResults>,
+    /// Results the search has in total (loaded lazily, a page at a time).
+    pub total: u32,
+    /// Raw results consumed so far, repeats included: the next page's offset.
+    pub fetched: u32,
+    pub loading_more: bool,
+}
 
 struct Held {
     songs: Listing<Track>,
@@ -17,18 +41,53 @@ struct Held {
     stale: bool,
 }
 
-/// The track lists seen, least recently used first out.
 pub struct Store {
+    pub playlists: Listing<Playlist>,
+    pub artists: Listing<Artist>,
+    pub albums: Listing<Album>,
+    /// The track lists seen, least recently used first out.
     lists: LruCache<Uri, Held>,
+    /// By artist, one for each page kept.
+    pub releases: HashMap<Uri, Discography>,
+    pub search: Search,
+    /// Albums saved, artists followed and songs liked (true) or not (false), as checked or
+    /// edited this session; the loaded lists answer the rest.
+    pub saved: HashMap<Uri, bool>,
+    /// Playlist lengths; `None` when too long or it couldn't be worked out.
+    pub playlist_lengths: Timed<Option<Duration>>,
+    /// Artists' release counts (albums + singles), from their first release page.
+    pub release_totals: Timed<u32>,
+    /// Decoded album art keyed by URL.
+    pub covers: LruCache<Uri, Cover>,
 }
 
 impl Default for Store {
     fn default() -> Self {
-        Self { lists: LruCache::new(NonZeroUsize::MIN.saturating_add(31)) }
+        Self {
+            playlists: Listing::empty(),
+            artists: Listing::empty(),
+            albums: Listing::empty(),
+            lists: LruCache::new(LISTS_CAP),
+            releases: HashMap::new(),
+            search: Search::default(),
+            saved: HashMap::new(),
+            // Playlists can be edited elsewhere; release counts rarely change.
+            // Long: opening a playlist refreshes it for free, so this only
+            // keeps the background lane from re-polling every row.
+            playlist_lengths: Timed::new(Duration::from_secs(24 * 60 * 60)),
+            release_totals: Timed::new(Duration::from_secs(24 * 60 * 60)),
+            covers: LruCache::new(COVER_CACHE_CAP),
+        }
     }
 }
 
 impl Store {
+    /// The artist's releases, empty when none are here.
+    pub fn discography(&self, uri: &str) -> &Discography {
+        static NONE: std::sync::LazyLock<Discography> = std::sync::LazyLock::new(Discography::default);
+        self.releases.get(uri).unwrap_or(&NONE)
+    }
+
     /// Whatever is known of the list, its first page possibly still on the way.
     pub fn get(&self, uri: &str) -> Option<&Listing<Track>> {
         self.lists.peek(uri).map(|held| &held.songs)

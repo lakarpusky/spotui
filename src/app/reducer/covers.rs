@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn want_cover(state: &AppState, url: Option<&str>) -> Option<Effect> {
     let url = url?;
-    if url.is_empty() || state.cover_cache.contains(url) {
+    if url.is_empty() || state.store.covers.contains(url) {
         return None;
     }
     Some(Effect::FetchCover { url: url.to_string() })
@@ -21,6 +21,7 @@ pub(super) fn next_covers(state: &mut AppState) -> Vec<Effect> {
         return vec![];
     }
     let View::Artist(page) = &state.view else { return vec![] };
+    let page = page.with(state.store.discography(&page.uri));
     let Some(list) = page.shown() else { return vec![] };
     let cards = page.choices();
     let mut near: Vec<usize> = (0..cards.len()).collect();

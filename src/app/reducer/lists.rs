@@ -83,9 +83,9 @@ pub(super) fn tracks_changed(state: &mut AppState, ctx: &Uri) {
 
 /// A fully loaded playlist gives its exact stats for free.
 pub(super) fn read_whole(state: &mut AppState, uri: &Uri, songs: usize, length: Duration) {
-    if let Some(row) = state.playlists.items.iter_mut().find(|p| p.uri == *uri) {
+    if let Some(row) = state.store.playlists.items.iter_mut().find(|p| p.uri == *uri) {
         row.track_count = songs as u32;
-        state.playlist_lengths.put(uri, Some(length));
+        state.store.playlist_lengths.put(uri, Some(length));
     }
 }
 
@@ -188,7 +188,7 @@ pub(super) fn liked_elsewhere(state: &mut AppState, mut songs: Vec<Uri>) -> Vec<
     songs.retain(|s| !state.own_likes.remove(s));
     // Which way each went isn't said.
     for song in &songs {
-        state.saved.remove(song);
+        state.store.saved.remove(song);
     }
     state.liked_pushed.extend(songs);
     read_liked(state)
@@ -216,9 +216,11 @@ pub(super) fn liked_now(state: &mut AppState, now: LikedNow) -> Vec<Effect> {
     let uri: Uri = model::LIKED_URI.into();
     update_playlist(state, now.row);
     match now.length {
-        Some(length) => state.playlist_lengths.put(&uri, Some(length)),
+        Some(length) => state.store.playlist_lengths.put(&uri, Some(length)),
         // The one known is old: the background lane reads it again.
-        None if state.playlist_lengths.get(&uri).is_some_and(Option::is_some) => state.playlist_lengths.remove(&uri),
+        None if state.store.playlist_lengths.get(&uri).is_some_and(Option::is_some) => {
+            state.store.playlist_lengths.remove(&uri)
+        }
         None => {}
     }
     let mut fx = vec![];
@@ -324,7 +326,7 @@ pub(super) fn rechecked_list(state: &mut AppState, uri: Uri, now: Option<model::
 pub(super) fn update_playlist(state: &mut AppState, mut new: model::Playlist) -> model::Playlist {
     /// Beyond this a new length costs too many calls for the few minutes it's off.
     const LENGTH_AGAIN_MAX: u32 = 100;
-    let Some(row) = state.playlists.items.iter_mut().find(|p| p.uri == new.uri) else {
+    let Some(row) = state.store.playlists.items.iter_mut().find(|p| p.uri == new.uri) else {
         state.store.outdate(&new.uri); // nothing to compare it with
         return new;
     };
@@ -340,7 +342,7 @@ pub(super) fn update_playlist(state: &mut AppState, mut new: model::Playlist) ->
         state.updates.iter_mut().filter(|u| u.uri == new.uri).for_each(Update::restart);
         // An edit made here moved the count and the length already.
         if old.track_count != new.track_count && new.track_count <= LENGTH_AGAIN_MAX {
-            state.playlist_lengths.remove(&new.uri);
+            state.store.playlist_lengths.remove(&new.uri);
         }
     }
     new
@@ -348,14 +350,16 @@ pub(super) fn update_playlist(state: &mut AppState, mut new: model::Playlist) ->
 
 /// The playlists as they are now, the cursor kept on its row. True if any changed.
 pub(super) fn update_playlists(state: &mut AppState, page: Page<model::Playlist>) -> bool {
-    let old = state.playlists.items.clone();
+    let old = state.store.playlists.items.clone();
     let items: Vec<_> = page.items.into_iter().map(|new| update_playlist(state, new)).collect();
-    let row = state.playlists.selected;
+    let row = state.lib_cursors[0].selected;
     let at = items.iter().position(|p| old.get(row).is_some_and(|on| on.uri == p.uri));
     let changed = items != old;
-    state.playlists = Paged { selected: at.unwrap_or(row), ..Default::default() };
-    state.playlists.absorb(Page { items, ..page });
-    onto_shown(&mut state.playlists, &state.lib_filters[LibraryMode::Playlists.index()]);
+    state.store.playlists = Listing::empty();
+    state.lib_cursors[LibraryMode::Playlists.index()] = Cursor { selected: at.unwrap_or(row), sort: None };
+    state.store.playlists.absorb(Page { items, ..page });
+    let filter = state.lib_filters[LibraryMode::Playlists.index()].clone();
+    state.edit_playlists(|l| onto_shown(l, &filter));
     changed
 }
 

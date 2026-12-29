@@ -4,23 +4,20 @@ use super::*;
 
 pub(super) fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
     let before = cursor(state);
-    if let Overlay::Search { results: Loadable::Loaded(res), selected, total, fetched, .. } = &mut state.overlay {
-        *selected = step(*selected, res.len(), delta, fetched >= total);
-    } else if searching(state) {
-        return vec![];
+    if let Overlay::Search { selected, .. } = &mut state.overlay {
+        let search = &state.store.search;
+        let Loadable::Loaded(res) = &search.results else { return vec![] };
+        *selected = step(*selected, res.len(), delta, search.fetched >= search.total);
     } else {
         match state.focus {
             Pane::Library => {
-                let f = &state.lib_filters[state.lib_mode.index()];
-                match state.lib_mode {
-                    LibraryMode::Playlists => state.playlists.move_matching(f, delta),
-                    LibraryMode::Artists => state.artists.move_matching(f, delta),
-                    LibraryMode::Albums => state.albums.move_matching(f, delta),
-                }
+                move_library(state, delta);
                 state.pending.library_row = None; // the user is choosing now
             }
             Pane::Tracks => match &mut state.view {
-                View::Artist(page) => page.move_rows(delta, state.artist_cols as usize, page.fully_loaded()),
+                View::Artist(page) => {
+                    page.move_rows(state.store.discography(&page.uri), delta, state.artist_cols as usize)
+                }
                 View::Tracks => {
                     if !state.songs().items.is_empty() {
                         state.go_to_song = None; // the user is choosing now
@@ -36,6 +33,17 @@ pub(super) fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
     rest_then_page(state, before)
 }
 
+/// The library list on screen's cursor, moved among what its filter shows.
+pub(in crate::app) fn move_library(state: &mut AppState, delta: i32) {
+    let f = state.lib_filter();
+    let to = match state.lib_mode {
+        LibraryMode::Playlists => state.playlists().moved(f, delta),
+        LibraryMode::Artists => state.artists().moved(f, delta),
+        LibraryMode::Albums => state.albums().moved(f, delta),
+    };
+    state.lib_cursors[state.lib_mode.index()].selected = to;
+}
+
 /// The search is open: its keys never reach the list hidden behind it.
 pub(super) fn searching(state: &AppState) -> bool {
     matches!(state.overlay, Overlay::Search { .. })
@@ -43,14 +51,14 @@ pub(super) fn searching(state: &AppState) -> bool {
 
 /// Which list the keys move, and where it is.
 pub(super) fn cursor(state: &AppState) -> (u8, usize) {
-    if let Overlay::Search { results: Loadable::Loaded(_), selected, .. } = &state.overlay {
+    if let (Overlay::Search { selected, .. }, Loadable::Loaded(_)) = (&state.overlay, &state.store.search.results) {
         return (0, *selected);
     }
     match state.focus {
         Pane::Library => match state.lib_mode {
-            LibraryMode::Playlists => (1, state.playlists.selected),
-            LibraryMode::Artists => (2, state.artists.selected),
-            LibraryMode::Albums => (3, state.albums.selected),
+            LibraryMode::Playlists => (1, state.lib_cursors[0].selected),
+            LibraryMode::Artists => (2, state.lib_cursors[1].selected),
+            LibraryMode::Albums => (3, state.lib_cursors[2].selected),
         },
         Pane::Tracks => match &state.view {
             View::Artist(page) => (4, page.selected),
@@ -72,38 +80,35 @@ pub(super) fn rest_then_page(state: &mut AppState, before: (u8, usize)) -> Vec<E
 }
 
 pub(super) fn page_in(state: &mut AppState) -> Vec<Effect> {
-    if let Overlay::Search { results: Loadable::Loaded(res), selected, total, fetched, loading_more, query, category } =
-        &mut state.overlay
-    {
+    if let Overlay::Search { selected, query, category } = &state.overlay {
+        let Search { results, total, fetched, loading_more } = &mut state.store.search;
+        let Loadable::Loaded(res) = results else { return vec![] };
         if *fetched < *total && !*loading_more && *selected + SEARCH_MARGIN >= res.len() {
             *loading_more = true;
             return vec![Effect::Search { query: search_terms(query), cat: *category, offset: *fetched }];
         }
         return vec![];
     }
-    if searching(state) {
-        return vec![];
-    }
     let f = &state.lib_filters[state.lib_mode.index()];
     match state.focus {
         Pane::Library => match state.lib_mode {
             LibraryMode::Playlists => {
-                let list = &mut state.playlists;
-                if list.wants_more_matching(f, LOAD_MARGIN) {
+                if state.playlists().wants_more_matching(f, LOAD_MARGIN) {
+                    let list = &mut state.store.playlists;
                     list.loading = true;
                     return vec![Effect::FetchPlaylists { offset: list.items.len() as u32 }];
                 }
             }
             LibraryMode::Artists => {
-                let list = &mut state.artists;
-                if list.wants_more_matching(f, LOAD_MARGIN) {
+                if state.artists().wants_more_matching(f, LOAD_MARGIN) {
+                    let list = &mut state.store.artists;
                     list.loading = true;
                     return vec![Effect::FetchArtists { after: list.items.last().map(|a| a.uri.clone()) }];
                 }
             }
             LibraryMode::Albums => {
-                let list = &mut state.albums;
-                if list.wants_more_matching(f, LOAD_MARGIN) {
+                if state.albums().wants_more_matching(f, LOAD_MARGIN) {
+                    let list = &mut state.store.albums;
                     list.loading = true;
                     return vec![Effect::FetchAlbums { offset: list.items.len() as u32 }];
                 }

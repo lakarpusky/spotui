@@ -191,7 +191,7 @@ fn sort_releases(state: &mut AppState, sort: Option<Sort>) -> Vec<Effect> {
     }
     page.sort = sort;
     page.selected = 0;
-    if sort.is_some() && !page.fully_loaded() {
+    if sort.is_some() && !page.with(state.store.discography(&page.uri)).fully_loaded() {
         set_notice(state, "\u{21bb}", "Reading the rest of the releases to sort them.".into());
         return read_to_sort(state);
     }
@@ -206,12 +206,15 @@ pub(super) const REFRESH_EVERY: Duration = Duration::from_secs(30);
 pub(super) fn refresh_command(state: &mut AppState) -> Vec<Effect> {
     let (loading, failed) = match (state.focus, &state.view) {
         (Pane::Library, _) => match state.lib_mode {
-            LibraryMode::Playlists => (state.playlists.loading, state.playlists.failed),
-            LibraryMode::Artists => (state.artists.loading, state.artists.failed),
-            LibraryMode::Albums => (state.albums.loading, state.albums.failed),
+            LibraryMode::Playlists => (state.store.playlists.loading, state.store.playlists.failed),
+            LibraryMode::Artists => (state.store.artists.loading, state.store.artists.failed),
+            LibraryMode::Albums => (state.store.albums.loading, state.store.albums.failed),
         },
         (Pane::Tracks, View::Tracks) => (state.songs().loading, state.songs().failed),
-        (Pane::Tracks, View::Artist(page)) => (page.shown().is_some_and(|list| list.loading), !page.shown_read()),
+        (Pane::Tracks, View::Artist(page)) => {
+            let page = page.with(state.store.discography(&page.uri));
+            (page.shown().is_some_and(|list| list.loading), !page.shown_read())
+        }
         (Pane::Tracks, View::Settings(_)) => (false, false),
     };
     // A list of the user's own may have changed in another app.

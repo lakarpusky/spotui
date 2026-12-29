@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use super::action::Effect;
 use super::model::{Album, Artist, Playlist, Release, ReleaseKind, Track};
-use super::reducer::{load_releases, read_to_sort, set_error};
-use super::state::{AppState, ArtistPage, LibraryMode, Pane, View};
+use super::reducer::{load_releases, move_library, read_to_sort, set_error};
+use super::state::{AppState, ArtistPage, Pane, View};
 use super::store::{step, Paged, Rows};
 
 /// What an artist page shows (`:albums` … `:all`). Singles and EPs share
@@ -245,14 +245,6 @@ impl<T: Named> Paged<T> {
     pub fn picked(&self, filter: &str) -> Option<&T> {
         self.rows().picked(filter)
     }
-
-    pub fn move_matching(&mut self, filter: &str, delta: i32) {
-        self.selected = self.rows().moved(filter, delta);
-    }
-
-    pub fn wants_more_matching(&self, filter: &str, margin: usize) -> bool {
-        self.rows().wants_more_matching(filter, margin)
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -329,11 +321,7 @@ fn set_name(state: &mut AppState, name: &str) -> Vec<Effect> {
     match state.focus {
         Pane::Library => {
             state.lib_filters[state.lib_mode.index()] = name.to_string();
-            match state.lib_mode {
-                LibraryMode::Playlists => state.playlists.move_matching(name, 0),
-                LibraryMode::Artists => state.artists.move_matching(name, 0),
-                LibraryMode::Albums => state.albums.move_matching(name, 0),
-            }
+            move_library(state, 0);
         }
         Pane::Tracks => match &mut state.view {
             View::Artist(page) => {

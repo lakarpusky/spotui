@@ -139,6 +139,18 @@ impl<T> DerefMut for Paged<T> {
     }
 }
 
+pub fn rows_at<T>(list: &Listing<T>, cursor: Cursor) -> Rows<'_, T> {
+    Rows { list, selected: cursor.selected, sort: cursor.sort }
+}
+
+/// Change a list and where its cursor is, together.
+pub fn with_cursor<T, R>(list: &mut Listing<T>, cursor: &mut Cursor, change: impl FnOnce(&mut Paged<T>) -> R) -> R {
+    let mut rows = Paged { list: std::mem::take(list), selected: cursor.selected, sort: cursor.sort };
+    let result = change(&mut rows);
+    (*list, cursor.selected, cursor.sort) = (rows.list, rows.selected, rows.sort);
+    result
+}
+
 /// A list as one view sees it. Its filtering and order are in `filter.rs`.
 pub struct Rows<'a, T> {
     pub list: &'a Listing<T>,

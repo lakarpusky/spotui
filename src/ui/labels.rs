@@ -9,7 +9,7 @@ use super::text::{fmt_length, plural, truncate};
 use super::theme;
 use crate::app::filter::{ReleaseFilter, Sort, SortBy};
 use crate::app::model::{Playback, Playlist, Release, ReleaseKind, RepeatMode};
-use crate::app::state::ArtistPage;
+use crate::app::state::ArtistShown;
 use crate::app::AppState;
 
 /// Where the list sits in the trail: "Artist › Album" when opened from an
@@ -34,7 +34,9 @@ pub fn list_name(state: &AppState) -> String {
     let artist = if page.name.is_empty() { "Artist" } else { page.name.as_str() };
     // A page restored from the last session has no releases until it's opened.
     let leaf = ctx
-        .and_then(|c| page.release(c).map(|r| r.name.clone()).or_else(|| state.context_name(c)))
+        .and_then(|c| {
+            state.store.discography(&page.uri).release(c).map(|r| r.name.clone()).or_else(|| state.context_name(c))
+        })
         .unwrap_or_else(|| "TRACKS".into());
     format!("{artist} › {leaf}{mark}")
 }
@@ -114,7 +116,7 @@ pub fn release_type(r: &Release) -> &'static str {
 }
 
 /// "12 albums", "3 EPs": a count only when exact, else the name. `None` unfiltered.
-pub fn filter_label(page: &ArtistPage) -> Option<String> {
+pub fn filter_label(page: ArtistShown) -> Option<String> {
     let (one, many, title) = match page.filter {
         ReleaseFilter::All => return None,
         ReleaseFilter::Albums => ("album", "albums", "Albums"),

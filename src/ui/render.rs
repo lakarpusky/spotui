@@ -11,7 +11,8 @@ use crate::app::model::{Connection, Cover, Loadable, Release, RepeatMode, Search
 use crate::app::ports::PortError;
 use crate::app::settings::{fit_width, library_max, CoverEra, Row, SettingsPage, ViewMode, TWO_PANES};
 use crate::app::state::{ArtistPage, LibraryMode, Overlay, Pane, View, WebLogin};
-use crate::app::store::{Listing, Paged};
+use crate::app::store::Search;
+use crate::app::store::{Listing, Rows};
 use crate::app::AppState;
 
 use super::covers::Covers;
@@ -256,9 +257,9 @@ fn library_pane(
     let open = open_item(state);
     let row_h = 3usize;
     let loading = match state.lib_mode {
-        LibraryMode::Albums => state.albums.loading,
-        LibraryMode::Playlists => state.playlists.loading,
-        LibraryMode::Artists => state.artists.loading,
+        LibraryMode::Albums => state.store.albums.loading,
+        LibraryMode::Playlists => state.store.playlists.loading,
+        LibraryMode::Artists => state.store.artists.loading,
     };
     // Rows that show whole (the last needs no divider), keeping a line for
     // "loading…". The next one is drawn too, so no gap is left at the bottom.
@@ -267,7 +268,7 @@ fn library_pane(
     let fit = |text: &str| truncate(text, list_area.width as usize);
     // The rows the filter keeps, and where the cursor sits among them.
     fn rows<T: crate::app::filter::Named>(
-        list: &Paged<T>,
+        list: Rows<'_, T>,
         filter: &str,
         offset: &mut usize,
         visible: usize,
@@ -281,8 +282,8 @@ fn library_pane(
     let mut lines = Vec::new();
     let (has_more, empty) = match state.lib_mode {
         LibraryMode::Albums => {
-            for (i, sel) in rows(&state.albums, filter, &mut offsets[2], visible_rows, &mut hits[2]) {
-                let a = &state.albums.items[i];
+            for (i, sel) in rows(state.albums(), filter, &mut offsets[2], visible_rows, &mut hits[2]) {
+                let a = &state.store.albums.items[i];
                 let style = library_row_style(focused, sel, open == Some(a.uri.as_str()));
                 lines.push(Line::from(Span::styled(fit(&a.name), style)));
                 let opened = state.opened_list_info(&a.uri);
@@ -291,29 +292,29 @@ fn library_pane(
                 lines.push(Line::from(Span::styled(info, Style::default().fg(theme::colors().sub))));
                 lines.push(divider());
             }
-            (state.albums.has_more(), nothing_in(&state.albums, "No saved albums"))
+            (state.store.albums.has_more(), nothing_in(&state.store.albums, "No saved albums"))
         }
         LibraryMode::Playlists => {
-            for (i, sel) in rows(&state.playlists, filter, &mut offsets[0], visible_rows, &mut hits[0]) {
-                let p = &state.playlists.items[i];
+            for (i, sel) in rows(state.playlists(), filter, &mut offsets[0], visible_rows, &mut hits[0]) {
+                let p = &state.store.playlists.items[i];
                 let style = library_row_style(focused, sel, open == Some(p.uri.as_str()));
                 lines.push(Line::from(Span::styled(fit(&p.name), style)));
-                let info = playlist_info(p, state.playlist_lengths.get(&p.uri).copied().flatten());
+                let info = playlist_info(p, state.store.playlist_lengths.get(&p.uri).copied().flatten());
                 lines.push(Line::from(Span::styled(fit(&info), Style::default().fg(theme::colors().sub))));
                 lines.push(divider());
             }
-            (state.playlists.has_more(), nothing_in(&state.playlists, "No playlists"))
+            (state.store.playlists.has_more(), nothing_in(&state.store.playlists, "No playlists"))
         }
         LibraryMode::Artists => {
-            for (i, sel) in rows(&state.artists, filter, &mut offsets[1], visible_rows, &mut hits[1]) {
-                let a = &state.artists.items[i];
+            for (i, sel) in rows(state.artists(), filter, &mut offsets[1], visible_rows, &mut hits[1]) {
+                let a = &state.store.artists.items[i];
                 let style = library_row_style(focused, sel, open == Some(a.uri.as_str()));
-                let about = catalog_label(state.release_totals.get(&a.uri)).unwrap_or_else(|| "Artist".into());
+                let about = catalog_label(state.store.release_totals.get(&a.uri)).unwrap_or_else(|| "Artist".into());
                 lines.push(Line::from(Span::styled(fit(&a.name), style)));
                 lines.push(Line::from(Span::styled(fit(&about), Style::default().fg(theme::colors().sub))));
                 lines.push(divider());
             }
-            (state.artists.has_more(), nothing_in(&state.artists, "No followed artists"))
+            (state.store.artists.has_more(), nothing_in(&state.store.artists, "No followed artists"))
         }
     };
     if loading {
@@ -607,7 +608,10 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
 fn artist_title(state: &AppState, page: &ArtistPage) -> String {
     let name = state.context_name(&page.uri).unwrap_or_else(|| "Artist".into());
     let mut parts = vec![if state.in_library(&page.uri) { format!("{name} ✓") } else { name }];
-    parts.extend(filter_label(page).or_else(|| catalog_label(state.release_totals.get(&page.uri))));
+    parts.extend(
+        filter_label(page.with(state.store.discography(&page.uri)))
+            .or_else(|| catalog_label(state.store.release_totals.get(&page.uri))),
+    );
     if !page.name_filter.is_empty() {
         parts.push(format!("“{}”", page.name_filter));
     }
@@ -625,6 +629,7 @@ fn grid_cols(width: usize) -> usize {
 
 /// Reports its column count, which the reducer's up/down needs.
 fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, view: &mut Viewports) {
+    let page = page.with(state.store.discography(&page.uri));
     let focused = state.focus == Pane::Tracks;
     let playing = state.playback.track.as_ref();
     let w = area.width as usize;
@@ -668,7 +673,7 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, v
                 None => release_type(r).to_string(),
             };
 
-            let art = match r.cover_url.as_ref().and_then(|u| Some((u, state.cover_cache.peek(u)?))) {
+            let art = match r.cover_url.as_ref().and_then(|u| Some((u, state.store.covers.peek(u)?))) {
                 Some((url, cover)) => view.covers.lines(url, cover, state.cover_era, cover_w, cover_h),
                 None => vec![vec![Span::styled(" ".repeat(cover_w), blank_cover)]; cover_h],
             };
@@ -733,7 +738,7 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Cov
     f.render_widget(block, area);
 
     let track = state.playback.track.as_ref();
-    let cover = track.and_then(|t| t.cover_url.as_ref()).and_then(|u| Some((u, state.cover_cache.peek(u)?)));
+    let cover = track.and_then(|t| t.cover_url.as_ref()).and_then(|u| Some((u, state.store.covers.peek(u)?)));
 
     let (title, artist) = track.map(|t| (t.title.clone(), t.artist_line())).unwrap_or_default();
     let song = [(title, theme::green_bold()), (artist, theme::dim())];
@@ -906,9 +911,10 @@ fn key_panel(f: &mut Frame, area: Rect, state: &AppState) {
 }
 
 fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usize) {
-    let Overlay::Search { query, category, results, selected, total, fetched, loading_more } = &state.overlay else {
+    let Overlay::Search { query, category, selected } = &state.overlay else {
         return;
     };
+    let Search { results, total, fetched, loading_more } = &state.store.search;
     f.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)

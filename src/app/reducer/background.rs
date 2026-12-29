@@ -13,7 +13,7 @@ pub(super) fn next_background(state: &mut AppState) -> Vec<Effect> {
         LibraryMode::Playlists => {
             let f = state.lib_filter();
             let Some(p) =
-                near_cursor(&state.playlists).find(|p| shows(*p, f) && !state.playlist_lengths.is_fresh(&p.uri))
+                near_cursor(state.playlists()).find(|p| shows(*p, f) && !state.store.playlist_lengths.is_fresh(&p.uri))
             else {
                 return vec![];
             };
@@ -32,8 +32,9 @@ pub(super) fn next_background(state: &mut AppState) -> Vec<Effect> {
 
 /// The list's items nearest the cursor first: the cursor, then one below,
 /// one above, and so on, up to `BACKGROUND_WINDOW` rows away.
-pub(super) fn near_cursor<T>(list: &Paged<T>) -> impl Iterator<Item = &T> {
-    let (sel, len) = (list.selected, list.items.len());
+pub(super) fn near_cursor<T>(rows: Rows<'_, T>) -> impl Iterator<Item = &T> {
+    let Rows { list, selected: sel, .. } = rows;
+    let len = list.items.len();
     (0..=BACKGROUND_WINDOW)
         .flat_map(move |d| [Some(sel + d), if d > 0 { sel.checked_sub(d) } else { None }])
         .flatten()
@@ -61,7 +62,7 @@ pub(super) fn playlist_length_page(
         }
         None => None,
         Some(page) => {
-            if let Some(p) = state.playlists.items.iter_mut().find(|p| p.uri == uri) {
+            if let Some(p) = state.store.playlists.items.iter_mut().find(|p| p.uri == uri) {
                 p.track_count = page.total;
             }
             *sum += page.length;
@@ -75,7 +76,7 @@ pub(super) fn playlist_length_page(
             }
         }
     };
-    state.playlist_lengths.put(&uri, length);
+    state.store.playlist_lengths.put(&uri, length);
     state.background = None;
     next_background(state)
 }

@@ -26,9 +26,9 @@ pub fn snapshot(state: &AppState) -> Session {
         }
     }
     let row = match state.lib_mode {
-        LibraryMode::Playlists => state.playlists.items.get(state.playlists.selected).map(|p| &p.uri),
-        LibraryMode::Artists => state.artists.items.get(state.artists.selected).map(|a| &a.uri),
-        LibraryMode::Albums => state.albums.items.get(state.albums.selected).map(|a| &a.uri),
+        LibraryMode::Playlists => state.store.playlists.items.get(state.lib_cursors[0].selected).map(|p| &p.uri),
+        LibraryMode::Artists => state.store.artists.items.get(state.lib_cursors[1].selected).map(|a| &a.uri),
+        LibraryMode::Albums => state.store.albums.items.get(state.lib_cursors[2].selected).map(|a| &a.uri),
     };
     Session {
         song,
@@ -69,12 +69,13 @@ fn artist_view(state: &AppState, uri: &str) -> Option<ArtistView> {
         _ => state.artist_pages.get(uri)?,
     };
     let (filter, at) = state.pending.artists.get(uri).copied().unwrap_or((page.filter, page.selected));
+    let complete = page.with(state.store.discography(&page.uri)).fully_loaded();
     Some(ArtistView {
         uri: page.uri.clone(),
         name: page.name.clone(),
         filter,
         name_filter: page.name_filter.clone(),
-        sort: page.sort.filter(|_| page.fully_loaded()),
+        sort: page.sort.filter(|_| complete),
         at,
     })
 }
@@ -200,14 +201,14 @@ pub(super) fn row_back(state: &mut AppState, mode: LibraryMode) {
     }
     let Some(row) = state.pending.library_row.take() else { return };
     match mode {
-        LibraryMode::Playlists => select_row(&mut state.playlists, |p| p.uri == row),
-        LibraryMode::Artists => select_row(&mut state.artists, |a| a.uri == row),
-        LibraryMode::Albums => select_row(&mut state.albums, |a| a.uri == row),
+        LibraryMode::Playlists => select_row(&state.store.playlists, &mut state.lib_cursors[0], |p| p.uri == row),
+        LibraryMode::Artists => select_row(&state.store.artists, &mut state.lib_cursors[1], |a| a.uri == row),
+        LibraryMode::Albums => select_row(&state.store.albums, &mut state.lib_cursors[2], |a| a.uri == row),
     }
 }
 
-fn select_row<T>(list: &mut Paged<T>, is_it: impl Fn(&T) -> bool) {
+fn select_row<T>(list: &Listing<T>, cursor: &mut Cursor, is_it: impl Fn(&T) -> bool) {
     if let Some(i) = list.items.iter().position(is_it) {
-        list.selected = i;
+        cursor.selected = i;
     }
 }

@@ -18,12 +18,9 @@ pub(super) fn search_edit(state: &mut AppState, f: impl FnOnce(&mut String)) -> 
 
 /// A new query (or category) is its own call: nothing of the last one stays.
 pub(super) fn clear_search_results(state: &mut AppState) {
-    if let Overlay::Search { results, selected, total, fetched, loading_more, .. } = &mut state.overlay {
+    if let Overlay::Search { selected, .. } = &mut state.overlay {
         *selected = 0;
-        *total = 0;
-        *fetched = 0;
-        *loading_more = false;
-        *results = Loadable::NotLoaded;
+        state.store.search = Default::default();
     }
 }
 
@@ -39,9 +36,9 @@ pub(super) fn due_search(state: &mut AppState) -> Vec<Effect> {
 pub(super) fn send_search(state: &mut AppState) -> Vec<Effect> {
     state.search_due = None;
     clear_search_results(state);
-    match &mut state.overlay {
-        Overlay::Search { query, category, results, .. } if search_terms(query).len() >= 2 => {
-            *results = Loadable::Loading;
+    match &state.overlay {
+        Overlay::Search { query, category, .. } if search_terms(query).len() >= 2 => {
+            state.store.search.results = Loadable::Loading;
             vec![Effect::Search { query: search_terms(query), cat: *category, offset: 0 }]
         }
         _ => vec![],
