@@ -3,10 +3,10 @@
 //! to perform.
 
 use crate::app::action::Edit;
-use crate::app::commands::changes::{change_checked, keep_list, remove_found};
 use crate::app::commands::perform;
+use crate::app::commands::{change_checked, keep_list, remove_found};
 use crate::app::model::{Connection, Uri};
-use crate::app::nav::cursor::cursor;
+use crate::app::nav::cursor;
 use crate::app::nav::search::search_loaded;
 use crate::app::nav::{LibraryMode, Nav};
 use crate::app::player::transport::{

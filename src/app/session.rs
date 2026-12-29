@@ -3,9 +3,9 @@
 
 use crate::app::commands::{perform, Intent};
 use crate::app::model::{Connection, Track, Uri};
-use crate::app::nav::cursor::searching;
 use crate::app::nav::filter::{ReleaseFilter, Sort};
 use crate::app::nav::open::{open_artist, open_context};
+use crate::app::nav::searching;
 use crate::app::nav::{ArtistPage, LibraryMode, Pane, Screen, Under};
 use crate::app::player::transport::reload;
 use crate::app::store::{Cursor, Listing, Paged};

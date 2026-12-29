@@ -4,20 +4,17 @@
 
 use crate::app::model::{Album, Artist, Cover, Loadable, Playlist, SearchResults, Track, Uri};
 use crate::app::ports::Page;
+pub use listing::{rows_at, step, with_cursor, Cursor, Listing, Paged, Rows};
 use lru::LruCache;
+pub use releases::Discography;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub mod edits;
 mod listing;
 pub mod pages;
 mod releases;
-mod timed;
-
-pub use listing::{rows_at, step, with_cursor, Cursor, Listing, Paged, Rows};
-pub use releases::Discography;
-pub use timed::Timed;
 
 /// Covers kept in memory (each ~12 KB), least recently used out first.
 const COVER_CACHE_CAP: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
@@ -171,6 +168,42 @@ impl Store {
             Some(true)
         } else {
             complete.then_some(false)
+        }
+    }
+}
+
+/// Values that cost extra API calls to work out, with when each was fetched.
+/// A stale value still shows until the background refreshes it.
+pub struct Timed<V> {
+    map: HashMap<Uri, (V, Instant)>,
+    ttl: Duration,
+}
+
+impl<V> Timed<V> {
+    pub fn new(ttl: Duration) -> Self {
+        Self { map: HashMap::new(), ttl }
+    }
+
+    pub fn get(&self, uri: &str) -> Option<&V> {
+        self.map.get(uri).map(|(v, _)| v)
+    }
+
+    pub fn is_fresh(&self, uri: &str) -> bool {
+        self.map.get(uri).is_some_and(|(_, at)| at.elapsed() < self.ttl)
+    }
+
+    pub fn remove(&mut self, uri: &str) {
+        self.map.remove(uri);
+    }
+
+    pub fn put(&mut self, uri: &str, value: V) {
+        self.map.insert(uri.into(), (value, Instant::now()));
+    }
+
+    #[cfg(test)]
+    pub fn age(&mut self, uri: &str, by: Duration) {
+        if let Some((_, at)) = self.map.get_mut(uri) {
+            *at -= by;
         }
     }
 }

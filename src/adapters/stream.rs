@@ -2,12 +2,13 @@
 //! drops a registered device while the official app is around, and every control
 //! call then 404s.
 
-pub mod pushed;
-
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
+use crate::adapters::login::{browser_log_in, browser_log_in_for_a_while, BrowserLogin};
+use crate::adapters::storage::vault::Vault;
+use crate::app::model::{Connection, Uri};
+use crate::app::ports::{Player, PortError, PortResult};
+use crate::app::settings::Settings;
+use crate::app::Action;
+use crate::timing;
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use futures_util::stream::select_all;
@@ -25,16 +26,13 @@ use librespot::playback::config::{AudioFormat, Bitrate, PlayerConfig};
 use librespot::playback::mixer::{self, Mixer, MixerConfig};
 use librespot::playback::player::{Player as LibrespotPlayer, PlayerEvent, PlayerEventChannel};
 use librespot::protocol::authentication::AuthenticationType;
+use protobuf::well_known_types::empty::Empty;
+use protobuf::{Message, UnknownValueRef};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
-
-use crate::app::model::{Connection, Uri};
-use crate::app::ports::{Player, PortError, PortResult};
-use crate::app::settings::Settings;
-use crate::app::Action;
-use crate::timing;
-
-use crate::adapters::login::browser::{self, Login};
-use crate::adapters::storage::vault::Vault;
 
 /// librespot's keymaster id — the only client Spotify's access point accepts for
 /// streaming. Accepts any 127.0.0.1 loopback redirect, so no app registration.
@@ -174,12 +172,11 @@ impl Controller {
     /// Given up on after a while, or when R asks again.
     async fn browser_login(&self) -> Result<String> {
         self.report(Connection::LoggingIn);
-        let login =
-            browser::log_in_for_a_while(KEYMASTER_ID, SESSION_REDIRECT, SESSION_SCOPES, &self.login_again).await;
+        let login = browser_log_in_for_a_while(KEYMASTER_ID, SESSION_REDIRECT, SESSION_SCOPES, &self.login_again).await;
         match login.context("session login failed")? {
-            Login::Done(token) => return Ok(token.access_token),
-            Login::CalledOff => self.starting_over.store(true, Relaxed),
-            Login::Unanswered => {}
+            BrowserLogin::Done(token) => return Ok(token.access_token),
+            BrowserLogin::CalledOff => self.starting_over.store(true, Relaxed),
+            BrowserLogin::Unanswered => {}
         }
         Err(anyhow!("no answer from the browser"))
     }
@@ -251,7 +248,7 @@ fn listen_for_changes(session: Session, tx: UnboundedSender<Action>) {
         while let Some(message) = pushed.next().await {
             let PayloadValue::Raw(payload) = message.payload else { continue };
             if message.uri.starts_with("hm://collection/") {
-                let songs = pushed::songs(&payload);
+                let songs = pushed_songs(&payload);
                 if !songs.is_empty() {
                     let _ = tx.send(Action::LikedElsewhere(songs));
                 }
@@ -479,6 +476,38 @@ impl Controller {
 }
 
 async fn keymaster_login() -> Result<String> {
-    let token = browser::log_in(KEYMASTER_ID, SESSION_REDIRECT, SESSION_SCOPES).await;
+    let token = browser_log_in(KEYMASTER_ID, SESSION_REDIRECT, SESSION_SCOPES).await;
     Ok(token.context("session login failed")?.access_token)
+}
+
+/// Spotify's protobuf here is undocumented, so it's read as an empty message:
+/// every field is kept as an unknown one.
+///
+/// The songs in a collection push: each item (field 1) holds its kind (field 1,
+/// 0 for a song) and its id (field 2). Anything else in it is skipped.
+pub fn pushed_songs(payload: &[u8]) -> Vec<Uri> {
+    let Ok(push) = Empty::parse_from_bytes(payload) else { return vec![] };
+    push.unknown_fields()
+        .iter()
+        .filter_map(|field| match field {
+            (1, UnknownValueRef::LengthDelimited(item)) => pushed_song(item),
+            _ => None,
+        })
+        .collect()
+}
+
+fn pushed_song(item: &[u8]) -> Option<Uri> {
+    let item = Empty::parse_from_bytes(item).ok()?;
+    let (mut kind, mut id) = (0, None);
+    for field in item.unknown_fields().iter() {
+        match field {
+            (1, UnknownValueRef::Varint(k)) => kind = k,
+            (2, UnknownValueRef::LengthDelimited(raw)) => id = SpotifyId::from_raw(raw).ok(),
+            _ => {}
+        }
+    }
+    if kind != 0 {
+        return None;
+    }
+    Some(format!("spotify:track:{}", id?.to_base62().ok()?).into())
 }

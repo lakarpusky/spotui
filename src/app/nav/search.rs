@@ -2,7 +2,7 @@
 
 use crate::app::app::fail;
 use crate::app::model::{Loadable, SearchCategory};
-use crate::app::nav::cursor::searching;
+use crate::app::nav::searching;
 use crate::app::nav::Overlay;
 use crate::app::ports::SearchPage;
 use crate::app::store::Search;

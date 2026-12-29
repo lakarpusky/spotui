@@ -16,7 +16,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time;
 
 use crate::adapters::storage::{session, settings};
-use crate::adapters::web::find::read_added;
+use crate::adapters::web::endpoints::read_added;
 use crate::adapters::web::gate::{retrying, OnRetry, RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, ON_RETRY, UPDATE};
 use crate::app::model::{Connection, Uri};
 use crate::app::nav::Overlay;

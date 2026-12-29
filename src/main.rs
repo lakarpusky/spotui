@@ -189,7 +189,6 @@ async fn build_backend(
     gate: Arc<adapters::web::gate::RateGate>,
     settings: &Settings,
 ) -> Result<Backend> {
-    use adapters::login::client_id;
     use adapters::storage::paths;
     use adapters::storage::vault;
     use adapters::web::endpoints::LiveApi;
@@ -221,7 +220,7 @@ async fn build_backend(
     // The user's own Spotify app (PKCE, so the id isn't a secret).
     let set = std::env::var("SPOTUI_CLIENT_ID").ok().filter(|id| !id.is_empty());
     let from_env = set.is_some();
-    let mut client = client_id::find(&dir, set, read_line, &mut stderr())?;
+    let mut client = login::find_client_id(&dir, set, read_line, &mut stderr())?;
 
     let web_login = timing::start("web login");
     let web = loop {
@@ -239,14 +238,14 @@ async fn build_backend(
                 };
                 let _ = writeln!(stderr(), "{said}\n");
                 // A saved one stays until a new one has logged in.
-                client = client_id::ask(read_line, &mut stderr())?;
+                client = login::ask_client_id(read_line, &mut stderr())?;
             }
             web => break web?,
         }
     };
     // Saved only now, so a mistyped one is asked again.
     if client.new {
-        if let Err(e) = client_id::save(&dir, &client.id) {
+        if let Err(e) = login::save_client_id(&dir, &client.id) {
             tracing::warn!(%e, "couldn't save the client id");
         }
     }

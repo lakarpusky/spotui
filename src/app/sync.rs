@@ -4,7 +4,7 @@
 use crate::app::action::Edit;
 use crate::app::app::{set_notice, WebLogin};
 use crate::app::model::{Loadable, Track, Uri};
-use crate::app::nav::cursor::cursor;
+use crate::app::nav::cursor;
 use crate::app::nav::filter::shows;
 use crate::app::nav::open::artist_page_mut;
 use crate::app::nav::search::{clear_search_results, search_terms, SEARCH_MARGIN};

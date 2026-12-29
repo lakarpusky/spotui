@@ -3,8 +3,8 @@
 use crate::app::app::fail;
 use crate::app::commands::GoTo;
 use crate::app::model::{Loadable, SearchResults, Track, Uri};
-use crate::app::nav::cursor::searching;
 use crate::app::nav::search::search_terms;
+use crate::app::nav::searching;
 use crate::app::nav::shown::picked_song;
 use crate::app::nav::{filter, ArtistPage, LibraryMode, Overlay, Pane, Screen, TrackScreen, Under};
 use crate::app::player::transport::{play_album, play_from_view, unavailable};

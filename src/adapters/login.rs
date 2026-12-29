@@ -1,10 +1,6 @@
 //! The Web API's OAuth login, under the user's own app id (its own rate quota);
 //! streaming logs in apart, in `stream.rs`.
 
-pub mod browser;
-pub mod client_id;
-
-use crate::adapters::login::client_id::ClientId;
 use crate::adapters::storage::paths::config_dir;
 use crate::adapters::storage::vault::Vault;
 use crate::adapters::web::gate::RateGate;
@@ -16,9 +12,12 @@ use anyhow::{anyhow, Context, Result};
 use librespot::oauth::{OAuthClientBuilder, OAuthToken};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
+use std::io::{self, Write};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::Notify;
 
 pub const WEB_REDIRECT: &str = "http://127.0.0.1:8889/login";
 
@@ -194,4 +193,112 @@ pub(super) fn read_refresh(status: StatusCode, body: &str, refresh: &str) -> Por
         token_type: "Bearer".into(),
         scopes: vec![],
     })
+}
+
+const CLIENT_ID_FILE: &str = "client_id";
+
+/// The user's own app: spotui ships no id.
+pub struct ClientId {
+    pub id: String,
+    /// Typed just now: to be saved once a login with it works.
+    pub new: bool,
+}
+
+/// Spotify's ids are 32 hex digits.
+fn valid_client_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// `set` is `SPOTUI_CLIENT_ID`. `read` takes a line, `None` when there's no more.
+pub fn find_client_id(
+    dir: &Path,
+    set: Option<String>,
+    read: impl FnMut() -> io::Result<Option<String>>,
+    out: &mut impl Write,
+) -> Result<ClientId> {
+    let saved = || {
+        std::fs::read_to_string(dir.join(CLIENT_ID_FILE))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| valid_client_id(s))
+    };
+    if let Some(id) = set.filter(|id| !id.is_empty()).or_else(saved) {
+        return Ok(ClientId { id, new: false });
+    }
+    ask_client_id(read, out)
+}
+
+pub fn ask_client_id(mut read: impl FnMut() -> io::Result<Option<String>>, out: &mut impl Write) -> Result<ClientId> {
+    write!(
+        out,
+        "spotui needs your own Spotify app (free, set up once):\n\n\
+         \x20 1. Create one at https://developer.spotify.com/dashboard, for the Web API.\n\
+         \x20 2. Add this redirect URI, exactly: {WEB_REDIRECT}\n\
+         \x20 3. Paste its Client ID here and press Enter.\n\nClient ID: "
+    )?;
+    loop {
+        out.flush()?;
+        let line = read()?;
+        let Some(line) = line else {
+            // No Enter was typed, so the prompt's line is still open.
+            writeln!(out)?;
+            return Err(anyhow!("No Client ID given. Start spotui again, or set SPOTUI_CLIENT_ID."));
+        };
+        let id = line.trim();
+        if valid_client_id(id) {
+            return Ok(ClientId { id: id.to_string(), new: true });
+        }
+        write!(out, "That isn't a Client ID (32 letters and numbers).\nClient ID: ")?;
+    }
+}
+
+pub fn save_client_id(dir: &Path, id: &str) -> std::io::Result<()> {
+    std::fs::write(dir.join(CLIENT_ID_FILE), format!("{id}\n"))
+}
+
+const BROWSER_WAIT: Duration = Duration::from_secs(3 * 60);
+
+pub enum BrowserLogin {
+    Done(OAuthToken),
+    /// `again` asked for a new one.
+    CalledOff,
+    Unanswered,
+}
+
+/// Wait for the browser as long as it takes. `redirect` is `http://host:port/login`.
+pub async fn browser_log_in(client_id: &str, redirect: &str, scopes: &[&str]) -> Result<OAuthToken> {
+    let client = OAuthClientBuilder::new(client_id, redirect, scopes.to_vec())
+        .open_in_browser()
+        .build()
+        .context("building OAuth client")?;
+    // It blocks its thread while it waits for the browser.
+    let tokio = tokio::runtime::Handle::current();
+    let login = tokio::task::spawn_blocking(move || tokio.block_on(client.get_access_token_async()));
+    Ok(login.await??)
+}
+
+/// Up to `BROWSER_WAIT`, or until `again`: the page may have been closed, and
+/// librespot would wait for it forever.
+pub async fn browser_log_in_for_a_while(
+    client_id: &str,
+    redirect: &str,
+    scopes: &[&str],
+    again: &Notify,
+) -> Result<BrowserLogin> {
+    let login = browser_log_in(client_id, redirect, scopes);
+    tokio::pin!(login);
+    let ended = tokio::select! {
+        token = &mut login => return token.map(BrowserLogin::Done),
+        _ = again.notified() => BrowserLogin::CalledOff,
+        _ = tokio::time::sleep(BROWSER_WAIT) => BrowserLogin::Unanswered,
+    };
+    // Only a connection ends its wait, and until then its port is taken.
+    let address = redirect.trim_start_matches("http://").trim_end_matches("/login");
+    loop {
+        let _ = std::net::TcpStream::connect(address);
+        tokio::select! {
+            _ = &mut login => return Ok(ended),
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+        }
+    }
 }

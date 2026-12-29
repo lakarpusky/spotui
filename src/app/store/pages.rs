@@ -2,8 +2,8 @@
 
 use crate::app::app::{fail, set_error, set_notice};
 use crate::app::model::{Album, Artist, Playlist, Release, ReleaseKind, Track, Uri};
+use crate::app::nav::filter::to_top;
 use crate::app::nav::open::{artist_page_mut, clamp_artist_cursor, find_song};
-use crate::app::nav::sort::to_top;
 use crate::app::nav::{ArtistPage, LibraryMode, Screen};
 use crate::app::player::transport::{next_in_queue, play_album};
 use crate::app::ports::{LikedNow, Page};

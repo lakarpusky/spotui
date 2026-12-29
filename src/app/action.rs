@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use super::commands::lookup::{Listed, Lookup};
 use super::commands::Intent;
+use super::commands::{Listed, Lookup};
 use super::model::{Album, Artist, Connection, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri};
 use super::ports::{LengthPage, LikedNow, Page, SearchPage};
 

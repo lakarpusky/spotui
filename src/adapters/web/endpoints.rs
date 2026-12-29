@@ -6,6 +6,7 @@ use crate::adapters::storage::liked::LikedSongs;
 use crate::adapters::web::gate::{BACKGROUND, UPDATE};
 use crate::adapters::web::http::{parse, WebAuth};
 use crate::adapters::web::wire::*;
+use crate::app::commands::{Added, Listed};
 use crate::app::model::{
     Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, SearchResults, Track, Uri, LIKED_URI,
 };
@@ -15,6 +16,7 @@ use crate::app::ports::{
 use async_trait::async_trait;
 use reqwest::Method;
 use serde_json::json;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -848,5 +850,38 @@ impl SpotifyApi for LiveApi {
         let cover = decode_cover(&bytes).ok_or_else(|| PortError::Other("could not decode album art".into()))?;
         self.auth.store_cover(url, &bytes);
         Ok(cover)
+    }
+}
+
+pub async fn read_added(api: &dyn SpotifyApi, among: &Added) -> PortResult<Listed> {
+    Ok(match among {
+        Added::Albums => Listed::Albums(read_all(|_, offset| api.albums(offset, PAGE)).await?),
+        Added::Artists => {
+            let page = |have: &[Artist], _| {
+                let after = have.last().map(|a| a.uri.clone());
+                async move { api.artists(after.as_ref(), PAGE).await }
+            };
+            Listed::Artists(read_all(page).await?)
+        }
+        Added::Songs(list) => Listed::Songs(read_all(|_, offset| api.tracks(&list.uri, offset, PAGE)).await?),
+    })
+}
+
+/// Every page of a list; `next` gets what's read so far and the next offset. All of it, since a
+/// second match further on means the name alone can't tell which to remove.
+pub(crate) async fn read_all<T, F>(mut next: impl FnMut(&[T], u32) -> F) -> PortResult<Vec<T>>
+where
+    F: Future<Output = PortResult<Page<T>>>,
+{
+    let mut all = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = next(&all, offset).await?;
+        let rows = page.items.len() as u32 + page.skipped;
+        offset += rows;
+        all.extend(page.items);
+        if rows == 0 || offset >= page.total {
+            return Ok(all);
+        }
     }
 }

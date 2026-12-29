@@ -4,14 +4,12 @@ mod artist;
 mod library;
 mod overlays;
 mod player_bar;
-mod settings;
 mod tracks;
 
 pub(in crate::ui) use artist::*;
 pub(in crate::ui) use library::*;
 pub(in crate::ui) use overlays::*;
 pub(in crate::ui) use player_bar::*;
-pub(in crate::ui) use settings::*;
 pub(in crate::ui) use tracks::*;
 
 use crate::app::model::{Cover, Uri};

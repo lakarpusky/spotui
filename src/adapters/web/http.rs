@@ -1,7 +1,6 @@
 //! The one way a Web API call goes out: cache, block check, rate gate, send, login
 //! refresh, retry, decode.
 
-use crate::adapters::login::browser::{self, Login};
 use crate::adapters::login::*;
 use crate::adapters::storage::cache::{DiskCache, Fresh};
 use crate::adapters::storage::session;
@@ -301,11 +300,11 @@ impl WebAuth {
         self.login_again.notify_waiters();
         let _one_at_a_time = self.logging_in.lock().await;
         let failed = |why: String| PortError::Other(format!("Couldn't log in to Spotify: {why}"));
-        let login = browser::log_in_for_a_while(&self.client_id, WEB_REDIRECT, WEB_SCOPES, &self.login_again).await;
+        let login = browser_log_in_for_a_while(&self.client_id, WEB_REDIRECT, WEB_SCOPES, &self.login_again).await;
         match login.map_err(|e| failed(e.to_string()))? {
-            Login::Done(tok) => self.accept(tok).await,
-            Login::CalledOff => return Ok(false),
-            Login::Unanswered => return Err(failed("no answer from the browser".into())),
+            BrowserLogin::Done(tok) => self.accept(tok).await,
+            BrowserLogin::CalledOff => return Ok(false),
+            BrowserLogin::Unanswered => return Err(failed("no answer from the browser".into())),
         }
         self.drop_other_account().await;
         Ok(true)

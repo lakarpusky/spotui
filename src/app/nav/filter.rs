@@ -4,13 +4,13 @@
 //! the order a track list or artist page is shown in (`:sort`), since both decide
 //! what's on screen.
 
-use crate::app::app::set_error;
+use crate::app::app::{set_error, set_notice};
 use crate::app::model::{Album, Artist, Playlist, Release, ReleaseKind, Track};
-use crate::app::nav::cursor::move_library;
+use crate::app::nav::move_library;
 use crate::app::nav::{ArtistPage, Pane, Screen};
 use crate::app::store::{step, Paged, Rows};
-use crate::app::sync::{load_releases, read_to_sort};
-use crate::app::{App, Effect};
+use crate::app::sync::{load_releases, read_to_sort, request_more_tracks};
+use crate::app::{model, App, Effect};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -340,6 +340,48 @@ pub(in crate::app) fn set_name(state: &mut App, name: &str) -> Vec<Effect> {
             }
             Screen::Settings { .. } => set_error(state, "There's nothing to filter on this page.".into()),
         },
+    }
+    vec![]
+}
+
+/// A playlist, an album or Liked Songs; not search results.
+pub(in crate::app) fn sortable(state: &App) -> bool {
+    state
+        .nav
+        .list()
+        .is_some_and(|c| c == model::LIKED_URI || c.starts_with("spotify:playlist:") || c.starts_with("spotify:album:"))
+}
+
+/// 1 call per 50 songs not on disk.
+pub(in crate::app) fn sort_songs(state: &mut App, sort: Option<Sort>) -> Vec<Effect> {
+    if state.track_cursor().sort == sort {
+        return vec![];
+    }
+    state.sort_songs_by(sort);
+    to_top(state);
+    if sort.is_some() && (state.songs().has_more() || state.songs().loading) {
+        set_notice(state, "\u{21bb}", "Reading the rest of the list to sort it.".into());
+        return request_more_tracks(state);
+    }
+    vec![]
+}
+
+pub(in crate::app) fn to_top(state: &mut App) {
+    let first = state.rows().matching(state.nav.list_filter()).first().copied();
+    state.select_song(first.unwrap_or(0));
+}
+
+/// 1 call per 10 releases still missing of what the type filter shows.
+pub(in crate::app) fn sort_releases(state: &mut App, sort: Option<Sort>) -> Vec<Effect> {
+    let Screen::Artist(page) = &mut state.nav.screen else { return vec![] };
+    if page.sort == sort {
+        return vec![];
+    }
+    page.sort = sort;
+    page.selected = 0;
+    if sort.is_some() && !page.with(state.store.discography(&page.uri)).fully_loaded() {
+        set_notice(state, "\u{21bb}", "Reading the rest of the releases to sort them.".into());
+        return read_to_sort(state);
     }
     vec![]
 }
