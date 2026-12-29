@@ -73,7 +73,7 @@ fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
 /// Left/right belong to the page shown instead of seeking.
 fn takes_across(state: &AppState) -> bool {
     let across = match state.nav.screen {
-        Screen::Artist(_) => state.artist_view == ViewMode::Grid,
+        Screen::Artist(_) => state.settings.artist_view == ViewMode::Grid,
         Screen::Settings { .. } => true,
         Screen::Tracks(_) => false,
     };

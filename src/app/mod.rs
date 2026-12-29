@@ -2,6 +2,7 @@ pub mod action;
 pub mod lookup;
 pub mod model;
 pub mod nav;
+pub mod player;
 pub mod ports;
 pub mod reducer;
 pub mod session;

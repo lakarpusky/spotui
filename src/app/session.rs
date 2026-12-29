@@ -1,18 +1,17 @@
 //! Where spotui was left, for the next start: the song, the page and the
 //! library panel. A search isn't kept: it opens on Liked Songs.
 
-use serde::{Deserialize, Serialize};
-
 use crate::app::model::{Connection, Track, Uri};
 use crate::app::nav::cursor::searching;
 use crate::app::nav::filter::{ReleaseFilter, Sort};
 use crate::app::nav::open::{open_artist, open_context};
 use crate::app::nav::{ArtistPage, LibraryMode, Pane, Screen, Under};
+use crate::app::player::transport::reload;
 use crate::app::reducer::apply_action;
 use crate::app::reducer::covers::want_cover;
-use crate::app::reducer::playback::{rebuild_shuffle_order, reload, upcoming};
 use crate::app::store::{Cursor, Listing, Paged};
 use crate::app::{model, Action, AppState, Effect};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -172,24 +171,24 @@ pub(in crate::app) fn artist_view(state: &AppState, uri: &str) -> Option<ArtistV
 }
 
 pub(in crate::app) fn song(state: &AppState) -> Option<Song> {
-    let track = state.playback.track.clone()?;
-    let context = state.playing_context.clone()?;
-    let queue = &state.play_queue;
+    let track = state.player.track.clone()?;
+    let context = state.player.context.clone()?;
+    let queue = &state.player.queue;
     Some(Song {
         track,
-        position_ms: state.display_progress().as_millis() as u64,
+        position_ms: state.player.display_progress().as_millis() as u64,
         search_query: state.search_query.clone().filter(|_| context == SEARCH),
         context,
-        name: state.playing_name.clone(),
+        name: state.player.name.clone(),
         queue: queue.items.clone(),
         at: queue.selected,
         total: queue.total,
         skipped: queue.skipped,
         sort: queue.sort,
-        play_order: state.play_order.clone(),
-        shuffle_order: state.shuffle_order.clone(),
-        shuffle_cursor: state.shuffle_cursor,
-        trail: state.playing_back.clone(),
+        play_order: state.player.play_order.clone(),
+        shuffle_order: state.player.shuffle_order.clone(),
+        shuffle_cursor: state.player.shuffle_cursor,
+        trail: state.player.back.clone(),
     })
 }
 
@@ -232,27 +231,27 @@ pub(in crate::app) fn restore(state: &mut AppState, saved: Session) -> Vec<Effec
 pub(in crate::app) fn restore_song(state: &mut AppState, song: Song) -> Vec<Effect> {
     let uri = song.track.uri.clone();
     let cover = song.track.cover_url.clone();
-    state.playback.progress = Duration::from_millis(song.position_ms).min(song.track.duration);
-    state.playback.is_playing = false;
-    state.playback.track = Some(song.track);
-    state.playing_context = Some(song.context);
-    state.playing_name = song.name;
-    state.playing_back = song.trail;
+    state.player.progress = Duration::from_millis(song.position_ms).min(song.track.duration);
+    state.player.transport.set_playing(false);
+    state.player.track = Some(song.track);
+    state.player.context = Some(song.context);
+    state.player.name = song.name;
+    state.player.back = song.trail;
     state.search_query = song.search_query;
     let len = song.queue.len();
     let queue = Listing { skipped: song.skipped, ..Listing::of(song.queue, song.total) };
-    state.play_queue = Paged { list: queue, selected: song.at, sort: song.sort };
+    state.player.queue = Paged { list: queue, selected: song.at, sort: song.sort };
     // The file can be edited by hand: an order that doesn't fit is left out.
     let fits = |order: &[usize]| order.len() == len && order.iter().all(|&i| i < len);
-    state.play_order = if fits(&song.play_order) { song.play_order } else { vec![] };
-    if state.playback.shuffle {
+    state.player.play_order = if fits(&song.play_order) { song.play_order } else { vec![] };
+    if state.player.shuffle {
         if fits(&song.shuffle_order) && song.shuffle_cursor < len {
-            (state.shuffle_order, state.shuffle_cursor) = (song.shuffle_order, song.shuffle_cursor);
+            (state.player.shuffle_order, state.player.shuffle_cursor) = (song.shuffle_order, song.shuffle_cursor);
         } else {
-            rebuild_shuffle_order(state);
+            state.player.rebuild_shuffle();
         }
     }
-    state.queue = upcoming(state, 10);
+    state.player.upcoming = state.player.next_songs(10);
     state.pending.held = true;
     // Still connecting: it loads once the stream is up.
     let mut fx = if state.connection == Connection::Online { reload(state, uri) } else { vec![] };

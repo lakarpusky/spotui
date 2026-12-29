@@ -2,27 +2,18 @@
 //! except the reducer. The UI borrows it immutably to draw.
 
 use crate::app::action::Edit;
-use crate::app::model::{Album, Artist, Connection, Playback, Playlist, Track, Uri, LIKED_URI};
+use crate::app::model::{Album, Artist, Connection, Playlist, Track, Uri, LIKED_URI};
 use crate::app::nav::filter::Sort;
 use crate::app::nav::{LibraryMode, Nav, Screen};
+use crate::app::player::Player;
 use crate::app::session::Pending;
-use crate::app::settings::{fit_width, CoverEra, Settings, ViewMode};
+use crate::app::settings::{fit_width, Prefs, Settings};
 use crate::app::store::{rows_at, with_cursor, Cursor, Listing, Paged, Rows, Store};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use crate::app::ports::Page;
-
-/// What the player holds. An ended or failed song can't be resumed, only loaded again.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Deck {
-    #[default]
-    Empty,
-    /// Asked for, no sound yet.
-    Loading,
-    Loaded,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WebLogin {
@@ -94,16 +85,9 @@ impl Typing {
 }
 
 pub struct AppState {
+    pub player: Player,
+    pub settings: Prefs,
     pub nav: Nav,
-
-    /// The library pane's width (columns), resizable.
-    pub lib_width: u16,
-    pub track_view: ViewMode,
-    pub artist_view: ViewMode,
-    pub cover_era: CoverEra,
-    /// The track list's columns that can be hidden (`:col`).
-    pub album_column: bool,
-    pub time_column: bool,
 
     /// `:refresh` is asking what changed in other apps.
     pub recheck: Option<Recheck>,
@@ -121,22 +105,6 @@ pub struct AppState {
     pub page_due: Option<(Instant, u8)>,
     /// Every track list seen (`songs()` is the one on screen).
     pub store: Store,
-    /// What plays next: the list playback was started from, kept apart from
-    /// the list on screen so browsing never changes it.
-    pub playing_context: Option<Uri>,
-    /// The playing list's name, saved when playback starts, so it's right
-    /// even after browsing away (search results, an album from search).
-    pub playing_name: Option<String>,
-    /// `selected` is the song playing.
-    pub play_queue: Paged<Track>,
-    /// The Esc trail playback started from, restored by `g`.
-    pub playing_back: Vec<Uri>,
-    /// Tracks that failed to load in a row. Playback stops at a limit instead
-    /// of running through the whole list (e.g. while offline).
-    pub failed_in_row: u8,
-    /// The current song has had its second try.
-    pub retried: bool,
-    pub deck: Deck,
     pub connection: Connection,
     /// Why the app is ending before it could play.
     pub start_failed: Option<String>,
@@ -148,9 +116,6 @@ pub struct AppState {
     pub reconnected_at: Option<Instant>,
     /// Songs keep failing though the connection looks fine.
     pub stream_failing: bool,
-    /// Play once the stream is back: it was playing when it dropped, or a
-    /// track was started meanwhile.
-    pub resume_on_reconnect: bool,
 
     /// Covers on their way (false) or that failed (true): neither is asked for
     /// again. Failures are forgotten when an artist page opens or a song starts.
@@ -159,29 +124,9 @@ pub struct AppState {
     pub cover_batch: HashSet<Uri>,
     /// No new batch before this, after one that downloaded something.
     pub cover_due: Option<Instant>,
-    pub queue: Vec<Track>,
 
-    /// When true, the next successful LoadedTracks should immediately advance
-    /// to the first newly loaded track (used when Next/EndOfTrack hits the
-    /// page boundary).
-    pub pending_advance: bool,
-    /// Album picked to play (Ctrl+Enter), waiting for its tracks, with the
-    /// Esc trail it was picked from.
-    pub pending_album: Option<(Uri, Vec<Uri>)>,
     /// Track pages asked for and not answered yet: (list, offset).
     pub fetching: HashSet<(Uri, u32)>,
-
-    /// Shuffled play order of the play queue (indices).
-    /// Empty when shuffle is off. Rebuilt on toggle; new pages join what's to come.
-    pub shuffle_order: Vec<usize>,
-    pub shuffle_cursor: usize,
-    /// The queue's order when it was started from a sorted list; empty otherwise.
-    pub play_order: Vec<usize>,
-    /// For shuffling.
-    pub rng: fastrand::Rng,
-
-    pub playback: Playback,
-    pub last_sync: Instant,
 
     pub last_error: Option<String>,
     /// What to say of each call being tried again, newest last.
@@ -220,12 +165,8 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             nav: Nav::new(fit_width(i32::MAX)),
-            lib_width: 26,
-            track_view: ViewMode::List,
-            artist_view: ViewMode::Grid,
-            cover_era: CoverEra::default(),
-            album_column: true,
-            time_column: true,
+            player: Player::default(),
+            settings: Prefs::default(),
             recheck: None,
             updates: VecDeque::new(),
             background: None,
@@ -233,33 +174,16 @@ impl AppState {
             search_due: None,
             page_due: None,
             store: Store::default(),
-            playing_context: None,
-            play_queue: Paged::default(),
-            failed_in_row: 0,
-            retried: false,
-            playing_name: None,
-            deck: Deck::Empty,
             connection: Connection::Online,
             start_failed: None,
             start_over: false,
             web_login: WebLogin::Good,
             reconnected_at: None,
             stream_failing: false,
-            resume_on_reconnect: false,
             cover_asks: HashMap::new(),
             cover_batch: HashSet::new(),
             cover_due: None,
-            queue: Vec::new(),
-            pending_advance: false,
-            pending_album: None,
             fetching: HashSet::new(),
-            playing_back: Vec::new(),
-            shuffle_order: Vec::new(),
-            shuffle_cursor: 0,
-            play_order: Vec::new(),
-            rng: fastrand::Rng::new(),
-            playback: Playback { volume: 100, ..Default::default() },
-            last_sync: Instant::now(),
             last_error: None,
             retrying: Vec::new(),
             error_at: Instant::now(),
@@ -280,31 +204,27 @@ impl AppState {
     }
 
     pub fn with_settings(settings: Settings) -> Self {
+        let Settings {
+            volume,
+            shuffle,
+            repeat,
+            lib_width,
+            track_view,
+            artist_view,
+            album_column,
+            time_column,
+            cover_era,
+        } = settings;
         let mut state = Self::new();
-        state.playback.volume = settings.volume;
-        state.playback.shuffle = settings.shuffle;
-        state.playback.repeat = settings.repeat;
-        state.lib_width = settings.lib_width;
-        state.track_view = settings.track_view;
-        state.artist_view = settings.artist_view;
-        state.album_column = settings.album_column;
-        state.time_column = settings.time_column;
-        state.cover_era = settings.cover_era;
+        (state.player.volume, state.player.shuffle, state.player.repeat) = (volume, shuffle, repeat);
+        state.settings = Prefs { lib_width, track_view, artist_view, album_column, time_column, cover_era };
         state
     }
 
     pub fn settings(&self) -> Settings {
-        Settings {
-            volume: self.playback.volume,
-            shuffle: self.playback.shuffle,
-            repeat: self.playback.repeat,
-            lib_width: self.lib_width,
-            track_view: self.track_view,
-            artist_view: self.artist_view,
-            album_column: self.album_column,
-            time_column: self.time_column,
-            cover_era: self.cover_era,
-        }
+        let Prefs { lib_width, track_view, artist_view, album_column, time_column, cover_era } = self.settings;
+        let Player { volume, shuffle, repeat, .. } = self.player;
+        Settings { volume, shuffle, repeat, lib_width, track_view, artist_view, album_column, time_column, cover_era }
     }
 
     pub fn playlists(&self) -> Rows<'_, Playlist> {
@@ -471,7 +391,7 @@ impl AppState {
     /// The library pane's width on screen. A small window shows less than was
     /// chosen, without forgetting it.
     pub fn library_width(&self) -> u16 {
-        self.lib_width.min(self.nav.lib_max)
+        self.settings.lib_width.min(self.nav.lib_max)
     }
 
     /// Wider or narrower than what's shown. Pushing past what the window
@@ -480,7 +400,7 @@ impl AppState {
         let shown = self.library_width();
         let next = fit_width(i32::from(shown) + by).min(self.nav.lib_max);
         if next != shown {
-            self.lib_width = next;
+            self.settings.lib_width = next;
         }
     }
 
@@ -520,20 +440,6 @@ impl AppState {
     /// nothing, so anything new that moves with time belongs here.
     pub fn clock(&self) -> (u64, Option<u64>, bool) {
         let message = self.last_error.is_some() || self.notice.is_some();
-        (self.display_progress().as_secs(), self.reconnect_wait().map(|left| left.as_secs()), message)
-    }
-
-    /// Progress to show = last known progress + time since the last push while
-    /// there's sound, clamped to track length. Keeps the bar moving between playback events
-    /// without the reducer doing clock math.
-    pub fn display_progress(&self) -> Duration {
-        if !self.playback.is_playing || self.deck != Deck::Loaded {
-            return self.playback.progress;
-        }
-        let p = self.playback.progress + self.last_sync.elapsed();
-        match &self.playback.track {
-            Some(t) => p.min(t.duration),
-            None => p,
-        }
+        (self.player.display_progress().as_secs(), self.reconnect_wait().map(|left| left.as_secs()), message)
     }
 }

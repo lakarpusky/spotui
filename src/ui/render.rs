@@ -97,7 +97,7 @@ fn panes(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> R
     }
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(state.lib_width.min(view.library_max)), Constraint::Min(20)])
+        .constraints([Constraint::Length(state.settings.lib_width.min(view.library_max)), Constraint::Min(20)])
         .split(area);
 
     library_pane(f, cols[0], state, &mut view.library, &mut view.hits, None);
@@ -433,11 +433,11 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, picked: usize, ima
         }
         let (name, value) = match row {
             Row::Shuffle => {
-                let on = state.playback.shuffle;
+                let on = state.player.shuffle;
                 ("Shuffle", switch(on))
             }
             Row::Repeat => {
-                let is = |mode| state.playback.repeat == mode;
+                let is = |mode| state.player.repeat == mode;
                 let modes = vec![
                     choice("off", is(RepeatMode::Off)),
                     dot(),
@@ -452,19 +452,19 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, picked: usize, ima
                 ("Library", vec![Span::styled("‹ ", theme::dim()), width, Span::styled(" ›", theme::dim())])
             }
             Row::TrackView => {
-                let is = |view| state.track_view == view;
+                let is = |view| state.settings.track_view == view;
                 let views = vec![choice("list", is(ViewMode::List)), dot(), choice("compact", is(ViewMode::Compact))];
                 ("Songs", views)
             }
             Row::ArtistView => {
-                let is = |view| state.artist_view == view;
+                let is = |view| state.settings.artist_view == view;
                 let views = vec![choice("grid", is(ViewMode::Grid)), dot(), choice("list", is(ViewMode::List))];
                 ("Releases", views)
             }
-            Row::AlbumColumn => ("Album", switch(state.album_column)),
-            Row::TimeColumn => ("Time", switch(state.time_column)),
+            Row::AlbumColumn => ("Album", switch(state.settings.album_column)),
+            Row::TimeColumn => ("Time", switch(state.settings.time_column)),
             Row::CoverEra => {
-                let is = |era| state.cover_era == era;
+                let is = |era| state.settings.cover_era == era;
                 let eras = vec![
                     choice("1985", is(CoverEra::Pixeled)),
                     dot(),
@@ -520,7 +520,7 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, picked: usize, ima
 /// The track list, with its column names in a full-width window.
 fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usize, kept: &mut Option<Vec<usize>>) {
     let focused = state.nav.focus == Pane::Tracks;
-    let with_artist = state.track_view != ViewMode::Compact;
+    let with_artist = state.settings.track_view != ViewMode::Compact;
     let row_h = if with_artist { 2 } else { 1 };
     // The names and their rule: in a smaller window both go,
     // and the songs take their rows.
@@ -532,17 +532,17 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
     let hits = kept.get_or_insert_with(|| state.rows().matching(filter));
     let at = hits.iter().position(|&i| i == selected).unwrap_or(0);
     let start = scroll(offset, at, hits.len(), visible);
-    let playing = state.playback.track.as_ref().map(|t| t.uri.as_str());
+    let playing = state.player.track.as_ref().map(|t| t.uri.as_str());
 
     let w = list_area.width as usize;
     let num_w = 4;
-    let time_w = if state.time_column { 6 } else { 0 };
+    let time_w = if state.settings.time_column { 6 } else { 0 };
     let rest = w.saturating_sub(num_w + time_w);
     // Even columns; the title takes what doesn't divide, and a hidden one's room.
     // In a small window the title takes the album's room too.
-    let album_w = if state.album_column && f.area().width >= FULL_COLS { rest / 2 } else { 0 };
+    let album_w = if state.settings.album_column && f.area().width >= FULL_COLS { rest / 2 } else { 0 };
     let title_w = rest - album_w;
-    let timed = |text: &str| if state.time_column { rcell(text, time_w) } else { String::new() };
+    let timed = |text: &str| if state.settings.time_column { rcell(text, time_w) } else { String::new() };
 
     let mut lines: Vec<Line> = Vec::new();
     if head > 0 {
@@ -564,7 +564,7 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
         let ink = theme::on(is_sel);
         let text = if t.playable { text } else { text.fg(ink.off) };
         let title_style = if is_playing { text.fg(theme::colors().green) } else { text };
-        let sounding = is_playing && state.playback.is_playing;
+        let sounding = is_playing && state.player.is_playing();
         let num = if sounding || (is_sel && t.playable) { "▶".to_string() } else { format!("{}", n + 1) };
         let num_style = match (is_sel, is_playing) {
             (true, _) => text,
@@ -632,10 +632,10 @@ fn grid_cols(width: usize) -> usize {
 fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, view: &mut Viewports) {
     let page = page.with(state.store.discography(&page.uri));
     let focused = state.nav.focus == Pane::Tracks;
-    let playing = state.playback.track.as_ref();
+    let playing = state.player.track.as_ref();
     let w = area.width as usize;
     // As a list: the same cards, one per row, at full width.
-    let list = state.artist_view == ViewMode::List;
+    let list = state.settings.artist_view == ViewMode::List;
     let cols = if list { 1 } else { grid_cols(w) };
     view.artist_cols = cols as u16;
     let card_w = if list { w } else { CARD_W.min(w) };
@@ -675,7 +675,7 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, v
             };
 
             let art = match r.cover_url.as_ref().and_then(|u| Some((u, state.store.covers.peek(u)?))) {
-                Some((url, cover)) => view.covers.lines(url, cover, state.cover_era, cover_w, cover_h),
+                Some((url, cover)) => view.covers.lines(url, cover, state.settings.cover_era, cover_w, cover_h),
                 None => vec![vec![Span::styled(" ".repeat(cover_w), blank_cover)]; cover_h],
             };
             let text = [(title, title_st), (meta, meta_st)];
@@ -738,7 +738,7 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Cov
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    let track = state.playback.track.as_ref();
+    let track = state.player.track.as_ref();
     let cover = track.and_then(|t| t.cover_url.as_ref()).and_then(|u| Some((u, state.store.covers.peek(u)?)));
 
     let (title, artist) = track.map(|t| (t.title.clone(), t.artist_line())).unwrap_or_default();
@@ -768,7 +768,7 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Cov
         .split(inner);
 
     if track.is_some() {
-        media_row(f, cols[0], cover, state.cover_era, covers, &song);
+        media_row(f, cols[0], cover, state.settings.cover_era, covers, &song);
     } else {
         no_song(f, cols[0]);
     }
@@ -776,15 +776,15 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Cov
     let right = cols[1];
     let rw = right.width as usize;
 
-    let next = state.queue.first().map(|t| t.title.as_str()).unwrap_or("—");
-    let from = state.playing_name.as_deref().filter(|_| track.is_some());
-    let modes = play_modes(&state.playback);
+    let next = state.player.upcoming.first().map(|t| t.title.as_str()).unwrap_or("—");
+    let from = state.player.name.as_deref().filter(|_| track.is_some());
+    let modes = play_modes(&state.player);
     // Shuffle and repeat end where the progress bar does, and the volume sits at
     // the edge, over the total time, with room for "100%" and a gap, so they
     // never move or crowd each other. Narrow: "up next" goes first, then the
     // volume, rather than either being cut.
     let width = |spans: &[Span]| spans.iter().map(|s| s.content.width()).sum::<usize>();
-    let level = format!("{}%", state.playback.volume);
+    let level = format!("{}%", state.player.volume);
     let tail = (total_s.len() + 1).max(VOLUME_W);
     let gap = tail.saturating_sub(level.len());
     let volume = [Span::raw(" ".repeat(gap)), Span::styled(level, theme::green())];
@@ -800,7 +800,7 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Cov
     top.push(Span::raw(" ".repeat(pad)));
     top.extend(controls);
 
-    let elapsed_s = fmt_duration(state.display_progress());
+    let elapsed_s = fmt_duration(state.player.display_progress());
     let bottom = if compact {
         let pad = rw.saturating_sub(elapsed_s.len() + 1 + total_s.len());
         vec![
@@ -860,7 +860,7 @@ fn legend_keys(state: &AppState) -> Vec<(&'static str, &'static str)> {
     let on_artist = state.nav.focus == Pane::Tracks && matches!(state.nav.screen, Screen::Artist(_));
     let playing_shown = matches!(state.nav.screen, Screen::Tracks(_))
         && state.nav.list().is_some()
-        && state.nav.list() == state.playing_context.as_deref();
+        && state.nav.list() == state.player.context.as_deref();
 
     let on_settings = state.nav.focus == Pane::Tracks && matches!(state.nav.screen, Screen::Settings { .. });
 
@@ -868,7 +868,7 @@ fn legend_keys(state: &AppState) -> Vec<(&'static str, &'static str)> {
     if !state.nav.back.is_empty() || matches!(state.nav.screen, Screen::Settings { .. }) {
         keys.push(("Esc", "Back"));
     }
-    if state.playing_context.is_some() && !playing_shown {
+    if state.player.context.is_some() && !playing_shown {
         keys.push(("g", "Now playing"));
     }
     if on_artist {
@@ -1061,8 +1061,8 @@ impl Viewports {
 }
 
 fn progress_ratio(state: &AppState) -> f64 {
-    match &state.playback.track {
-        Some(t) if !t.duration.is_zero() => state.display_progress().as_secs_f64() / t.duration.as_secs_f64(),
+    match &state.player.track {
+        Some(t) if !t.duration.is_zero() => state.player.display_progress().as_secs_f64() / t.duration.as_secs_f64(),
         _ => 0.0,
     }
 }

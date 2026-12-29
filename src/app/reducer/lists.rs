@@ -3,10 +3,10 @@
 use crate::app::model::{Track, Uri};
 use crate::app::nav::open::{clamp_artist_cursor, find_song};
 use crate::app::nav::LibraryMode;
+use crate::app::player::transport::next_in_queue;
 use crate::app::ports::{LikedNow, Page};
 use crate::app::reducer::commands::to_top;
 use crate::app::reducer::edits::onto_shown;
-use crate::app::reducer::playback::{extend_shuffle_order, next_in_queue, upcoming};
 use crate::app::reducer::{fail, set_error, set_notice};
 use crate::app::session::song_back;
 use crate::app::state::{LikedReading, Update};
@@ -26,18 +26,18 @@ pub(in crate::app) fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Trac
     let continues = state.store.get(&ctx).is_some_and(|list| p.offset == list.next_offset());
     let for_view = continues && state.nav.list() == Some(ctx.as_str());
     let for_queue =
-        state.playing_context.as_deref() == Some(ctx.as_str()) && p.offset == state.play_queue.next_offset();
+        state.player.context.as_deref() == Some(ctx.as_str()) && p.offset == state.player.queue.next_offset();
     if !for_view && !for_queue {
         no_longer_coming(state, &ctx, p.offset);
         return vec![];
     }
     if for_queue {
-        let before = state.play_queue.items.len();
-        state.play_queue.absorb(p.clone());
-        if state.playback.shuffle {
-            extend_shuffle_order(state, before);
+        let before = state.player.queue.items.len();
+        state.player.queue.absorb(p.clone());
+        if state.player.shuffle {
+            state.player.extend_shuffle(before);
         }
-        state.queue = upcoming(state, 10);
+        state.player.upcoming = state.player.next_songs(10);
     }
     let brought = p.items.len() + p.skipped as usize > 0;
     // The list held takes it too when only the queue asked, so `g` reads on.
@@ -64,8 +64,8 @@ pub(in crate::app) fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Trac
     if for_view {
         song_back(state);
     }
-    if for_queue && state.pending_advance {
-        state.pending_advance = false;
+    if for_queue && state.player.pending_advance {
+        state.player.pending_advance = false;
         fx.extend(next_in_queue(state));
     }
     fx
@@ -274,9 +274,9 @@ pub(in crate::app) fn read_again(state: &mut AppState, ctx: &Uri, offset: u32) -
             starts.push(list.next_offset());
         }
     }
-    let queued = state.playing_context.as_ref() == Some(ctx);
-    if queued && state.play_queue.outdated.take_if(|at| *at == offset).is_some() {
-        starts.push(state.play_queue.next_offset());
+    let queued = state.player.context.as_ref() == Some(ctx);
+    if queued && state.player.queue.outdated.take_if(|at| *at == offset).is_some() {
+        starts.push(state.player.queue.next_offset());
         if !on_screen {
             no_longer_coming(state, ctx, offset);
         }

@@ -48,8 +48,8 @@ pub(in crate::app) fn submit_command(state: &mut AppState) -> Vec<Effect> {
         }
         "vol" | "volume" => match parts.get(1).and_then(|v| v.parse::<u8>().ok()) {
             Some(v) => {
-                state.playback.volume = v.min(100);
-                vec![Effect::SetVolume(state.playback.volume)]
+                state.player.volume = v.min(100);
+                vec![Effect::SetVolume(state.player.volume)]
             }
             None => {
                 set_error(state, "Usage: :vol <0-100>".into());
@@ -59,7 +59,7 @@ pub(in crate::app) fn submit_command(state: &mut AppState) -> Vec<Effect> {
         "play" | "pause" => {
             // Offline, the choice waits in `resume_on_reconnect`.
             let online = state.connection == Connection::Online;
-            let playing = if online { state.playback.is_playing } else { state.resume_on_reconnect };
+            let playing = if online { state.player.is_playing() } else { state.player.resume_on_reconnect };
             if playing == (parts[0] == "play") {
                 vec![]
             } else {
@@ -116,8 +116,8 @@ pub(in crate::app) fn view_command(state: &mut AppState, line: &str) -> Vec<Effe
         _ => return fail(state, "Usage: :view:list, :view:grid or :view:compact"),
     };
     match (&state.nav.screen, view) {
-        (Screen::Tracks(_), ViewMode::List | ViewMode::Compact) => state.track_view = view,
-        (Screen::Artist(_), ViewMode::List | ViewMode::Grid) => state.artist_view = view,
+        (Screen::Tracks(_), ViewMode::List | ViewMode::Compact) => state.settings.track_view = view,
+        (Screen::Artist(_), ViewMode::List | ViewMode::Grid) => state.settings.artist_view = view,
         (_, ViewMode::Grid) => return fail(state, ":view:grid is only available on an artist page."),
         (_, ViewMode::Compact) => return fail(state, ":view:compact is only available inside a playlist or album."),
         (Screen::Settings { .. }, ViewMode::List) => return fail(state, "The settings have no list view."),

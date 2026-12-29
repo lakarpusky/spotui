@@ -34,6 +34,27 @@ impl CoverEra {
     }
 }
 
+/// How things look, as the user set it. What plays (volume, shuffle, repeat) is
+/// the player's.
+#[derive(Clone, Copy, Debug)]
+pub struct Prefs {
+    pub lib_width: u16,
+    pub track_view: ViewMode,
+    pub artist_view: ViewMode,
+    pub album_column: bool,
+    pub time_column: bool,
+    pub cover_era: CoverEra,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        let Settings { lib_width, track_view, artist_view, album_column, time_column, cover_era, .. } =
+            Settings::default();
+        Self { lib_width, track_view, artist_view, album_column, time_column, cover_era }
+    }
+}
+
+/// What's kept in the file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {

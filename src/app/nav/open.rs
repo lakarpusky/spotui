@@ -1,11 +1,11 @@
 //! Opening, going back and leaving: the screen and the way back.
 
-use crate::app::model::{Loadable, SearchResults, Uri};
+use crate::app::model::{Loadable, SearchResults, Track, Uri};
 use crate::app::nav::cursor::searching;
 use crate::app::nav::{filter, ArtistPage, LibraryMode, Overlay, Pane, Screen, TrackScreen, Under};
+use crate::app::player::transport::{play_album, play_from_view, unavailable};
 use crate::app::reducer::edits::picked_song;
 use crate::app::reducer::lists::{check_saved, drop_cut_sort, request_more_tracks, updating};
-use crate::app::reducer::playback::{play_album, play_from_view, unavailable};
 use crate::app::reducer::search::{search_terms, send_search};
 use crate::app::reducer::{apply_action, fail, ARTIST_PAGES_CAP, RELEASE_MARGIN};
 use crate::app::settings::{Row, ViewMode};
@@ -318,14 +318,16 @@ pub(in crate::app) fn change_setting(state: &mut AppState, row: Row, delta: i32)
         }
         Row::LibraryWidth => state.resize_library(2 * delta),
         Row::TrackView => {
-            state.track_view = if state.track_view == ViewMode::List { ViewMode::Compact } else { ViewMode::List };
+            state.settings.track_view =
+                if state.settings.track_view == ViewMode::List { ViewMode::Compact } else { ViewMode::List };
         }
         Row::ArtistView => {
-            state.artist_view = if state.artist_view == ViewMode::Grid { ViewMode::List } else { ViewMode::Grid };
+            state.settings.artist_view =
+                if state.settings.artist_view == ViewMode::Grid { ViewMode::List } else { ViewMode::Grid };
         }
-        Row::AlbumColumn => state.album_column = !state.album_column,
-        Row::TimeColumn => state.time_column = !state.time_column,
-        Row::CoverEra => state.cover_era = state.cover_era.step(delta),
+        Row::AlbumColumn => state.settings.album_column = !state.settings.album_column,
+        Row::TimeColumn => state.settings.time_column = !state.settings.time_column,
+        Row::CoverEra => state.settings.cover_era = state.settings.cover_era.step(delta),
     }
     vec![]
 }
@@ -351,7 +353,7 @@ pub(in crate::app) fn park_view(state: &mut AppState) {
     }
     if state.nav.pages.len() >= ARTIST_PAGES_CAP && !state.nav.pages.contains_key(&page.uri) {
         // Never a page Esc or `g` leads back to.
-        let kept = |u: &Uri| state.nav.back.contains(u) || state.playing_back.contains(u);
+        let kept = |u: &Uri| state.nav.back.contains(u) || state.player.back.contains(u);
         let oldest = state
             .nav
             .pages
@@ -409,10 +411,10 @@ pub(in crate::app) fn play_artist_release(state: &mut AppState) -> Vec<Effect> {
     if let Some(hit) = state.store.fresh(&uri).map(Listing::copy) {
         return play_album(state, uri, hit.into(), back);
     }
-    if state.pending_album.as_ref().is_some_and(|(u, _)| *u == uri) {
+    if state.player.pending_album.as_ref().is_some_and(|(u, _)| *u == uri) {
         return vec![]; // already on its way
     }
-    state.pending_album = Some((uri.clone(), back));
+    state.player.pending_album = Some((uri.clone(), back));
     vec![Effect::FetchTracks { context: uri, offset: 0 }]
 }
 
@@ -438,10 +440,54 @@ pub(in crate::app) fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect
     state.store.put(&uri, Listing::awaited());
     state.nav.cursors.remove(&uri);
     // Being fetched to play (Ctrl+Enter): that reply fills the list too.
-    if state.pending_album.as_ref().is_some_and(|(u, _)| *u == uri) {
+    if state.player.pending_album.as_ref().is_some_and(|(u, _)| *u == uri) {
         return check;
     }
     let mut fx = vec![Effect::FetchTracks { context: uri, offset: 0 }];
     fx.extend(check);
     fx
+}
+
+/// Show the list that's playing with the cursor on the current song: the copy
+/// in memory, or rebuilt from the play queue (search results aren't cached).
+/// No calls either way.
+pub(in crate::app) fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
+    let Some(ctx) = state.player.context.clone() else { return vec![] };
+    state.nav.focus = Pane::Tracks;
+    if matches!(state.nav.screen, Screen::Settings { .. }) {
+        park_view(state); // the list behind it may be the one playing
+    }
+    let playing = state.player.track.as_ref().map(|t| t.uri.clone());
+    let is_playing = |t: &Track| Some(&t.uri) == playing.as_ref();
+    let on_screen = matches!(state.nav.screen, Screen::Tracks(_)) && state.nav.list() == Some(ctx.as_str());
+    if !on_screen {
+        park_view(state);
+        // The list held follows edits, the queue doesn't. Read as far as the
+        // queue, it's right even without the playing song: that one was removed.
+        // A search held may be another one.
+        let read = state.player.queue.next_offset();
+        let right = |l: &Listing<Track>| l.next_offset() >= read || l.items.iter().any(is_playing);
+        if ctx != "spotui:search" && state.store.held(&ctx).is_some_and(right) {
+            drop_cut_sort(state, &ctx);
+            state.store.show(&ctx);
+        } else {
+            state.store.put(&ctx, state.player.queue.copy());
+            state.nav.cursors.insert(ctx.clone(), Cursor { selected: 0, sort: state.player.queue.sort });
+        }
+    }
+    // Also when on screen: it may have been opened another way since.
+    state.nav.back = state.player.back.clone();
+    // The playing song must show, if it's still in the list.
+    state.nav.show_list(ctx.clone());
+    // The list on screen may have changed since: then the first copy will do.
+    let at = state.player.queue.selected;
+    let found = if state.songs().items.get(at).is_some_and(is_playing) {
+        Some(at)
+    } else {
+        state.songs().items.iter().position(is_playing)
+    };
+    if let Some(i) = found {
+        state.select_song(i);
+    }
+    check_saved(state, &ctx).into_iter().collect()
 }

@@ -352,7 +352,7 @@ pub(in crate::app) fn send_change(state: &mut AppState, change: Effect) -> Vec<E
 
 /// The song picked in the track list in `[2]`, else the one playing.
 pub(in crate::app) fn song_target(state: &AppState) -> Option<Track> {
-    picked_song(state).or_else(|| state.playback.track.clone())
+    picked_song(state).or_else(|| state.player.track.clone())
 }
 
 /// The song under the cursor, with `[2]` focused on a track list.
@@ -474,7 +474,7 @@ pub(in crate::app) fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
             }
             // Esc can't lead back to it.
             state.nav.back.retain(|u| *u != p.uri);
-            state.playing_back.retain(|u| *u != p.uri);
+            state.player.back.retain(|u| *u != p.uri);
             state.store.remove(&p.uri);
             state.nav.cursors.remove(&p.uri);
             state.updates.retain(|u| u.uri != p.uri);
@@ -534,10 +534,10 @@ pub(in crate::app) fn shift_queue(state: &mut AppState, edit: &Edit) {
         Edit::TakeOut { playlist, track } => (playlist.uri.as_str(), Some(&track.uri)),
         _ => return,
     };
-    if state.playing_context.as_deref() != Some(list) {
+    if state.player.context.as_deref() != Some(list) {
         return;
     }
-    state.play_queue.about_to_change();
+    state.player.queue.about_to_change();
     let by = match gone {
         None => 1, // on top
         Some(uri) => {
@@ -545,13 +545,13 @@ pub(in crate::app) fn shift_queue(state: &mut AppState, edit: &Edit) {
             let now = if state.nav.list() == Some(list) {
                 &state.songs().items
             } else {
-                state.store.held(list).map_or(&state.play_queue.items, |l| &l.items)
+                state.store.held(list).map_or(&state.player.queue.items, |l| &l.items)
             };
-            let read = state.play_queue.next_offset() as usize;
+            let read = state.player.queue.next_offset() as usize;
             -(now.iter().take(read).filter(|t| t.uri == *uri).count() as i32)
         }
     };
-    state.play_queue.skipped += by;
+    state.player.queue.skipped += by;
 }
 
 /// Edit a track list in place. `change` says by how many songs the list grew;

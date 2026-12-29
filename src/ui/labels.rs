@@ -7,9 +7,10 @@ use unicode_width::UnicodeWidthStr;
 
 use super::text::{fmt_length, plural, truncate};
 use super::theme;
-use crate::app::model::{Playback, Playlist, Release, ReleaseKind, RepeatMode};
+use crate::app::model::{Playlist, Release, ReleaseKind, RepeatMode};
 use crate::app::nav::filter::{ReleaseFilter, Sort, SortBy};
 use crate::app::nav::ArtistShown;
+use crate::app::player::Player;
 use crate::app::AppState;
 
 /// Where the list sits in the trail: "Artist › Album" when opened from an
@@ -96,7 +97,7 @@ pub fn playlist_info(p: &Playlist, length: Option<Duration>) -> String {
 /// Shuffle and repeat beside the volume: green when on, dim when off, and
 /// repeat-one carries a subscript 1. Text symbols rather than emoji
 /// (🔀 🔁 🔂), since emoji draw in their own colours and can't be dimmed.
-pub fn play_modes(p: &Playback) -> Vec<Span<'static>> {
+pub fn play_modes(p: &Player) -> Vec<Span<'static>> {
     let shuffle = Span::styled("⇄", if p.shuffle { theme::green() } else { theme::dim() });
     let repeat = match p.repeat {
         RepeatMode::Off => Span::styled("↻", theme::dim()),

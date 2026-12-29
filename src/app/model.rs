@@ -203,14 +203,3 @@ pub enum Connection {
     /// The player itself is gone; only a restart brings it back.
     NoSound,
 }
-
-#[derive(Clone, Debug, Default)]
-pub struct Playback {
-    pub track: Option<Track>,
-    pub is_playing: bool,
-    pub progress: Duration,
-    pub shuffle: bool,
-    pub repeat: RepeatMode,
-    /// 0..=100
-    pub volume: u8,
-}

@@ -6,10 +6,14 @@ use crate::app::action::Edit;
 use crate::app::model::{Loadable, Uri};
 use crate::app::nav::cursor::{cursor, move_selection, page_in, rest_then_page, searching};
 use crate::app::nav::open::{
-    activate, artist_page_mut, back_to_list, change_setting, clamp_artist_cursor, close_settings, load_releases,
-    open_artist, play_artist_release, read_to_sort,
+    activate, artist_page_mut, back_to_list, change_setting, clamp_artist_cursor, close_settings, go_to_playing,
+    load_releases, open_artist, play_artist_release, read_to_sort,
 };
 use crate::app::nav::{ArtistPage, LibraryMode, Overlay, Pane, Screen};
+use crate::app::player::transport::{
+    advance, connection_changed, play_album, preload_next, reload, skip, song_unavailable, start_track,
+};
+use crate::app::player::Transport;
 use crate::app::reducer::background::{next_background, playlist_length_page};
 use crate::app::reducer::commands::submit_command;
 use crate::app::reducer::covers::{batch_reply, next_covers};
@@ -20,14 +24,10 @@ use crate::app::reducer::lists::{
     edited_during_recheck, liked_elsewhere, liked_now, next_update, read_liked, rechecked, rechecked_list,
     tracks_loaded, updated_page,
 };
-use crate::app::reducer::playback::{
-    advance, connection_changed, go_to_playing, play_album, preload_next, rebuild_shuffle_order, reload, skip,
-    song_unavailable, start_track, upcoming,
-};
 use crate::app::reducer::search::{clear_search_results, due_search, search_edit, search_terms};
 use crate::app::session::{restore, row_back, waiting_list, Session};
 use crate::app::settings::Row;
-use crate::app::state::{Deck, Typing, WebLogin};
+use crate::app::state::{Typing, WebLogin};
 use crate::app::store::{step, Listing, Paged, Search};
 use crate::app::{model, Action, AppState, Effect};
 use std::time::{Duration, Instant};
@@ -37,7 +37,6 @@ pub(in crate::app) mod commands;
 pub(in crate::app) mod covers;
 pub(in crate::app) mod edits;
 pub(in crate::app) mod lists;
-pub(in crate::app) mod playback;
 pub(in crate::app) mod search;
 
 pub(in crate::app) const LOAD_MARGIN: usize = 10;
@@ -186,59 +185,60 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
 
         // No stream to drive: remember the choice for when it's back.
         TogglePlay if state.connection != model::Connection::Online => {
-            state.resume_on_reconnect = !state.resume_on_reconnect;
+            state.player.resume_on_reconnect = !state.player.resume_on_reconnect;
             vec![]
         }
-        TogglePlay if state.playback.track.is_none() => vec![],
-        TogglePlay if !state.playback.is_playing && state.deck == Deck::Empty => {
-            let (ctx, t) = (state.playing_context.clone(), state.playback.track.clone());
+        TogglePlay if state.player.track.is_none() => vec![],
+        TogglePlay if state.player.transport == Transport::Stopped => {
+            let (ctx, t) = (state.player.context.clone(), state.player.track.clone());
             t.map(|t| start_track(state, ctx.unwrap_or_default(), t)).unwrap_or_default()
         }
         TogglePlay => {
-            if state.playback.is_playing {
+            if state.player.is_playing() {
                 // Freeze the bar at the real position, then stop extrapolating.
-                state.playback.progress = state.display_progress();
-                state.playback.is_playing = false;
-                state.last_sync = Instant::now();
+                state.player.progress = state.player.display_progress();
+                state.player.transport.set_playing(false);
+                state.player.last_sync = Instant::now();
                 vec![Effect::Pause]
             } else {
-                state.playback.is_playing = true;
-                state.last_sync = Instant::now();
+                state.player.transport.set_playing(true);
+                state.player.last_sync = Instant::now();
                 vec![Effect::Resume]
             }
         }
         Next => skip(state, 1),
         Previous => skip(state, -1),
         SeekBy(secs) => {
-            let Some(length) = state.playback.track.as_ref().map(|t| t.duration) else { return vec![] };
-            if state.deck == Deck::Empty {
+            let Some(length) = state.player.track.as_ref().map(|t| t.duration) else { return vec![] };
+            if state.player.transport.is_empty() {
                 return vec![];
             }
             // We own playback state (no poll to correct it), so update locally.
-            let to = Duration::from_secs(state.display_progress().as_secs().saturating_add_signed(secs)).min(length);
-            state.playback.progress = to;
-            state.last_sync = Instant::now();
+            let to =
+                Duration::from_secs(state.player.display_progress().as_secs().saturating_add_signed(secs)).min(length);
+            state.player.progress = to;
+            state.player.last_sync = Instant::now();
             vec![Effect::Seek { position_ms: to.as_millis() as u32 }]
         }
         VolumeBy(delta) => {
-            let v = (state.playback.volume as i16 + delta as i16).clamp(0, 100) as u8;
-            state.playback.volume = v;
+            let v = (state.player.volume as i16 + delta as i16).clamp(0, 100) as u8;
+            state.player.volume = v;
             vec![Effect::SetVolume(v)]
         }
         ToggleShuffle => {
-            state.playback.shuffle = !state.playback.shuffle;
-            if state.playback.shuffle {
-                rebuild_shuffle_order(state);
+            state.player.shuffle = !state.player.shuffle;
+            if state.player.shuffle {
+                state.player.rebuild_shuffle();
             } else {
-                state.shuffle_order.clear();
-                state.shuffle_cursor = 0;
+                state.player.shuffle_order.clear();
+                state.player.shuffle_cursor = 0;
             }
-            state.queue = upcoming(state, 10);
+            state.player.upcoming = state.player.next_songs(10);
             vec![]
         }
         CycleRepeat => {
-            state.playback.repeat = state.playback.repeat.cycle();
-            state.queue = upcoming(state, 10);
+            state.player.repeat = state.player.repeat.cycle();
+            state.player.upcoming = state.player.next_songs(10);
             vec![]
         }
 
@@ -360,6 +360,7 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
             // An album picked to play (Ctrl+Enter on an artist page) plays once its
             // first page is in; the same page also fills the list if it's on screen.
             let picked = state
+                .player
                 .pending_album
                 .take_if(|(uri, _)| p.offset == 0 && *uri == ctx)
                 .map(|(_, back)| (Paged::from(Listing::of(p.items.clone(), p.total)), back));
@@ -465,28 +466,28 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
             None => vec![],
         },
         // `n` came first: another song is starting already.
-        TrackEnded(uri) if state.playback.track.as_ref().is_none_or(|t| t.uri != uri) => vec![],
+        TrackEnded(uri) if state.player.track.as_ref().is_none_or(|t| t.uri != uri) => vec![],
         TrackEnded(_) => {
-            state.failed_in_row = 0;
+            state.player.failed_in_row = 0;
             // The bar stays full while the next page is read.
-            state.playback.progress = state.display_progress();
-            state.deck = Deck::Empty;
+            state.player.progress = state.player.display_progress();
+            state.player.transport.unload();
             advance(state)
         }
         PlayerAt(uri, position) => {
-            let current = state.playback.track.as_ref().is_some_and(|t| t.uri == uri);
-            if current && state.deck != Deck::Empty {
-                state.deck = Deck::Loaded;
+            let current = state.player.track.as_ref().is_some_and(|t| t.uri == uri);
+            if current && !state.player.transport.is_empty() {
+                state.player.transport.loaded();
                 state.stream_failing = false;
-                state.failed_in_row = 0;
-                state.playback.progress = position;
-                state.last_sync = Instant::now();
+                state.player.failed_in_row = 0;
+                state.player.progress = position;
+                state.player.last_sync = Instant::now();
             }
             vec![]
         }
         PreloadNext => preload_next(state),
         // Starting over meets it as any start does. Not in the middle of a song.
-        SavedLoginRefused { client } if state.playback.is_playing => {
+        SavedLoginRefused { client } if state.player.is_playing() => {
             apply_action(state, if client { Action::ClientRefused } else { Action::LoginExpired })
         }
         SavedLoginRefused { .. } => {
@@ -539,33 +540,33 @@ pub(in crate::app) fn apply_action(state: &mut AppState, action: Action) -> Vec<
         // The stream is down: failures are expected, and nothing should skip.
         PlaybackFailed(..) if state.connection != model::Connection::Online => vec![],
         // The next song couldn't be made ready, or one skipped since: this one plays on.
-        PlaybackFailed(uri, _) if state.playback.track.as_ref().is_some_and(|t| t.uri != uri) => vec![],
+        PlaybackFailed(uri, _) if state.player.track.as_ref().is_some_and(|t| t.uri != uri) => vec![],
         // A stream error often passes: once more, where it was, before anything is said.
-        PlaybackFailed(uri, _) if !state.retried && state.playback.track.is_some() => {
-            state.retried = true;
-            state.playback.progress = state.display_progress();
+        PlaybackFailed(uri, _) if !state.player.retried && state.player.track.is_some() => {
+            state.player.retried = true;
+            state.player.progress = state.player.display_progress();
             reload(state, uri)
         }
         PlaybackFailed(_, msg) => {
-            state.playback.progress = state.display_progress();
-            state.deck = Deck::Empty;
+            state.player.progress = state.player.display_progress();
+            state.player.transport.unload();
             set_error(state, format!("playback failed: {msg}"));
-            if state.pending.held && !state.playback.is_playing {
+            if state.pending.held && !state.player.is_playing() {
                 return vec![];
             }
             // On to the next track instead of stalling, but not through the
             // whole list when nothing can play.
-            state.failed_in_row += 1;
-            if state.failed_in_row < MAX_FAILED_IN_ROW {
+            state.player.failed_in_row += 1;
+            if state.player.failed_in_row < MAX_FAILED_IN_ROW {
                 return advance(state);
             }
-            state.failed_in_row = 0;
+            state.player.failed_in_row = 0;
             state.stream_failing = true;
             set_error(
                 state,
                 "Several tracks in a row couldn't play. Check your connection, press R for a fresh connection to Spotify, then play a track again.".into(),
             );
-            state.playback.is_playing = false;
+            state.player.transport.set_playing(false);
             vec![]
         }
         Unavailable(uri) => song_unavailable(state, uri),
@@ -700,14 +701,14 @@ pub(in crate::app) fn request_failed(state: &mut AppState, effect: &Effect) {
             } else if let Some(list) = state.store.get_mut(context).filter(|l| l.next_offset() == *offset) {
                 list.load_failed();
             }
-            if state.playing_context.as_ref() == Some(context) {
-                state.play_queue.load_failed();
+            if state.player.context.as_ref() == Some(context) {
+                state.player.queue.load_failed();
                 // The song ended waiting for this page, so nothing plays now.
-                if std::mem::take(&mut state.pending_advance) && state.deck == Deck::Empty {
-                    state.playback.is_playing = false;
+                if std::mem::take(&mut state.player.pending_advance) && state.player.transport.is_empty() {
+                    state.player.transport.set_playing(false);
                 }
             }
-            state.pending_album.take_if(|(uri, _)| uri == context);
+            state.player.pending_album.take_if(|(uri, _)| uri == context);
         }
         Effect::FetchReleases { uri, group, .. } => {
             if let Some((page, data)) = artist_page_mut(state, uri) {
