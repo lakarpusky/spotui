@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{anyhow, Context, Result};
@@ -18,6 +18,7 @@ use tokio::sync::{Notify, RwLock};
 use crate::app::ports::{PortError, PortResult};
 use crate::app::Action;
 use crate::gate::{in_background, retrying, RateGate};
+use crate::timing;
 
 use super::browser::{self, Login};
 use super::client_id::ClientId;
@@ -49,10 +50,17 @@ pub async fn login(
     tx: UnboundedSender<Action>,
 ) -> Result<Arc<WebAuth>> {
     let dir = config_dir()?;
-    let (token, new_login) = reuse_or_login(client, &vault).await?;
-    vault.save_refresh_token(&token.refresh_token);
-    let auth = Arc::new(WebAuth::new(client.id.clone(), token, &dir, gate, vault).telling(tx));
-    if new_login {
+    let (token, got) = reuse_or_login(client, &vault).await?;
+    if got != Got::Kept {
+        vault.save_refresh_token(&token.refresh_token);
+        vault.save_access(&client.id, &token.access_token, expiry(&token));
+    }
+    let mut auth = WebAuth::new(client.id.clone(), token, &dir, gate, vault).telling(tx);
+    if got == Got::Kept {
+        auth = auth.on_a_kept_token();
+    }
+    let auth = Arc::new(auth);
+    if got == Got::Browser {
         auth.drop_other_account().await;
     }
     keep_fresh(&auth);
@@ -84,19 +92,41 @@ fn keep_fresh(auth: &Arc<WebAuth>) {
     });
 }
 
-/// A saved refresh token means a silent token mint; otherwise the browser
-/// (true), where another account may have logged in.
-async fn reuse_or_login(client: &ClientId, vault: &Vault) -> Result<(OAuthToken, bool)> {
+/// How the token at start was come by.
+#[derive(PartialEq)]
+enum Got {
+    /// Still good from last time, and not yet tried.
+    Kept,
+    Renewed,
+    /// Another account may have logged in.
+    Browser,
+}
+
+/// The token kept from last time, else a silent renewal with the saved login,
+/// else the browser.
+async fn reuse_or_login(client: &ClientId, vault: &Vault) -> Result<(OAuthToken, Got)> {
     let client_id = client.id.as_str();
     // A login saved under another id can't be renewed with one typed just now.
     // A refresh keeps the scopes of the login it came from, so a new scope
     // needs a browser login once.
     let saved = if client.new { None } else { vault.refresh_token(WEB_SCOPES) };
+    if let Some(refresh) = &saved {
+        if let Some((access_token, left)) = vault.access_token(client_id, REFRESH_AHEAD) {
+            let token = OAuthToken {
+                access_token,
+                refresh_token: refresh.clone(),
+                expires_at: Instant::now() + left,
+                token_type: "Bearer".into(),
+                scopes: vec![],
+            };
+            return Ok((token, Got::Kept));
+        }
+    }
     match saved {
         Some(refresh) => match refresh_token(&http_client(), TOKEN_URL, client_id, &refresh).await {
             Ok(tok) => {
                 log_refreshed(&refresh, &tok);
-                return Ok((tok, false));
+                return Ok((tok, Got::Renewed));
             }
             Err(e @ PortError::ClientRefused) => return Err(e.into()),
             // Only this one is worth a new login.
@@ -124,7 +154,7 @@ async fn reuse_or_login(client: &ClientId, vault: &Vault) -> Result<(OAuthToken,
         .await
         .context("Web API login failed — check your client id and that the redirect URI is registered")?;
     vault.save_web_login(&tok.refresh_token, WEB_SCOPES);
-    Ok((tok, true))
+    Ok((tok, Got::Browser))
 }
 
 /// Which process got a token, and whether the one it sent is now spent. The
@@ -134,12 +164,17 @@ fn log_refreshed(sent: &str, got: &OAuthToken) {
     tracing::info!(pid = std::process::id(), rotated, "refreshed the Web API token");
 }
 
+/// One for all of it: building it takes a while.
 fn http_client() -> Client {
-    Client::builder()
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(15))
-        .build()
-        .unwrap_or_else(|_| Client::new())
+    static HTTP: LazyLock<Client> = LazyLock::new(|| {
+        let _t = timing::start("http client");
+        Client::builder()
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    });
+    HTTP.clone()
 }
 
 /// Without the request's address, which means nothing to the user.
@@ -169,6 +204,7 @@ async fn client_refused(http: &Client, url: &str, client_id: &str) -> bool {
 /// Our own call, not librespot's: that one has no timeout, and can't tell a
 /// refused login from no network.
 async fn refresh_token(http: &Client, url: &str, client_id: &str, refresh: &str) -> PortResult<OAuthToken> {
+    let _t = timing::start("token refresh");
     let form = [("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", client_id)];
     let resp = http.post(url).form(&form).send().await.map_err(no_network)?;
     let status = resp.status();
@@ -224,6 +260,8 @@ pub struct WebAuth {
     expired: AtomicBool,
     /// It's the Client ID that's refused, so no new login helps.
     client_refused: AtomicBool,
+    /// Running on the token kept from last time, which Spotify hasn't answered yet.
+    kept: AtomicBool,
     /// Told when that happens.
     tx: Option<UnboundedSender<Action>>,
     /// R again: drop the browser login that's waiting for one started over.
@@ -364,6 +402,7 @@ impl WebAuth {
             refreshing: tokio::sync::Mutex::new(()),
             expired: AtomicBool::new(false),
             client_refused: AtomicBool::new(false),
+            kept: AtomicBool::new(false),
             tx: None,
             login_again: Notify::new(),
             logging_in: Default::default(),
@@ -411,6 +450,12 @@ impl WebAuth {
         }
     }
 
+    /// Refused before anything was answered, it's `Action::SavedLoginRefused`.
+    pub fn on_a_kept_token(self) -> Self {
+        self.kept.store(true, Ordering::Relaxed);
+        self
+    }
+
     /// Send `Action::LoginExpired` or `ClientRefused` there when refused.
     pub fn telling(mut self, tx: UnboundedSender<Action>) -> Self {
         self.tx = Some(tx);
@@ -449,6 +494,7 @@ impl WebAuth {
     /// A new login takes over, and calls go out again.
     pub async fn accept(&self, tok: OAuthToken) {
         let _no_refresh_meanwhile = self.refreshing.lock().await;
+        self.vault.save_access(&self.client_id, &tok.access_token, expiry(&tok));
         *self.expires.write().await = expiry(&tok);
         *self.token.write().await = tok.access_token;
         self.vault.save_web_login(&tok.refresh_token, WEB_SCOPES);
@@ -550,6 +596,7 @@ impl WebAuth {
 
     /// Album art on the image CDN: no auth.
     pub async fn get_bytes(&self, url: &str) -> PortResult<Vec<u8>> {
+        let _t = timing::start("cover download");
         let resp = self.http.get(url).send().await.map_err(no_network)?;
         // A 429 too: the image CDN's limits aren't the Web API's.
         if !resp.status().is_success() {
@@ -579,7 +626,11 @@ impl WebAuth {
         tracing::debug!(%method, endpoint, "web api call");
         let (mut refreshed, mut waits) = (false, self.server_retries.iter());
         loop {
-            self.gate.wait().await;
+            {
+                let _t = timing::start(format!("wait for the call budget, {endpoint}"));
+                self.gate.wait().await;
+            }
+            let _t = timing::start(format!("{method} {endpoint}"));
             let token = self.token.read().await.clone();
             let mut rb = self.http.request(method.clone(), &url).query(query).bearer_auth(&token);
             if let Some(b) = &body {
@@ -629,6 +680,9 @@ impl WebAuth {
                 }
                 return Err(PortError::RateLimited { retry_after: wait });
             }
+            if status.is_success() {
+                self.kept.store(false, Ordering::Relaxed);
+            }
             if status == StatusCode::NO_CONTENT || status == StatusCode::ACCEPTED {
                 return Ok(serde_json::Value::Null);
             }
@@ -668,6 +722,8 @@ impl WebAuth {
             .await
             .inspect_err(|e| self.refused(e, &refresh))?;
         log_refreshed(&refresh, &tok);
+        self.kept.store(false, Ordering::Relaxed);
+        self.vault.save_access(&self.client_id, &tok.access_token, expiry(&tok));
         *self.expires.write().await = expiry(&tok);
         *self.token.write().await = tok.access_token;
         self.vault.save_refresh_token(&tok.refresh_token);
@@ -681,11 +737,18 @@ impl WebAuth {
             return;
         }
         self.client_refused.fetch_or(client, Ordering::Relaxed);
+        let forgotten = self.vault.forget_access();
         if !self.expired.swap(true, Ordering::Relaxed) {
             let changed_elsewhere = self.vault.holds_another(used);
             tracing::warn!(pid = std::process::id(), client, ?changed_elsewhere, "the Web API login was refused");
             if let Some(tx) = &self.tx {
-                let _ = tx.send(if client { Action::ClientRefused } else { Action::LoginExpired });
+                // Starting over with it still stored would only meet it again.
+                let start_over = self.kept.swap(false, Ordering::Relaxed) && forgotten;
+                let _ = tx.send(match (start_over, client) {
+                    (true, client) => Action::SavedLoginRefused { client },
+                    (false, true) => Action::ClientRefused,
+                    (false, false) => Action::LoginExpired,
+                });
             }
         }
     }

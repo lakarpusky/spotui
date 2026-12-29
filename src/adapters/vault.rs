@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keyring::Entry;
 use librespot::core::authentication::Credentials;
@@ -16,6 +17,17 @@ struct Login {
     /// What the Web API login was granted; a refresh keeps it.
     scopes: Vec<String>,
     streaming: Option<Credentials>,
+    access: Option<Access>,
+}
+
+/// The Web API token last handed out, so a start within its hour waits for none.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Access {
+    token: String,
+    /// Another app's token is no use.
+    client_id: String,
+    /// Seconds since 1970.
+    expires: u64,
 }
 
 pub struct Vault {
@@ -122,6 +134,24 @@ impl Vault {
         if !refresh.is_empty() {
             self.change(|login| login.refresh_token = Some(refresh.to_string()));
         }
+    }
+
+    /// The kept token and how long it has left, if that's more than `ahead`.
+    pub fn access_token(&self, client_id: &str, ahead: Duration) -> Option<(String, Duration)> {
+        let access = self.login.lock().ok()?.access.clone().filter(|a| a.client_id == client_id)?;
+        let left = (UNIX_EPOCH + Duration::from_secs(access.expires)).duration_since(SystemTime::now()).ok()?;
+        (left > ahead).then_some((access.token, left))
+    }
+
+    pub fn save_access(&self, client_id: &str, token: &str, expires: SystemTime) {
+        let Ok(expires) = expires.duration_since(UNIX_EPOCH) else { return };
+        let access = Access { token: token.into(), client_id: client_id.into(), expires: expires.as_secs() };
+        self.change(|login| login.access = Some(access));
+    }
+
+    /// False if the keychain still has it.
+    pub fn forget_access(&self) -> bool {
+        self.change(|login| login.access = None)
     }
 
     /// Whether the keychain now holds another Web API login than `used`, so

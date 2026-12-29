@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
@@ -29,6 +29,7 @@ use crate::app::model::{Connection, Uri};
 use crate::app::ports::{Player, PortError, PortResult};
 use crate::app::settings::Settings;
 use crate::app::Action;
+use crate::timing;
 
 use super::browser::{self, Login};
 use super::pushed;
@@ -56,6 +57,8 @@ pub struct Controller {
     login_again: tokio::sync::Notify,
     /// It was dropped, and the one started over reports from here on.
     starting_over: AtomicBool,
+    /// The song asked to play and when, until it sounds.
+    asked: Mutex<Option<(Uri, Instant)>>,
     tx: UnboundedSender<Action>,
 }
 
@@ -73,6 +76,13 @@ const LOGIN_REJECTED: &str =
     "Spotify rejected the saved streaming login, so songs can't play. Press R to log in again in your browser.";
 
 impl Controller {
+    fn sounding(&self, track: &str) {
+        let Ok(mut asked) = self.asked.lock() else { return };
+        if let Some((_, since)) = asked.take_if(|(uri, _)| uri == track) {
+            timing::took("song start, until it sounds", since.elapsed());
+        }
+    }
+
     fn session_lost(&self) -> bool {
         self.session.lock().map(|s| s.is_invalid()).unwrap_or(true)
     }
@@ -119,15 +129,44 @@ impl Controller {
                 ));
             }
         };
+        self.adopt(session);
+        Ok(())
+    }
+
+    fn adopt(&self, session: Session) {
         self.vault.save_streaming(reusable_login(&session));
         self.needs_login.store(false, Relaxed);
         self.gave_up.store(false, Relaxed);
         listen_for_changes(session.clone(), self.tx.clone());
         self.player.set_session(session.clone());
         if let Ok(mut current) = self.session.lock() {
-            *current = session;
+            let old = std::mem::replace(&mut *current, session);
+            // Its push channel would go on trying to reconnect.
+            tokio::spawn(async move { old.dealer().close().await });
         }
         tracing::info!("connected to Spotify streaming");
+    }
+
+    /// The connection made behind the first screen. It fails as one made before
+    /// it does: a refused login opens the browser, anything else ends the app.
+    async fn first_connection(&self, saved: Credentials) -> Result<()> {
+        let _one_at_a_time = self.reconnecting.lock().await;
+        let failed = |e: librespot::core::Error| anyhow!("session connect failed: {e}");
+        let session = match connect(saved).await {
+            Err(e) if e.kind == ErrorKind::PermissionDenied => {
+                self.needs_login.store(true, Relaxed);
+                let token = match self.browser_login().await {
+                    Ok(token) => token,
+                    // R: the login it starts takes over.
+                    Err(_) if self.starting_over.swap(false, Relaxed) => return Ok(()),
+                    Err(e) => return Err(e),
+                };
+                connect(Credentials::with_access_token(token)).await.map_err(failed)?
+            }
+            session => session.map_err(failed)?,
+        };
+        self.adopt(session);
+        self.report(Connection::Online);
         Ok(())
     }
 
@@ -184,6 +223,7 @@ fn watch_connection(controller: &Arc<Controller>) {
 }
 
 async fn connect(credentials: Credentials) -> Result<Session, librespot::core::Error> {
+    let _t = timing::start("streaming connect");
     let session = Session::new(SessionConfig::default(), None);
     match tokio::time::timeout(CONNECT_WAIT, session.connect(credentials, false)).await {
         Ok(connected) => connected.map(|()| session),
@@ -240,28 +280,27 @@ pub fn check_sound() -> Result<()> {
     ))
 }
 
-/// May log in through the browser, so it runs before the screen is taken.
+/// With a saved login it connects behind the screen. Without one it logs in
+/// through the browser, so it runs before the screen is taken.
 pub async fn start(
     tx: UnboundedSender<Action>,
     settings: &Settings,
     vault: Arc<Vault>,
-) -> Result<(Arc<Controller>, PlayerEventChannel)> {
-    let failed = |e: librespot::core::Error| anyhow!("session connect failed: {e}");
-    let session = match vault.streaming() {
-        Some(saved) => match connect(saved).await {
-            // Refused for good, so it takes a new login.
-            Err(e) if e.kind == ErrorKind::PermissionDenied => None,
-            session => Some(session.map_err(failed)?),
-        },
-        None => None,
+) -> Result<(Arc<Controller>, PlayerEventChannel, Connection)> {
+    let saved = vault.streaming();
+    let session = if saved.is_some() {
+        // A stand-in until the connected one replaces it.
+        Session::new(SessionConfig::default(), None)
+    } else {
+        let session = connect(Credentials::with_access_token(keymaster_login().await?))
+            .await
+            .map_err(|e| anyhow!("session connect failed: {e}"))?;
+        vault.save_streaming(reusable_login(&session));
+        listen_for_changes(session.clone(), tx.clone());
+        session
     };
-    let session = match session {
-        Some(session) => session,
-        None => connect(Credentials::with_access_token(keymaster_login().await?)).await.map_err(failed)?,
-    };
-    vault.save_streaming(reusable_login(&session));
-    listen_for_changes(session.clone(), tx.clone());
 
+    let _t = timing::start("audio player setup");
     let backend = audio_backend::find(None).ok_or_else(|| anyhow!("no audio backend"))?;
     let mixer_fn = mixer::find(None).ok_or_else(|| anyhow!("no mixer"))?;
     let mixer = mixer_fn(MixerConfig::default()).map_err(|e| anyhow!("mixer init failed: {e}"))?;
@@ -287,16 +326,27 @@ pub async fn start(
         needs_login: AtomicBool::new(false),
         login_again: tokio::sync::Notify::new(),
         starting_over: AtomicBool::new(false),
+        asked: Mutex::new(None),
         tx,
     });
     watch_connection(&controller);
-    Ok((controller, events))
+    let Some(saved) = saved else { return Ok((controller, events, Connection::Online)) };
+    let first = controller.clone();
+    tokio::spawn(async move {
+        if let Err(e) = first.first_connection(saved).await {
+            let _ = first.tx.send(Action::StartFailed(format!("{e:#}")));
+        }
+    });
+    Ok((controller, events, Connection::Connecting))
 }
 
 /// `EndOfTrack` is what advances to the next song.
 pub fn forward_player_events(mut events: PlayerEventChannel, tx: UnboundedSender<Action>, controller: Arc<Controller>) {
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
+            if let PlayerEvent::Playing { track_id, .. } = &event {
+                controller.sounding(&track_id.to_string());
+            }
             let action = match event {
                 PlayerEvent::EndOfTrack { track_id, .. } => Some(Action::TrackEnded(track_id.to_string())),
                 // The connection dropped: recover now. The reducer reloads
@@ -369,6 +419,9 @@ impl Player for Controller {
             return Ok(());
         };
         self.connected()?;
+        if let Ok(mut asked) = self.asked.lock() {
+            *asked = (!paused).then(|| (track.clone(), Instant::now()));
+        }
         self.player.load(SpotifyUri::Track { id }, !paused, position_ms);
         Ok(())
     }

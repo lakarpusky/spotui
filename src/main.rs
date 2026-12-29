@@ -2,6 +2,7 @@ mod adapters;
 mod app;
 mod gate;
 mod runtime;
+mod timing;
 mod ui;
 
 use std::io::{stderr, stdin, stdout, Stdout, Write};
@@ -25,7 +26,7 @@ use app::ports::{Player, PortError, SpotifyApi};
 use app::settings::Settings;
 use runtime::Runtime;
 
-type Backend = (Arc<dyn SpotifyApi>, Arc<dyn Player>, Arc<Vault>);
+type Backend = (Arc<dyn SpotifyApi>, Arc<dyn Player>, Arc<Vault>, app::model::Connection);
 
 /// How long quitting waits for the sound to stop.
 const QUIT_WAIT: Duration = Duration::from_secs(1);
@@ -86,35 +87,51 @@ fn run() -> Result<()> {
     init_tracing();
     // Until the process ends.
     let _only_one = adapters::paths::lock(&adapters::paths::config_dir()?)?;
-    let tokio = tokio::runtime::Runtime::new()?;
-
-    let (tx, rx) = mpsc::unbounded_channel();
-    // Build the backend before touching the terminal, so any browser login
-    // prompt isn't hidden behind the alternate screen.
-    let gate = Arc::new(gate::RateGate::new());
-    let settings = adapters::settings::load(&adapters::settings::path()?);
-    let (api, player, vault) = tokio.block_on(build_backend(tx.clone(), gate.clone(), &settings))?;
-    // After the login: another account's is deleted there.
-    let last = adapters::session::load(&adapters::session::path()?);
-
-    let mut terminal = setup_terminal()?;
     install_panic_hook();
+    // Again only when the kept login turns out refused (`Action::SavedLoginRefused`).
+    loop {
+        let startup = timing::start("startup, until the first screen");
+        let tokio = tokio::runtime::Runtime::new()?;
 
-    let runtime = Runtime::new(api, player, tx, gate, settings);
-    let mut logout = false;
-    let result = tokio.block_on(runtime.run(&mut terminal, rx, last, &mut logout));
+        let (tx, rx) = mpsc::unbounded_channel();
+        // Build the backend before touching the terminal, so any browser login
+        // prompt isn't hidden behind the alternate screen.
+        let gate = Arc::new(gate::RateGate::new());
+        let settings = adapters::settings::load(&adapters::settings::path()?);
+        let (api, player, vault, connection) = tokio.block_on(build_backend(tx.clone(), gate.clone(), &settings))?;
+        // After the login: another account's is deleted there.
+        let last = {
+            let _t = timing::start("session load");
+            adapters::session::load(&adapters::session::path()?)
+        };
 
-    // Ends every task, and with the last one the player, so the sound stops
-    // before the shell is back. Pausing instead would play out its buffer.
-    tokio.shutdown_timeout(QUIT_WAIT);
+        let mut terminal = {
+            let _t = timing::start("terminal setup");
+            setup_terminal()?
+        };
 
-    restore_terminal();
-    // Its drop only shows the cursor again, and panics saying so if the window is gone.
-    std::mem::forget(terminal);
-    if logout {
-        log_out(&vault)?;
+        let runtime = Runtime::new(api, player, tx, gate, settings, connection);
+        let (mut logout, mut again) = (false, false);
+        let result = tokio.block_on(runtime.run(&mut terminal, rx, last, &mut logout, &mut again, startup));
+
+        // Ends every task, and with the last one the player, so the sound stops
+        // before the shell is back. Pausing instead would play out its buffer.
+        {
+            let _t = timing::start("shutdown");
+            tokio.shutdown_timeout(QUIT_WAIT);
+        }
+
+        restore_terminal();
+        // Its drop only shows the cursor again, and panics saying so if the window is gone.
+        std::mem::forget(terminal);
+        if again {
+            continue;
+        }
+        if logout {
+            log_out(&vault)?;
+        }
+        return result;
     }
-    result
 }
 
 /// `--logout`: the way out when spotui can't stay up long enough for `:logout`.
@@ -176,18 +193,35 @@ async fn build_backend(
     use adapters::vault;
     use adapters::{auth, client_id, paths, player};
 
-    // First, so nobody sets up an app and logs in to hear nothing.
-    player::check_sound()?;
+    // Alongside the logins, and heard from before the user is asked for anything.
+    let mut sound = Some(std::thread::spawn(|| {
+        let _t = timing::start("sound check");
+        player::check_sound()
+    }));
+    let mut sound_checked = move || match sound.take().map(std::thread::JoinHandle::join) {
+        Some(Ok(checked)) => checked,
+        Some(Err(_)) => Err(anyhow::anyhow!("spotui couldn't check the sound output.")),
+        None => Ok(()),
+    };
+
+    let dir = paths::config_dir()?;
+    // No keychain: log in at each start.
+    let vault = {
+        let _t = timing::start("keychain");
+        let entry = vault::system_entry().inspect_err(|e| tracing::warn!(%e, "no system keychain")).ok();
+        Arc::new(Vault::open(entry, &dir))
+    };
+    // With both logins saved nothing is asked, so the check can finish later.
+    if vault.refresh_token(auth::WEB_SCOPES).is_none() || vault.streaming().is_none() {
+        sound_checked()?;
+    }
 
     // The user's own Spotify app (PKCE, so the id isn't a secret).
-    let dir = paths::config_dir()?;
     let set = std::env::var("SPOTUI_CLIENT_ID").ok().filter(|id| !id.is_empty());
     let from_env = set.is_some();
     let mut client = client_id::find(&dir, set, read_line, &mut stderr())?;
 
-    // No keychain: log in at each start.
-    let entry = vault::system_entry().inspect_err(|e| tracing::warn!(%e, "no system keychain")).ok();
-    let vault = Arc::new(Vault::open(entry, &dir));
+    let web_login = timing::start("web login");
     let web = loop {
         match auth::login(&client, gate.clone(), vault.clone(), tx.clone()).await {
             Err(e) if matches!(e.downcast_ref(), Some(PortError::ClientRefused)) => {
@@ -214,12 +248,17 @@ async fn build_backend(
             tracing::warn!(%e, "couldn't save the client id");
         }
     }
-    let (controller, events) = player::start(tx.clone(), settings, vault.clone()).await?;
+    drop(web_login);
+    sound_checked()?;
+    let (controller, events, connection) = {
+        let _t = timing::start("streaming login and player");
+        player::start(tx.clone(), settings, vault.clone()).await?
+    };
     player::forward_player_events(events, tx, controller.clone());
 
     let api: Arc<dyn SpotifyApi> = Arc::new(LiveApi::new(web));
     let player: Arc<dyn Player> = controller;
-    Ok((api, player, vault))
+    Ok((api, player, vault, connection))
 }
 
 /// A line from the terminal; `None` at the end of the input.

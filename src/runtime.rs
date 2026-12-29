@@ -17,12 +17,14 @@ use tokio::time;
 
 use crate::adapters::find::read_added;
 use crate::adapters::{session, settings};
+use crate::app::model::Connection;
 use crate::app::ports::{Player, PortError, PortResult, SpotifyApi, PAGE};
 use crate::app::session::Session;
 use crate::app::settings::Settings;
 use crate::app::state::Overlay;
 use crate::app::{bootstrap_effects, reduce, snapshot, Action, AppState, Effect};
 use crate::gate::{retrying, OnRetry, RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, ON_RETRY, UPDATE};
+use crate::timing::{self, Tally, Timer};
 use crate::ui::covers::Covers;
 use crate::ui::{background, keymap, render, theme};
 
@@ -77,6 +79,8 @@ pub struct Runtime {
     viewports: render::Viewports,
     /// As last written to disk.
     saved: Settings,
+    reduces: Tally,
+    draws: Tally,
 }
 
 impl Runtime {
@@ -86,9 +90,12 @@ impl Runtime {
         tx: UnboundedSender<Action>,
         gate: Arc<RateGate>,
         settings: Settings,
+        connection: Connection,
     ) -> Self {
-        let state = AppState::with_settings(settings.clone());
-        Self { state, api, player, tx, gate, viewports: Default::default(), saved: settings }
+        let mut state = AppState::with_settings(settings.clone());
+        let (viewports, reduces, draws) = Default::default();
+        state.connection = connection;
+        Self { state, api, player, tx, gate, viewports, saved: settings, reduces, draws }
     }
 
     pub async fn run(
@@ -97,6 +104,8 @@ impl Runtime {
         mut rx: mpsc::UnboundedReceiver<Action>,
         last: Session,
         logout: &mut bool,
+        again: &mut bool,
+        startup: Timer,
     ) -> anyhow::Result<()> {
         for effect in bootstrap_effects(&mut self.state, last) {
             self.spawn(effect);
@@ -104,13 +113,26 @@ impl Runtime {
 
         quit_on_signals(&self.tx)?;
         // Before the events: both read the terminal's answers themselves.
-        theme::use_light(background::is_light());
-        self.viewports.covers = Covers::query();
+        {
+            let _t = timing::start("terminal background query");
+            theme::use_light(background::is_light());
+        }
+        {
+            let _t = timing::start("terminal image support query");
+            self.viewports.covers = Covers::query();
+        }
         let mut events = EventStream::new();
         let mut tick = time::interval(TICK);
 
-        terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports))?;
-        self.sync_columns().await;
+        let mut shown = self.state.clock();
+
+        {
+            let _t = timing::start("first draw");
+            terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports))?;
+        }
+        drop(startup);
+        // The last draw's sizes changed the state, which isn't on screen yet.
+        let mut stale = self.sync_columns().await;
 
         // Time spent waiting since the last key. Drawing doesn't count, so a
         // paste reads as one even when the screen is slow.
@@ -120,6 +142,7 @@ impl Runtime {
         let mut lost: Option<std::io::Error> = None;
         loop {
             let idle = time::Instant::now();
+            let mut changed = true;
             tokio::select! {
                 maybe_event = events.next(), if lost.is_none() => {
                     waited += idle.elapsed();
@@ -149,29 +172,55 @@ impl Runtime {
                         let _ = terminal.clear();
                         self.viewports.covers.resend();
                     }
-                    self.apply(action).await
+                    self.apply(action).await;
                 }
                 _ = tick.tick() => {
                     waited += idle.elapsed();
                     if lost.is_some() {
                         self.apply(Action::Terminate).await;
                     }
-                    self.apply(Action::Tick).await;
+                    let asked = self.apply(Action::Tick).await;
                     self.save_settings();
+                    changed = asked || stale || self.state.clock() != shown;
                 }
             }
 
             if self.state.should_quit {
                 break;
             }
-            if lost.is_none() {
-                match terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports)) {
-                    Ok(_) => self.sync_columns().await,
+            if lost.is_none() && changed {
+                shown = self.state.clock();
+                let since = std::time::Instant::now();
+                let mut built = Duration::ZERO;
+                let drawn = terminal
+                    .draw(|f| {
+                        let since = std::time::Instant::now();
+                        render::draw(f, &self.state, &mut self.viewports);
+                        built = since.elapsed();
+                    })
+                    .map(drop);
+                let took = since.elapsed();
+                self.draws.add("draw", took);
+                // The rest of it is comparing with the last frame and writing it out.
+                if took >= timing::SLOW {
+                    timing::took("draw, of it building the frame", built);
+                }
+                match drawn {
+                    Ok(()) => stale = self.sync_columns().await,
                     Err(e) => lost = Some(e),
                 }
             }
         }
         self.save_settings();
+        self.reduces.report("reduce");
+        self.draws.report("draw");
+        if let Some(why) = self.state.start_failed.take() {
+            return Err(anyhow::anyhow!(why));
+        }
+        if self.state.start_over {
+            *again = true;
+            return Ok(());
+        }
         // Only on leaving: the position changes all the time while playing.
         if let Err(e) = session::path().and_then(|path| session::save(&path, &snapshot(&self.state))) {
             tracing::warn!(%e, "couldn't save where you were");
@@ -197,31 +246,47 @@ impl Runtime {
     }
 
     /// Up/down on the artist grid need its width, known only from the last draw.
-    async fn sync_columns(&mut self) {
+    async fn sync_columns(&mut self) -> bool {
+        let mut changed = false;
         let cols = self.viewports.artist_cols();
         if cols != self.state.artist_cols {
             self.apply(Action::ArtistColumns(cols)).await;
+            changed = true;
         }
         let (library_max, one_pane) = self.viewports.layout();
         if (library_max, one_pane) != (self.state.lib_max, self.state.one_pane) {
             self.apply(Action::Layout { library_max, one_pane }).await;
+            changed = true;
         }
+        changed
     }
 
-    async fn apply(&mut self, action: Action) {
-        for effect in reduce(&mut self.state, action) {
+    /// Whether it asked for any work.
+    async fn apply(&mut self, action: Action) -> bool {
+        let tick = matches!(action, Action::Tick);
+        let since = std::time::Instant::now();
+        let effects = reduce(&mut self.state, action);
+        self.reduces.add("reduce", since.elapsed());
+        let asked = !effects.is_empty();
+        // Only an idle tick is known to leave the lists as they were.
+        if !tick || asked {
+            self.viewports.forget_lists();
+        }
+        for effect in effects {
             if effect.is_control() {
                 self.control(effect).await;
             } else {
                 self.spawn(effect);
             }
         }
+        asked
     }
 
     /// In place, one after the other: as tasks, two quick presses could reach
     /// the player in the wrong order. They only hand it a command, so they
     /// never hold the screen up.
     async fn control(&self, effect: Effect) {
+        let _t = timing::start(format!("player {}", name(&effect)));
         if let Err(e) = dispatch(&effect, &self.api, &self.player).await {
             tracing::warn!(?effect, %e, "player command failed");
             let said = e.explain(effect.doing());
@@ -257,6 +322,7 @@ impl Runtime {
         };
 
         let task = BACKGROUND.scope(background, async move {
+            let _t = timing::start(format!("effect {}", name(&effect)));
             // A crash in there counts as a failure, or what waits for the
             // answer would wait for good.
             let call = || async {
@@ -283,6 +349,14 @@ impl Runtime {
         });
         tokio::spawn(ON_RETRY.scope(tell, task));
     }
+}
+
+/// Head start for what a page shows over its ✓.
+const AFTER_THE_PAGE: Duration = Duration::from_millis(50);
+
+/// The effect's variant, without its data.
+fn name(effect: &Effect) -> String {
+    format!("{effect:?}").split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().to_string()
 }
 
 /// Run `call` for `effect`, trying again after a short rate limit. `None` when
@@ -386,6 +460,8 @@ async fn dispatch(effect: &Effect, api: &Arc<dyn SpotifyApi>, player: &Arc<dyn P
         }
         // Only for a ✓: a failure is logged, not shown.
         CheckSaved { uri } => {
+            // The page's own request takes its turn in the gate first.
+            time::sleep(AFTER_THE_PAGE).await;
             background(api.in_library(uri).await, effect, |saved| Action::CheckedSaved(uri.clone(), saved))
         }
 

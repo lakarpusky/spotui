@@ -192,6 +192,8 @@ pub enum Loadable<T> {
 pub enum Connection {
     #[default]
     Online,
+    /// The first connection, made behind the first screen.
+    Connecting,
     /// It dropped; automatic attempts are running.
     Reconnecting,
     /// The browser is open for a new login.

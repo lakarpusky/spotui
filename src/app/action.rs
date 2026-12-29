@@ -95,6 +95,12 @@ pub enum Action {
     /// The player started, resumed or paused this track, or fell behind: where it is.
     PlayerAt(Uri, Duration),
     PreloadNext,
+    /// The login kept from last time was refused before anything was answered.
+    SavedLoginRefused {
+        client: bool,
+    },
+    /// The first connection failed: the app ends, saying why.
+    StartFailed(String),
     Connection(Connection),
     /// R: replace the streaming connection with a fresh one, and log in again
     /// if the Web API login was refused.

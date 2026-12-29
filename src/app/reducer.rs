@@ -487,6 +487,19 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         PreloadNext => preload_next(state),
+        // Starting over meets it as any start does. Not in the middle of a song.
+        SavedLoginRefused { client } if state.playback.is_playing => {
+            apply_action(state, if client { Action::ClientRefused } else { Action::LoginExpired })
+        }
+        SavedLoginRefused { .. } => {
+            state.start_over = true;
+            state.should_quit = true;
+            vec![]
+        }
+        StartFailed(why) => {
+            state.start_failed = Some(why);
+            quit(state)
+        }
         // Only a restart helps then, whatever a reconnect on its way comes to.
         Connection(_) if state.connection == model::Connection::NoSound => vec![],
         Connection(c) => connection_changed(state, c),

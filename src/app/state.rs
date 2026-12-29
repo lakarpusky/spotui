@@ -779,6 +779,10 @@ pub struct AppState {
     pub retried: bool,
     pub deck: Deck,
     pub connection: Connection,
+    /// Why the app is ending before it could play.
+    pub start_failed: Option<String>,
+    /// The app is closing to log in as a start does.
+    pub start_over: bool,
     /// The Web API's login, apart from the stream's.
     pub web_login: WebLogin,
     /// When R last went out.
@@ -909,6 +913,8 @@ impl AppState {
             playing_name: None,
             deck: Deck::Empty,
             connection: Connection::Online,
+            start_failed: None,
+            start_over: false,
             web_login: WebLogin::Good,
             reconnected_at: None,
             stream_failing: false,
@@ -1091,7 +1097,7 @@ impl AppState {
     pub fn stream_needs_reconnect(&self) -> bool {
         match self.connection {
             Connection::Online => self.stream_failing,
-            Connection::Reconnecting | Connection::NoSound => false,
+            Connection::Connecting | Connection::Reconnecting | Connection::NoSound => false,
             Connection::LoggingIn | Connection::Offline(_) => true,
         }
     }
@@ -1107,6 +1113,14 @@ impl AppState {
 
     pub fn can_reconnect(&self) -> bool {
         self.needs_reconnect() && self.reconnect_wait().is_none()
+    }
+
+    /// What on screen changes by time alone: the song's second, R's countdown and
+    /// whether a message is still up. A tick that leaves it as last drawn draws
+    /// nothing, so anything new that moves with time belongs here.
+    pub fn clock(&self) -> (u64, Option<u64>, bool) {
+        let message = self.last_error.is_some() || self.notice.is_some();
+        (self.display_progress().as_secs(), self.reconnect_wait().map(|left| left.as_secs()), message)
     }
 
     /// Progress to show = last known progress + time since the last push while

@@ -54,7 +54,7 @@ pub fn draw(f: &mut Frame, state: &AppState, view: &mut Viewports) {
 fn connection_notice(state: &AppState) -> Option<String> {
     let wait = state.reconnect_wait().map(|left| left.as_secs() + 1);
     Some(match (&state.connection, wait) {
-        (Connection::Online, _) => return None,
+        (Connection::Online | Connection::Connecting, _) => return None,
         (Connection::NoSound, _) => "The sound output stopped working, so songs can't play. Restart spotui.".into(),
         (Connection::Reconnecting, _) => "Lost the connection to Spotify. Reconnecting…".into(),
         (Connection::LoggingIn, Some(_)) => "Log in to Spotify in your browser.".into(),
@@ -88,7 +88,7 @@ fn panes(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> R
     view.library_max = if view.one_pane { fit_width(i32::MAX) } else { library_max(area.width) };
     if view.one_pane {
         return match state.focus {
-            Pane::Library => library_pane(f, area, state, &mut view.library, Some(&mut view.covers)),
+            Pane::Library => library_pane(f, area, state, &mut view.library, &mut view.hits, Some(&mut view.covers)),
             Pane::Tracks => tracks_pane(f, area, state, view),
         };
     }
@@ -97,7 +97,7 @@ fn panes(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> R
         .constraints([Constraint::Length(state.lib_width.min(view.library_max)), Constraint::Min(20)])
         .split(area);
 
-    library_pane(f, cols[0], state, &mut view.library, None);
+    library_pane(f, cols[0], state, &mut view.library, &mut view.hits, None);
     tracks_pane(f, cols[1], state, view)
 }
 
@@ -218,6 +218,7 @@ fn library_pane(
     area: Rect,
     state: &AppState,
     offsets: &mut [usize; 3],
+    hits: &mut [Option<Vec<usize>>],
     player: Option<&mut Covers>,
 ) -> Rect {
     let focused = state.focus == Pane::Library;
@@ -269,16 +270,17 @@ fn library_pane(
         filter: &str,
         offset: &mut usize,
         visible: usize,
+        kept: &mut Option<Vec<usize>>,
     ) -> Vec<(usize, bool)> {
-        let hits = list.matching(filter);
+        let hits = kept.get_or_insert_with(|| list.matching(filter));
         let at = hits.iter().position(|&i| i == list.selected).unwrap_or(0);
         let start = scroll(offset, at, hits.len(), visible);
-        hits.into_iter().skip(start).take(visible + 1).map(|i| (i, i == list.selected)).collect()
+        hits.iter().skip(start).take(visible + 1).map(|&i| (i, i == list.selected)).collect()
     }
     let mut lines = Vec::new();
     let (has_more, empty) = match state.lib_mode {
         LibraryMode::Albums => {
-            for (i, sel) in rows(&state.albums, filter, &mut offsets[2], visible_rows) {
+            for (i, sel) in rows(&state.albums, filter, &mut offsets[2], visible_rows, &mut hits[2]) {
                 let a = &state.albums.items[i];
                 let style = library_row_style(focused, sel, open == Some(a.uri.as_str()));
                 lines.push(Line::from(Span::styled(fit(&a.name), style)));
@@ -291,7 +293,7 @@ fn library_pane(
             (state.albums.has_more(), nothing_in(&state.albums, "No saved albums"))
         }
         LibraryMode::Playlists => {
-            for (i, sel) in rows(&state.playlists, filter, &mut offsets[0], visible_rows) {
+            for (i, sel) in rows(&state.playlists, filter, &mut offsets[0], visible_rows, &mut hits[0]) {
                 let p = &state.playlists.items[i];
                 let style = library_row_style(focused, sel, open == Some(p.uri.as_str()));
                 lines.push(Line::from(Span::styled(fit(&p.name), style)));
@@ -302,7 +304,7 @@ fn library_pane(
             (state.playlists.has_more(), nothing_in(&state.playlists, "No playlists"))
         }
         LibraryMode::Artists => {
-            for (i, sel) in rows(&state.artists, filter, &mut offsets[1], visible_rows) {
+            for (i, sel) in rows(&state.artists, filter, &mut offsets[1], visible_rows, &mut hits[1]) {
                 let a = &state.artists.items[i];
                 let style = library_row_style(focused, sel, open == Some(a.uri.as_str()));
                 let about = catalog_label(state.release_totals.get(&a.uri)).unwrap_or_else(|| "Artist".into());
@@ -389,7 +391,7 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
 
     match &state.view {
         View::Artist(page) => artist_page(f, list_area, state, page, view),
-        View::Tracks => track_list(f, list_area, state, &mut view.tracks),
+        View::Tracks => track_list(f, list_area, state, &mut view.tracks, &mut view.hits[3]),
         View::Settings(page) => settings_page(f, list_area, state, page, view.covers.images()),
     }
     now_playing_bar(f, np_area, state, &mut view.covers);
@@ -512,7 +514,7 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, page: &SettingsPag
 }
 
 /// The track list, with its column names in a full-width window.
-fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usize) {
+fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usize, kept: &mut Option<Vec<usize>>) {
     let focused = state.focus == Pane::Tracks;
     let with_artist = state.track_view != ViewMode::Compact;
     let row_h = if with_artist { 2 } else { 1 };
@@ -521,7 +523,7 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
     let head: u16 = if f.area().width >= FULL_COLS { 2 } else { 0 };
     let visible = (list_area.height.saturating_sub(head) as usize / row_h).max(1);
     let filter = state.tracks_filter.as_str();
-    let hits = state.tracks.matching(filter);
+    let hits = kept.get_or_insert_with(|| state.tracks.matching(filter));
     let at = hits.iter().position(|&i| i == state.tracks.selected).unwrap_or(0);
     let start = scroll(offset, at, hits.len(), visible);
     let playing = state.playback.track.as_ref().map(|t| t.uri.as_str());
@@ -636,7 +638,8 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, v
     let loading = page.shown().is_none_or(|list| list.loading);
     let mut lines: Vec<Line> = vec![Line::from("")];
     let (mut sel_top, mut sel_bottom) = (0, 0);
-    for (row_i, row) in page.choices().chunks(cols).enumerate() {
+    let choices = view.hits[4].get_or_insert_with(|| page.choices()).clone();
+    for (row_i, row) in choices.chunks(cols).enumerate() {
         if row_i > 0 {
             lines.push(Line::from(""));
         }
@@ -1024,11 +1027,19 @@ pub struct Viewports {
     library_max: u16,
     one_pane: bool,
     search: usize,
+    /// What each list shows (playlists, artists, albums, songs, releases),
+    /// kept while the state is the same.
+    hits: [Option<Vec<usize>>; 5],
     /// What the terminal can draw, and the images it holds.
     pub covers: Covers,
 }
 
 impl Viewports {
+    /// The state changed: what the lists show is worked out again.
+    pub fn forget_lists(&mut self) {
+        self.hits = Default::default();
+    }
+
     pub fn artist_cols(&self) -> u16 {
         self.artist_cols.max(1)
     }

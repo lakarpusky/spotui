@@ -168,7 +168,8 @@ fn restore_song(state: &mut AppState, song: Song) -> Vec<Effect> {
     }
     state.queue = upcoming(state, 10);
     state.pending.held = true;
-    let mut fx = reload(state, uri);
+    // Still connecting: it loads once the stream is up.
+    let mut fx = if state.connection == Connection::Online { reload(state, uri) } else { vec![] };
     fx.extend(want_cover(state, cover.as_deref()));
     fx
 }
