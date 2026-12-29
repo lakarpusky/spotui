@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::app::settings::Settings;
 
-use super::paths::config_dir;
+use super::paths::{config_dir, write_whole};
 
 pub fn path() -> Result<PathBuf> {
     Ok(config_dir()?.join("settings.json"))
@@ -25,9 +25,6 @@ pub fn load(path: &Path) -> Settings {
 }
 
 pub fn save(path: &Path, settings: &Settings) -> Result<()> {
-    // Write then rename, so a crash never leaves half a file.
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(settings)?)?;
-    std::fs::rename(&tmp, path)?;
+    write_whole(path, &serde_json::to_vec_pretty(settings)?)?;
     Ok(())
 }

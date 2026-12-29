@@ -10,11 +10,15 @@
 //! Album art is kept beside them as downloaded. An image's URL never gets new
 //! content, so it doesn't expire.
 
+use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
+use fnv::FnvHasher;
 use serde::{Deserialize, Serialize};
+
+use super::paths::write_whole;
 
 /// Bump when the stored format changes; old entries are then ignored.
 const VERSION: &str = "v1";
@@ -63,7 +67,9 @@ fn now_secs() -> u64 {
 
 /// FNV-1a: a stable file name per key (the key itself is checked on read).
 fn hash(key: &str) -> u64 {
-    key.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3))
+    let mut hasher = FnvHasher::default();
+    hasher.write(key.as_bytes());
+    hasher.finish()
 }
 
 impl DiskCache {
@@ -112,11 +118,7 @@ impl DiskCache {
     }
 
     fn write(&self, file: &Path, bytes: &[u8]) {
-        // Write then rename, so a crash never leaves half a file.
-        let tmp = file.with_extension("tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, file);
-        }
+        let _ = write_whole(file, bytes);
         if self.writes.fetch_add(1, Ordering::Relaxed) % PRUNE_EVERY == PRUNE_EVERY - 1 {
             self.prune();
         }

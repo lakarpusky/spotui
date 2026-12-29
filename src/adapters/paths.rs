@@ -20,6 +20,13 @@ pub fn lock(dir: &Path) -> Result<File> {
     Ok(file)
 }
 
+/// Written aside, then renamed, so a crash never leaves half a file.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
 /// `~/.config/spotui`, created if missing.
 pub fn config_dir() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").ok_or_else(|| anyhow!("HOME not set"))?;

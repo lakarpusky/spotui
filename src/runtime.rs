@@ -39,8 +39,7 @@ const MAX_RETRIES: u32 = 3;
 
 /// Up to a second of spread, so retries don't land in lockstep.
 fn jitter() -> Duration {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos());
-    Duration::from_millis(u64::from(nanos.unwrap_or(0) % 1000))
+    Duration::from_millis(fastrand::u64(0..1000))
 }
 
 /// What an effect came to: the Action to send, if any, or why it failed.

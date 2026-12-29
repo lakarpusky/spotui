@@ -56,9 +56,6 @@ const QUERY_MAX: usize = 250;
 /// Typing pause after which the query is sent.
 const SEARCH_IDLE: Duration = Duration::from_millis(300);
 
-/// Covers kept in memory (each ~12 KB), oldest out first.
-const COVER_CACHE_CAP: usize = 512;
-
 /// Cards, nearest the cursor, whose covers an artist page loads. Under the cap,
 /// or they would push each other out and load for ever.
 const COVER_WANTED: usize = 500;
@@ -384,23 +381,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         LoadedCover(url, Some(cover)) => {
             batch_reply(state, &url, !cover.from_disk);
             state.cover_asks.remove(&url);
-            if state.cover_cache.contains_key(&url) {
-                if let Some(pos) = state.cover_order.iter().position(|u| u == &url) {
-                    if let Some(u) = state.cover_order.remove(pos) {
-                        state.cover_order.push_back(u);
-                    }
-                }
-            } else {
-                while state.cover_cache.len() >= COVER_CACHE_CAP {
-                    if let Some(old) = state.cover_order.pop_front() {
-                        state.cover_cache.remove(&old);
-                    } else {
-                        break;
-                    }
-                }
-                state.cover_order.push_back(url.clone());
-            }
-            state.cover_cache.insert(url, cover);
+            state.cover_cache.put(url, cover);
             vec![]
         }
         LoadedSearch { query: q, cat, offset, page } => {

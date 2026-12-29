@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::app::session::Session;
 
-use super::paths::config_dir;
+use super::paths::{config_dir, write_whole};
 
 pub const FILE: &str = "session.json";
 
@@ -24,9 +24,6 @@ pub fn load(path: &Path) -> Session {
 }
 
 pub fn save(path: &Path, session: &Session) -> Result<()> {
-    // Write then rename, so a crash never leaves half a file.
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec(session)?)?;
-    std::fs::rename(&tmp, path)?;
+    write_whole(path, &serde_json::to_vec(session)?)?;
     Ok(())
 }

@@ -16,6 +16,11 @@ futures-util = "0.3"
 # Display width for column layout (already in the tree via ratatui).
 unicode-width = "0.2"
 async-trait = "0.1"
+# Already in the build through the libraries here: used instead of writing it again.
+fastrand = "2"
+fnv = "1"
+lru = "0.12"
+unicode-truncate = "1"
 thiserror = "2"
 anyhow = "1"
 tracing = "0.1"

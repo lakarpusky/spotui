@@ -195,23 +195,11 @@ pub(super) fn upcoming(state: &AppState, n: usize) -> Vec<Track> {
     next
 }
 
-/// A random number in `0..n` (SplitMix64).
-pub(super) fn random_below(state: &mut AppState, n: usize) -> usize {
-    state.rng = state.rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = state.rng;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    ((z ^ (z >> 31)) % n as u64) as usize
-}
-
-/// Shuffle the play queue (Fisher–Yates), the current track first.
+/// Shuffle the play queue, the current track first.
 pub(super) fn rebuild_shuffle_order(state: &mut AppState) {
     let len = state.play_queue.items.len();
     let mut order: Vec<usize> = (0..len).collect();
-    for i in (1..len).rev() {
-        let j = random_below(state, i + 1);
-        order.swap(i, j);
-    }
+    state.rng.shuffle(&mut order);
     if let Some(idx) = order.iter().position(|&i| i == state.play_queue.selected) {
         order.swap(0, idx);
     }
@@ -227,7 +215,7 @@ pub(super) fn extend_shuffle_order(state: &mut AppState, from: usize) {
     }
     for i in from..state.play_queue.items.len() {
         let ahead = state.shuffle_order.len() - state.shuffle_cursor;
-        let at = state.shuffle_cursor + 1 + random_below(state, ahead);
+        let at = state.shuffle_cursor + 1 + state.rng.usize(..ahead);
         state.shuffle_order.insert(at, i);
     }
 }

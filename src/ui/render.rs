@@ -661,7 +661,7 @@ fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, v
                 None => release_type(r).to_string(),
             };
 
-            let art = match r.cover_url.as_deref().and_then(|u| state.cover_cache.get_key_value(u)) {
+            let art = match r.cover_url.as_ref().and_then(|u| Some((u, state.cover_cache.peek(u)?))) {
                 Some((url, cover)) => view.covers.lines(url, cover, state.cover_era, cover_w, cover_h),
                 None => vec![vec![Span::styled(" ".repeat(cover_w), blank_cover)]; cover_h],
             };
@@ -726,7 +726,7 @@ fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Cov
     f.render_widget(block, area);
 
     let track = state.playback.track.as_ref();
-    let cover = track.and_then(|t| t.cover_url.as_deref()).and_then(|u| state.cover_cache.get_key_value(u));
+    let cover = track.and_then(|t| t.cover_url.as_ref()).and_then(|u| Some((u, state.cover_cache.peek(u)?)));
 
     let (title, artist) = track.map(|t| (t.title.clone(), t.artist_line())).unwrap_or_default();
     let song = [(title, theme::green_bold()), (artist, theme::dim())];

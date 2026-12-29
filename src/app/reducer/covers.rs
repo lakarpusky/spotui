@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn want_cover(state: &AppState, url: Option<&str>) -> Option<Effect> {
     let url = url?;
-    if url.is_empty() || state.cover_cache.contains_key(url) {
+    if url.is_empty() || state.cover_cache.contains(url) {
         return None;
     }
     Some(Effect::FetchCover { url: url.to_string() })

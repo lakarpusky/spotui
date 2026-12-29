@@ -2,6 +2,9 @@
 //! except the reducer. The UI borrows it immutably to draw.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::num::NonZeroUsize;
+
+use lru::LruCache;
 use std::time::{Duration, Instant};
 
 use super::action::Edit;
@@ -443,6 +446,9 @@ impl ArtistPage {
     }
 }
 
+/// Covers kept in memory (each ~12 KB), least recently used out first.
+const COVER_CACHE_CAP: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
+
 /// Values that cost extra API calls to work out, with when each was fetched.
 /// A stale value still shows until the background refreshes it.
 pub struct Timed<V> {
@@ -541,15 +547,17 @@ impl Paged<Track> {
 /// In-memory cache of opened track lists, keyed by context uri, least
 /// recently used first out. How long an entry stays fresh depends on what
 /// it is (`ttl`).
-#[derive(Default)]
 pub struct TrackCache {
-    entries: HashMap<Uri, CachedTracks>,
-    order: VecDeque<Uri>,
+    entries: LruCache<Uri, CachedTracks>,
+}
+
+impl Default for TrackCache {
+    fn default() -> Self {
+        Self { entries: LruCache::new(NonZeroUsize::MIN.saturating_add(31)) }
+    }
 }
 
 impl TrackCache {
-    const CAP: usize = 32;
-
     /// Catalog albums never change. Playlists and Liked Songs can be edited
     /// in other apps, so they go stale quickly.
     fn ttl(uri: &str) -> Option<Duration> {
@@ -561,19 +569,18 @@ impl TrackCache {
     }
 
     pub fn fresh(&mut self, uri: &str) -> Option<&CachedTracks> {
-        let entry = self.entries.get(uri)?;
+        let entry = self.entries.peek(uri)?;
         if entry.outdated || Self::ttl(uri).is_some_and(|ttl| entry.stored.elapsed() >= ttl) {
             self.remove(uri);
             return None;
         }
-        self.touch(uri);
         self.entries.get(uri)
     }
 
     /// Store the list's current state. `fetched_now` restarts its freshness
     /// (a first page just arrived); otherwise the original fetch time is kept.
     pub fn put(&mut self, uri: &str, tracks: &Paged<Track>, duration: Duration, fetched_now: bool) {
-        let (stored, outdated) = match self.entries.get(uri) {
+        let (stored, outdated) = match self.entries.peek(uri) {
             Some(old) if !fetched_now => (old.stored, old.outdated),
             _ => (Instant::now(), false),
         };
@@ -587,50 +594,38 @@ impl TrackCache {
             stored,
             outdated,
         };
-        self.entries.insert(uri.to_string(), entry);
-        self.touch(uri);
-        while self.order.len() > Self::CAP {
-            if let Some(old) = self.order.pop_front() {
-                self.entries.remove(&old);
-            }
-        }
+        self.entries.put(uri.to_string(), entry);
     }
 
     pub fn is_outdated(&self, uri: &str) -> bool {
-        self.entries.get(uri).is_some_and(|e| e.outdated)
+        self.entries.peek(uri).is_some_and(|e| e.outdated)
     }
 
     pub fn outdate(&mut self, uri: &str) {
-        if let Some(entry) = self.entries.get_mut(uri) {
+        if let Some(entry) = self.entries.peek_mut(uri) {
             entry.outdated = true;
         }
     }
 
     /// Read without touching LRU order or freshness: for showing what's known.
     pub fn peek(&self, uri: &str) -> Option<&CachedTracks> {
-        self.entries.get(uri)
+        self.entries.peek(uri)
     }
 
     pub fn remove(&mut self, uri: &str) {
-        self.entries.remove(uri);
-        self.order.retain(|u| u != uri);
-    }
-
-    fn touch(&mut self, uri: &str) {
-        self.order.retain(|u| u != uri);
-        self.order.push_back(uri.to_string());
+        self.entries.pop(uri);
     }
 
     #[cfg(test)]
     pub fn age(&mut self, uri: &str, by: Duration) {
-        if let Some(e) = self.entries.get_mut(uri) {
+        if let Some(e) = self.entries.peek_mut(uri) {
             e.stored -= by;
         }
     }
 
     #[cfg(test)]
     pub fn contains(&self, uri: &str) -> bool {
-        self.entries.contains_key(uri)
+        self.entries.contains(uri)
     }
 }
 
@@ -785,9 +780,8 @@ pub struct AppState {
     /// track was started meanwhile.
     pub resume_on_reconnect: bool,
 
-    /// Decoded album art keyed by URL. `cover_order` tracks insertion for LRU eviction.
-    pub cover_cache: HashMap<Uri, Cover>,
-    pub cover_order: VecDeque<Uri>,
+    /// Decoded album art keyed by URL.
+    pub cover_cache: LruCache<Uri, Cover>,
     /// Covers on their way (false) or that failed (true): neither is asked for
     /// again. Failures are forgotten when an artist page opens or a song starts.
     pub cover_asks: HashMap<Uri, bool>,
@@ -813,8 +807,8 @@ pub struct AppState {
     pub shuffle_cursor: usize,
     /// The queue's order when it was started from a sorted list; empty otherwise.
     pub play_order: Vec<usize>,
-    /// Random state for shuffling (SplitMix64), seeded from the clock.
-    pub rng: u64,
+    /// For shuffling.
+    pub rng: fastrand::Rng,
 
     pub playback: Playback,
     pub last_sync: Instant,
@@ -905,8 +899,7 @@ impl AppState {
             reconnected_at: None,
             stream_failing: false,
             resume_on_reconnect: false,
-            cover_cache: HashMap::new(),
-            cover_order: VecDeque::new(),
+            cover_cache: LruCache::new(COVER_CACHE_CAP),
             cover_asks: HashMap::new(),
             cover_batch: HashSet::new(),
             cover_due: None,
@@ -918,7 +911,7 @@ impl AppState {
             shuffle_order: Vec::new(),
             shuffle_cursor: 0,
             play_order: Vec::new(),
-            rng: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64),
+            rng: fastrand::Rng::new(),
             playback: Playback { volume: 100, ..Default::default() },
             last_sync: Instant::now(),
             last_error: None,

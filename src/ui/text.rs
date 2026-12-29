@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_truncate::UnicodeTruncateStr;
+use unicode_width::UnicodeWidthStr;
 
 /// First visible row, like a normal list: it moves only when the cursor would
 /// leave the view, and never scrolls past the end leaving empty rows below.
@@ -81,16 +82,11 @@ pub fn wrap(s: &str, w: usize) -> Vec<String> {
 
 /// Split `s` after at most `w` columns (at least one char, so wrapping progresses).
 pub fn split_at_width(s: &str, w: usize) -> (String, String) {
-    let mut used = 0;
-    for (i, c) in s.char_indices() {
-        let cw = c.width().unwrap_or(0);
-        if used + cw > w {
-            let at = if i == 0 { c.len_utf8() } else { i };
-            return (s[..at].to_string(), s[at..].to_string());
-        }
-        used += cw;
-    }
-    (s.to_string(), String::new())
+    let at = match s.unicode_truncate(w).0.len() {
+        0 => s.chars().next().map_or(0, char::len_utf8),
+        fits => fits,
+    };
+    (s[..at].to_string(), s[at..].to_string())
 }
 
 /// Cut to at most `max` columns, ending in `…` when cut.
@@ -101,18 +97,7 @@ pub fn truncate(s: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
     }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in s.chars() {
-        let cw = c.width().unwrap_or(0);
-        if used + cw > max - 1 {
-            break;
-        }
-        out.push(c);
-        used += cw;
-    }
-    out.push('…');
-    out
+    format!("{}…", s.unicode_truncate(max - 1).0)
 }
 
 /// The end of `s` in at most `max` columns, starting with `…` when cut, so what
@@ -124,16 +109,7 @@ pub fn truncate_start(s: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
     }
-    let mut used = 0;
-    let mut from = s.len();
-    for (i, c) in s.char_indices().rev() {
-        used += c.width().unwrap_or(0);
-        if used > max - 1 {
-            break;
-        }
-        from = i;
-    }
-    format!("…{}", &s[from..])
+    format!("…{}", s.unicode_truncate_start(max - 1).0)
 }
 
 /// A long span in words-ish form: "2h 41m", "45m", "<1m".
