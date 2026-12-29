@@ -208,6 +208,8 @@ pub struct LiveApi {
     snapshots: std::sync::Mutex<std::collections::HashMap<String, String>>,
     /// Liked Songs as last read or edited; `None` when that isn't known.
     liked: std::sync::Mutex<Option<Liked>>,
+    /// One read of that at a time: at start the playlist list and the songs both want it.
+    liked_reading: tokio::sync::Mutex<()>,
     /// Set after a write, so the next playlist list is fetched fresh.
     library_changed: std::sync::atomic::AtomicBool,
 }
@@ -227,6 +229,7 @@ impl LiveApi {
             me: tokio::sync::OnceCell::new(),
             snapshots: Default::default(),
             liked: Default::default(),
+            liked_reading: Default::default(),
             library_changed: Default::default(),
         }
     }
@@ -360,6 +363,7 @@ impl LiveApi {
     }
 
     async fn liked_row(&self, fresh: Fresh<'_>) -> PortResult<Playlist> {
+        let _one = self.liked_reading.lock().await;
         let liked = Liked::read(self.auth.get_json("/me/tracks", &page_query(0, 1), fresh).await?);
         Ok(self.keep_liked(liked))
     }
@@ -421,6 +425,7 @@ impl LiveApi {
         if uri != LIKED_URI {
             return self.snapshots.lock().ok()?.get(id_of(uri)).cloned();
         }
+        let _one = self.liked_reading.lock().await;
         if let Some(liked) = self.liked.lock().ok()?.as_ref() {
             return Some(liked.tag());
         }
