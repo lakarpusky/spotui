@@ -1,12 +1,12 @@
 # spotui
 
-A Spotify player for the terminal, driven from the keyboard. It plays the audio
-itself, so the Spotify app doesn't need to be open, and has a dark and a light
-theme. Written in Rust with ratatui and librespot.
+A keyboard-driven Spotify client for the terminal, written in Rust with
+[ratatui](https://ratatui.rs) and [librespot](https://github.com/librespot-org/librespot).
+It streams the audio itself, so you don't need the Spotify app open.
 
-> I made spotui for my own use and liking.
+> I built spotui for myself, the way I like it.
 
-It's unofficial: not affiliated with or endorsed by Spotify.
+This is an unofficial client, not affiliated with or endorsed by Spotify.
 
 ![Liked Songs playing](docs/liked-songs.png)
 
@@ -16,31 +16,32 @@ It's unofficial: not affiliated with or endorsed by Spotify.
 
 ## Requirements
 
-- **Spotify Premium**, needed to stream.
-- **A Mac with Apple Silicon** (M1 or later). Nothing else is supported.
+- **Spotify Premium** (required for streaming)
+- **macOS on Apple Silicon** (M1 or later); no other platforms
 
-## What it can and can't do
+## Features and limits
 
-Personal Spotify apps run in **Development Mode**, which limits what they reach.
+spotui runs on your own Spotify app, and personal apps are in **Development
+Mode**, which restricts what the Web API returns.
 
-- **Plays:** Liked Songs, your own and collaborative playlists, saved albums,
-  followed artists and search results.
-- **Can't:** other users' playlists, Spotify's own playlists (Discover Weekly,
-  Daily Mix…), radio, recommendations, related artists, new releases, follower
-  counts.
-- Search loads 10 results at a time, up to 1000.
-- Unavailable songs show in grey, except inside albums.
-- Audio is 320 kbps.
-- No Spotify Connect: it can't control other devices.
-- While it runs, songs liked or unliked in another app show up by themselves.
-  For playlist changes made there, use `:refresh`.
-- No queue yet: the list you play from is what plays next.
+- **You can play** Liked Songs, your own and collaborative playlists, saved
+  albums, followed artists and search results.
+- **Not available:** other users' playlists, Spotify's own playlists (Discover
+  Weekly, Daily Mix…), radio, recommendations, related artists, new releases and
+  follower counts.
+- Search returns 10 results per page, up to 1,000.
+- Unavailable tracks are greyed out (except inside albums).
+- Audio streams at 320 kbps.
+- No Spotify Connect, so it can't control other devices.
+- No queue yet: playback follows the list you started from.
+- Likes made in other apps show up while spotui is running. For playlist
+  changes, run `:refresh`.
 
 ## Install
 
-Download `spotui-macos-apple-silicon.tar.gz` from the [latest release](https://github.com/lakarpusky/spotui/releases/latest).
-
-Then, in the folder it was saved to:
+Download `spotui-macos-apple-silicon.tar.gz` from the
+[latest release](https://github.com/lakarpusky/spotui/releases/latest), then run
+this in the folder you saved it to:
 
 ```sh
 tar -xzf spotui-macos-apple-silicon.tar.gz
@@ -48,29 +49,32 @@ xattr -c spotui
 ./spotui
 ```
 
-The app isn't signed, so without `xattr -c` macOS refuses to open it. To run it
-from anywhere, move `spotui` to a folder on your `PATH`.
+The binary isn't signed, so `xattr -c` clears the quarantine flag that would stop
+macOS from opening it. Move `spotui` somewhere on your `PATH` to run it from
+anywhere.
 
 ### Your own Spotify app
 
-spotui uses a Spotify app that you create. It's free and set up once.
+spotui connects through a Spotify app that you register yourself. It's free, and
+you only do it once.
 
-1. Create an app at <https://developer.spotify.com/dashboard>, with any name and
-   description.
-2. Add this redirect URI, exactly: `http://127.0.0.1:8889/login`.
-3. Pick **Web API** and save.
-4. Start spotui and paste the **Client ID** from the app's settings. The client
-   secret isn't needed.
+1. Create an app at <https://developer.spotify.com/dashboard>. Any name and
+   description will do.
+2. Add this redirect URI exactly: `http://127.0.0.1:8889/login`.
+3. Select **Web API** and save.
+4. Start spotui and paste the **Client ID** from the app's settings. You don't
+   need the client secret.
 
 Using an account other than the app owner's? Add it under **User Management**
 first.
 
-The ID is saved after the first login. To change it, delete
-`~/.config/spotui/client_id`, or set `SPOTUI_CLIENT_ID`. If Spotify stops
-accepting it (the app was deleted), spotui asks for a new one at the next start.
+The Client ID is saved after your first login. To change it, delete
+`~/.config/spotui/client_id` or set `SPOTUI_CLIENT_ID`. If Spotify stops
+accepting it (say, the app was deleted), spotui asks for a new one on the next
+start.
 
-You don't set scopes in the dashboard; the browser asks you to approve them at
-login.
+There are no scopes to configure; you approve them in the browser when you log
+in.
 
 ## First run
 
@@ -78,16 +82,18 @@ login.
 spotui
 ```
 
-Approve both browser logins: one for your library and search (your app), one for
-streaming (librespot's, the only one Spotify allows). Both are kept in the system
-keychain. After an update, macOS may ask for access: choose **Always Allow**.
+You'll log in twice in the browser: once for your library and search (through
+your app), and once for streaming (through librespot's client ID, the only one
+Spotify accepts for playback). Both logins are stored in the macOS keychain.
+After an update, macOS may ask for keychain access again; choose **Always
+Allow**.
 
-To log in with another account, use `:logout`, or `spotui --logout` if spotui
-closes before you can (an account without Premium), and sign out of Spotify in
-your browser. `:logout` keeps the Client ID and settings.
+To switch accounts, run `:logout` and sign out of Spotify in your browser. If
+spotui closes before you get the chance (as with a non-Premium account), use
+`spotui --logout` instead. Your Client ID and settings are kept.
 
-Next time, spotui starts where you left it, with the song paused (Space plays).
-If you left from a search, it opens Liked Songs.
+On the next start, spotui picks up where you left off with the song paused; press
+Space to play. If you quit from a search, it opens Liked Songs.
 
 ## Keys
 
@@ -115,8 +121,9 @@ If you left from a search, it opens Liked Songs.
 | `s` `r` | shuffle / repeat (off, context, track) |
 | `P` or `Ctrl+Enter` | artist page: play the album without opening it |
 
-`Ctrl+Enter` needs the kitty keyboard protocol, else it opens the album. On an
-artist page `←` `→` move between albums; in settings they change the value.
+`Ctrl+Enter` requires a terminal with the kitty keyboard protocol; elsewhere it
+just opens the album. On artist pages `←` `→` move between albums, and in
+settings they change the value.
 
 ### Search and more
 
@@ -140,8 +147,8 @@ artist page `←` `→` move between albums; in settings they change the value.
 | `:new <name>` | create a playlist |
 | `:add <playlist>` | add the song under the cursor (name, or its start) |
 
-Library changes go one item at a time: from a paste or a script, only the first
-is sent.
+Library changes are applied one at a time. If several are pasted or scripted, only
+the first is sent.
 
 ### Remove
 
@@ -154,8 +161,8 @@ is sent.
 | `:remove song:<name>` | a song from Liked Songs |
 | `:remove song:<name> in:<playlist>` | a song from your own playlist |
 
-Only what you added can be removed. Removing a playlist deletes it, so it asks
-for a second `Enter`.
+You can only remove things you've added. Removing a playlist deletes it, so you
+confirm with a second `Enter`.
 
 ### View and sort
 
@@ -168,8 +175,9 @@ for a second `Enter`.
 | `:col:time` | show / hide the time column |
 | `:sort:<column>` | by title, album, artist or time; artist page: title or year |
 
-Repeat a sort to reverse it, or add `:asc` / `:desc`. `:sort` alone resets. A long
-list sorts what's loaded so far; the rest joins the order as you scroll.
+Run the same sort again to reverse it, or add `:asc` / `:desc`. `:sort` on its own
+resets the order. On long lists only the loaded songs are sorted; the rest slot in
+as you scroll.
 
 ### Filter
 
@@ -186,7 +194,7 @@ list sorts what's loaded so far; the rest joins the order as you scroll.
 |---|---|
 | `:go:artist` `:go:album` | open the song's artist or album |
 | `:refresh` | retry a failed load, or get changes made in other apps (once every 30 s) |
-| `:settings` | shuffle, repeat, layout, theme (dark or light), columns, cover style (styles beyond the default need Kitty graphics: Kitty, Ghostty, Rex; inside tmux, Kitty only) |
+| `:settings` | shuffle, repeat, layout, dark or light theme, columns and cover style. Cover styles other than the default need Kitty graphics (Kitty, Ghostty or Rex; only Kitty inside tmux) |
 | `:vol <0-100>` | set volume |
 | `:play` `:pause` `:shuffle` `:repeat` | same as `Space`, `s` and `r` |
 | `:logout` | delete saved logins and quit |
@@ -194,17 +202,17 @@ list sorts what's loaded so far; the rest joins the order as you scroll.
 
 ## Files
 
-All in `~/.config/spotui`, readable only by you:
+Everything lives in `~/.config/spotui`, readable only by you:
 
 | File | Holds |
 |---|---|
 | `client_id` | your app's Client ID |
 | `settings.json` | volume and settings |
 | `session.json` | where you left off |
-| `cache/` | Spotify's replies and album art. Safe to delete |
-| `rate_limits.json` | what Spotify has paused, and until when |
+| `cache/` | cached API responses and album art; safe to delete |
+| `rate_limits.json` | endpoints Spotify has blocked, and until when |
 | `spotui.log` | the log (`RUST_LOG=spotui=debug` for more) |
-| `lock` | allows only one running copy |
+| `lock` | stops a second copy from running |
 
 ## Development
 
@@ -213,8 +221,8 @@ cargo run --release
 cargo clippy -- -D warnings
 ```
 
-Don't run `cargo update`: librespot 0.8 needs `vergen` 9.0.6. If the build fails
-with a `vergen_lib::entries::Add` error, restore it:
+Avoid `cargo update`: librespot 0.8 only builds with `vergen` 9.0.6. If you hit a
+`vergen_lib::entries::Add` error, pin it back:
 
 ```sh
 cargo update -p vergen --precise 9.0.6
@@ -222,7 +230,7 @@ cargo update -p vergen --precise 9.0.6
 
 ### Build from source
 
-You need [Rust](https://rustup.rs).
+With [Rust](https://rustup.rs) installed:
 
 ```sh
 git clone https://github.com/lakarpusky/spotui.git
@@ -230,21 +238,21 @@ cd spotui
 cargo install --path . --locked
 ```
 
-This puts `spotui` in `~/.cargo/bin`. Keep `--locked`, or the build may fail.
+This installs `spotui` to `~/.cargo/bin`. Keep `--locked`, or the build may fail.
 
 ## Architecture
 
-- **One-way flow:** keys, a 250ms tick and player events become `Action`s. The
-  core changes its one state and returns `Effect`s. Their results come back as
-  `Action`s.
-- **spotui owns playback order.** Spotify is never polled for what's
-  playing.
-- **Rate limits:** calls are 300ms apart, at most 20 per 30s. A short limit is
-  retried up to 3 times; a long block is remembered across restarts. Repeats come
-  from the disk cache.
-- **No Web API SDK:** only the fields used are read, so Spotify dropping others
-  breaks nothing.
-- **Another backend** means implementing `SpotifyApi` and `Player`.
+- **Unidirectional data flow:** key presses, a 250 ms tick and player events
+  become `Action`s. A pure core updates a single state and returns `Effect`s,
+  whose results come back as more `Action`s.
+- **Local playback order:** spotui decides what plays next and never polls Spotify
+  for playback state.
+- **Rate limiting:** Web API calls are spaced 300 ms apart, at most 20 per 30 s.
+  Short limits are retried up to 3 times, long blocks persist across restarts, and
+  repeat requests are served from disk.
+- **No Web API SDK:** only the fields in use are deserialized, so Spotify removing
+  others breaks nothing.
+- **Swappable backend:** implement the `SpotifyApi` and `Player` traits.
 
 ## License
 
