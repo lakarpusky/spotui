@@ -2,18 +2,19 @@
 //! address (the one on screen, the one kept for coming back and the one being
 //! edited are the same), releases, search results, covers and what's saved.
 
-mod listing;
-mod releases;
-mod timed;
-
+use crate::app::model::{Album, Artist, Cover, Loadable, Playlist, SearchResults, Track, Uri};
+use crate::app::ports::Page;
+use lru::LruCache;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use lru::LruCache;
+pub mod edits;
+mod listing;
+pub mod pages;
+mod releases;
+mod timed;
 
-use super::model::{Album, Artist, Cover, Loadable, Playlist, SearchResults, Track, Uri};
-use super::ports::Page;
 pub use listing::{rows_at, step, with_cursor, Cursor, Listing, Paged, Rows};
 pub use releases::Discography;
 pub use timed::Timed;
@@ -140,5 +141,36 @@ impl Store {
 
     pub fn remove(&mut self, uri: &str) {
         self.lists.pop(uri);
+    }
+}
+
+impl Store {
+    /// An album saved or an artist followed, as far as anything here says.
+    pub fn in_library(&self, uri: &str) -> bool {
+        self.library_says(uri) == Some(true)
+    }
+
+    /// The same, `None` when nothing here can tell: not checked this session,
+    /// and its list isn't fully loaded.
+    pub fn library_says(&self, uri: &str) -> Option<bool> {
+        if let Some(saved) = self.saved.get(uri) {
+            return Some(*saved);
+        }
+        // For a song, no library list answers: `commands::changes::liked_says` reads Liked Songs.
+        if uri.starts_with("spotify:track:") {
+            return None;
+        }
+        let (listed, complete) = if uri.starts_with("spotify:artist:") {
+            let l = &self.artists;
+            (l.items.iter().any(|a| a.uri == uri), !l.items.is_empty() && !l.has_more())
+        } else {
+            let l = &self.albums;
+            (l.items.iter().any(|a| a.uri == uri), !l.items.is_empty() && !l.has_more())
+        };
+        if listed {
+            Some(true)
+        } else {
+            complete.then_some(false)
+        }
     }
 }

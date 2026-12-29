@@ -1,19 +1,22 @@
 //! Opening, going back and leaving: the screen and the way back.
 
+use crate::app::app::fail;
+use crate::app::commands::GoTo;
 use crate::app::model::{Loadable, SearchResults, Track, Uri};
 use crate::app::nav::cursor::searching;
+use crate::app::nav::search::search_terms;
+use crate::app::nav::shown::picked_song;
 use crate::app::nav::{filter, ArtistPage, LibraryMode, Overlay, Pane, Screen, TrackScreen, Under};
 use crate::app::player::transport::{play_album, play_from_view, unavailable};
-use crate::app::reducer::edits::picked_song;
-use crate::app::reducer::lists::drop_cut_sort;
-use crate::app::reducer::search::search_terms;
-use crate::app::reducer::{apply_action, fail, ARTIST_PAGES_CAP};
-use crate::app::settings::{Row, ViewMode};
+use crate::app::store::pages::drop_cut_sort;
 use crate::app::store::{Cursor, Discography, Listing};
 use crate::app::sync::{check_saved, first_page, load_releases, request_more_tracks, send_search, updating};
-use crate::app::{Action, AppState, Effect};
+use crate::app::{App, Effect};
 
-pub(in crate::app) fn activate(state: &mut AppState) -> Vec<Effect> {
+/// Artist pages kept for instant revisits.
+pub(in crate::app) const ARTIST_PAGES_CAP: usize = 16;
+
+pub(in crate::app) fn activate(state: &mut App) -> Vec<Effect> {
     // Enter on an edited query that hasn't gone out yet, or one that failed, sends it now.
     if searching(state) && matches!(state.store.search.results, Loadable::NotLoaded | Loadable::Failed) {
         return send_search(state);
@@ -99,7 +102,7 @@ pub(in crate::app) fn activate(state: &mut AppState) -> Vec<Effect> {
 
 /// Open something from the library or search. It starts a fresh trail, so
 /// Esc has no artist page to go back to.
-pub(in crate::app) fn open_root(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+pub(in crate::app) fn open_root(state: &mut App, uri: Uri) -> Vec<Effect> {
     state.nav.back.clear();
     // What was opened gets the keys, so the user can move in it at once.
     state.nav.focus = Pane::Tracks;
@@ -110,14 +113,14 @@ pub(in crate::app) fn open_root(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     }
 }
 
-pub(in crate::app) fn open_list(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+pub(in crate::app) fn open_list(state: &mut App, uri: Uri) -> Vec<Effect> {
     park_view(state);
     open_context(state, uri)
 }
 
 /// Esc to a list `:go` left: as it was, however long ago, so the cursor is on
 /// the same song at no cost.
-pub(in crate::app) fn back_to_list(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+pub(in crate::app) fn back_to_list(state: &mut App, uri: Uri) -> Vec<Effect> {
     if state.store.held(&uri).is_none() {
         return open_list(state, uri);
     }
@@ -131,14 +134,14 @@ pub(in crate::app) fn back_to_list(state: &mut AppState, uri: Uri) -> Vec<Effect
 
 /// `:go:artist` / `:go:album`: the page of the song under the cursor. Esc
 /// comes back to it.
-pub(in crate::app) fn go_command(state: &mut AppState, line: &str) -> Vec<Effect> {
-    let Some(to @ ("artist" | "album")) = line.strip_prefix("go:") else {
-        return fail(state, "Usage: :go:artist or :go:album");
-    };
+pub(in crate::app) fn go_command(state: &mut App, to: GoTo) -> Vec<Effect> {
     let (Some(track), Some(from)) = (picked_song(state), state.nav.list().map(str::to_string)) else {
         return fail(state, "Put the cursor on a song first.");
     };
-    let page = if to == "artist" { track.artist_uri } else { track.album_uri };
+    let (to, page) = match to {
+        GoTo::Artist => ("artist", track.artist_uri),
+        GoTo::Album => ("album", track.album_uri),
+    };
     let Some(page) = page else {
         return fail(state, &format!("“{}” has no {to} page on Spotify.", track.title));
     };
@@ -157,7 +160,7 @@ pub(in crate::app) fn go_command(state: &mut AppState, line: &str) -> Vec<Effect
 
 /// Cursor on the song `:go:album` came from, reading a long album on until
 /// it's in.
-pub(in crate::app) fn find_song(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn find_song(state: &mut App) -> Vec<Effect> {
     let Some(song) = state.nav.finding() else { return vec![] };
     if state.songs().loading {
         return vec![];
@@ -176,7 +179,7 @@ pub(in crate::app) fn find_song(state: &mut AppState) -> Vec<Effect> {
 
 /// From memory when fresh, else one call. The name comes from the row opened.
 /// `keep_filter` on Esc back from a release; opened anew, the filter resets.
-pub(in crate::app) fn open_artist(state: &mut AppState, uri: Uri, keep_filter: bool) -> Vec<Effect> {
+pub(in crate::app) fn open_artist(state: &mut App, uri: Uri, keep_filter: bool) -> Vec<Effect> {
     let name = artist_name(state, &uri);
     park_view(state);
     let mut page = state.nav.pages.remove(&uri).unwrap_or_else(|| ArtistPage::new(uri.clone(), name));
@@ -195,7 +198,7 @@ pub(in crate::app) fn open_artist(state: &mut AppState, uri: Uri, keep_filter: b
 
 /// The name on the row the artist was opened from: the library list, a search
 /// result (the overlay is still open while the page opens), or a song.
-pub(in crate::app) fn artist_name(state: &AppState, uri: &str) -> String {
+pub(in crate::app) fn artist_name(state: &App, uri: &str) -> String {
     if let Some(a) = state.store.artists.items.iter().find(|a| a.uri == uri) {
         return a.name.clone();
     }
@@ -211,7 +214,7 @@ pub(in crate::app) fn artist_name(state: &AppState, uri: &str) -> String {
 }
 
 /// `:settings`: over what's in the main panel, which Esc comes back to.
-pub(in crate::app) fn open_settings(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn open_settings(state: &mut App) -> Vec<Effect> {
     state.nav.focus = Pane::Tracks;
     let artist = match &state.nav.screen {
         Screen::Settings { .. } => return vec![],
@@ -232,7 +235,7 @@ pub(in crate::app) fn open_settings(state: &mut AppState) -> Vec<Effect> {
     vec![]
 }
 
-pub(in crate::app) fn close_settings(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn close_settings(state: &mut App) -> Vec<Effect> {
     match std::mem::take(&mut state.nav.screen) {
         Screen::Settings { under: Under::Artist(uri), .. } => open_artist(state, uri, true),
         Screen::Settings { under: Under::List(list), .. } => {
@@ -246,34 +249,8 @@ pub(in crate::app) fn close_settings(state: &mut AppState) -> Vec<Effect> {
     }
 }
 
-/// ←/→ on a settings row. Shuffle and repeat go the same way as their keys.
-pub(in crate::app) fn change_setting(state: &mut AppState, row: Row, delta: i32) -> Vec<Effect> {
-    match row {
-        Row::Shuffle => return apply_action(state, Action::ToggleShuffle),
-        Row::Repeat => {
-            // Three modes in a ring: one back is two on.
-            for _ in 0..delta.rem_euclid(3) {
-                apply_action(state, Action::CycleRepeat);
-            }
-        }
-        Row::LibraryWidth => state.resize_library(2 * delta),
-        Row::TrackView => {
-            state.settings.track_view =
-                if state.settings.track_view == ViewMode::List { ViewMode::Compact } else { ViewMode::List };
-        }
-        Row::ArtistView => {
-            state.settings.artist_view =
-                if state.settings.artist_view == ViewMode::Grid { ViewMode::List } else { ViewMode::Grid };
-        }
-        Row::AlbumColumn => state.settings.album_column = !state.settings.album_column,
-        Row::TimeColumn => state.settings.time_column = !state.settings.time_column,
-        Row::CoverEra => state.settings.cover_era = state.settings.cover_era.step(delta),
-    }
-    vec![]
-}
-
 /// Leave the current screen. An artist page goes back into the cache.
-pub(in crate::app) fn park_view(state: &mut AppState) {
+pub(in crate::app) fn park_view(state: &mut App) {
     let mut page = match std::mem::take(&mut state.nav.screen) {
         Screen::Artist(page) => page,
         Screen::Settings { under, .. } => {
@@ -311,7 +288,7 @@ pub(in crate::app) fn park_view(state: &mut AppState) {
 
 /// The page of `uri`, on screen or left, with its releases.
 pub(in crate::app) fn artist_page_mut<'a>(
-    state: &'a mut AppState,
+    state: &'a mut App,
     uri: &str,
 ) -> Option<(&'a mut ArtistPage, &'a mut Discography)> {
     let page = match &mut state.nav.screen {
@@ -321,14 +298,14 @@ pub(in crate::app) fn artist_page_mut<'a>(
     Some((page, state.store.releases.entry(uri.to_string()).or_default()))
 }
 
-pub(in crate::app) fn clamp_artist_cursor(state: &mut AppState) {
+pub(in crate::app) fn clamp_artist_cursor(state: &mut App) {
     if let Screen::Artist(page) = &mut state.nav.screen {
         let n = page.with(state.store.discography(&page.uri)).choices().len();
         page.selected = page.selected.min(n.saturating_sub(1));
     }
 }
 
-pub(in crate::app) fn selected_release(state: &AppState) -> Option<(Uri, Uri, u32)> {
+pub(in crate::app) fn selected_release(state: &App) -> Option<(Uri, Uri, u32)> {
     let Screen::Artist(page) = &state.nav.screen else { return None };
     let page = page.with(state.store.discography(&page.uri));
     let r = page.shown()?.items.get(*page.choices().get(page.selected)?)?;
@@ -336,7 +313,7 @@ pub(in crate::app) fn selected_release(state: &AppState) -> Option<(Uri, Uri, u3
 }
 
 /// Enter: open the release (Esc comes back).
-pub(in crate::app) fn activate_artist_row(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn activate_artist_row(state: &mut App) -> Vec<Effect> {
     let Some((artist, uri, _)) = selected_release(state) else { return vec![] };
     state.nav.back.push(artist);
     open_list(state, uri)
@@ -344,7 +321,7 @@ pub(in crate::app) fn activate_artist_row(state: &mut AppState) -> Vec<Effect> {
 
 /// Ctrl+Enter: play the release in place, from the track cache or one call.
 /// A newer pick replaces one still loading.
-pub(in crate::app) fn play_artist_release(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn play_artist_release(state: &mut App) -> Vec<Effect> {
     let Some((artist, uri, _)) = selected_release(state) else { return vec![] };
     let mut back = state.nav.back.clone();
     back.push(artist);
@@ -360,7 +337,7 @@ pub(in crate::app) fn play_artist_release(state: &mut AppState) -> Vec<Effect> {
 
 /// Switch the track list to `uri`: as held when that's fresh (instant,
 /// cursor where it was left), otherwise fetched.
-pub(in crate::app) fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+pub(in crate::app) fn open_context(state: &mut App, uri: Uri) -> Vec<Effect> {
     // Already on its way: opening it again mustn't fetch it twice.
     let shown = state.songs();
     if state.nav.list() == Some(uri.as_str()) && shown.loading && shown.items.is_empty() {
@@ -391,7 +368,7 @@ pub(in crate::app) fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect
 /// Show the list that's playing with the cursor on the current song: the copy
 /// in memory, or rebuilt from the play queue (search results aren't cached).
 /// No calls either way.
-pub(in crate::app) fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn go_to_playing(state: &mut App) -> Vec<Effect> {
     let Some(ctx) = state.player.context.clone() else { return vec![] };
     state.nav.focus = Pane::Tracks;
     if matches!(state.nav.screen, Screen::Settings { .. }) {

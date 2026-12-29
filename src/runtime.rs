@@ -1,4 +1,4 @@
-//! Owns the single `AppState`: input, the tick and effect results become Actions for
+//! Owns the single `App`: input, the tick and effect results become Actions for
 //! the reducer. Spawned tasks never touch state, they only send Actions back.
 
 use std::future::Future;
@@ -22,7 +22,7 @@ use crate::app::nav::Overlay;
 use crate::app::ports::{Player, PortError, PortResult, SpotifyApi, PAGE};
 use crate::app::session::Session;
 use crate::app::settings::Settings;
-use crate::app::{bootstrap_effects, reduce, snapshot, Action, AppState, Effect};
+use crate::app::{bootstrap_effects, snapshot, update, Action, App, Effect, Intent};
 use crate::gate::{retrying, OnRetry, RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, ON_RETRY, UPDATE};
 use crate::timing::{self, Tally, Timer};
 use crate::ui::covers::Covers;
@@ -71,7 +71,7 @@ fn quit_on_signals(tx: &UnboundedSender<Action>) -> std::io::Result<()> {
 }
 
 pub struct Runtime {
-    state: AppState,
+    state: App,
     api: Arc<dyn SpotifyApi>,
     player: Arc<dyn Player>,
     tx: UnboundedSender<Action>,
@@ -92,7 +92,7 @@ impl Runtime {
         settings: Settings,
         connection: Connection,
     ) -> Self {
-        let mut state = AppState::with_settings(settings.clone());
+        let mut state = App::with_settings(settings.clone());
         let (viewports, reduces, draws) = Default::default();
         state.connection = connection;
         Self { state, api, player, tx, gate, viewports, saved: settings, reduces, draws }
@@ -148,14 +148,14 @@ impl Runtime {
                     waited += idle.elapsed();
                     match maybe_event {
                         Some(Ok(Event::Key(key))) => {
-                            if let Some(action) = keymap::resolve(&self.state, key) {
+                            if let Some(intent) = keymap::resolve(&self.state, key) {
                                 let gap = std::mem::take(&mut waited);
                                 // A held Backspace repeats faster than a hand types.
-                                let counts = !matches!(action, Action::CommandBackspace);
+                                let counts = !matches!(intent, Intent::CommandBackspace);
                                 if counts && matches!(self.state.nav.overlay, Overlay::Command { .. }) {
                                     self.apply(Action::KeyAfter(gap)).await;
                                 }
-                                self.apply(action).await;
+                                self.apply(Action::Do(intent)).await;
                             }
                         }
                         Some(Ok(Event::Resize(_, _))) => {}
@@ -266,7 +266,7 @@ impl Runtime {
         let tick = matches!(action, Action::Tick);
         let logged = tracing::enabled!(tracing::Level::DEBUG).then(|| name(&action));
         let since = std::time::Instant::now();
-        let effects = reduce(&mut self.state, action);
+        let effects = update(&mut self.state, action);
         self.reduces.add("reduce", since.elapsed());
         let asked = !effects.is_empty();
         if let Some(action) = logged.filter(|_| !tick || asked) {

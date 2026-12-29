@@ -1,13 +1,12 @@
 //! What plays: the song and its state, the queue it came from, and the order
 //! the queue is played in.
 
-mod queue;
-pub mod transport;
-
+use crate::app::model::{RepeatMode, Track, Uri};
+use crate::app::store::Paged;
 use std::time::{Duration, Instant};
 
-use super::model::{RepeatMode, Track, Uri};
-use super::store::Paged;
+mod queue;
+pub mod transport;
 
 /// What the player is doing with the current song. Only a loaded one can be
 /// resumed; an ended or failed one has to be loaded again.

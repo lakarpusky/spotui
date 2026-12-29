@@ -4,16 +4,15 @@
 //! the order a track list or artist page is shown in (`:sort`), since both decide
 //! what's on screen.
 
-use std::cmp::Ordering;
-
+use crate::app::app::set_error;
 use crate::app::model::{Album, Artist, Playlist, Release, ReleaseKind, Track};
 use crate::app::nav::cursor::move_library;
 use crate::app::nav::{ArtistPage, Pane, Screen};
-use crate::app::reducer::set_error;
 use crate::app::store::{step, Paged, Rows};
 use crate::app::sync::{load_releases, read_to_sort};
-use crate::app::{AppState, Effect};
+use crate::app::{App, Effect};
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 
 /// What an artist page shows (`:albums` … `:all`). Singles and EPs share
 /// Spotify's singles group.
@@ -81,9 +80,8 @@ pub enum SortBy {
 }
 
 impl Sort {
-    /// What follows `sort:`: `title:asc`, `title:desc`, or `title` alone, which
-    /// turns `now` around when that's by title already.
-    pub fn parse(words: &str, now: Option<Self>) -> Option<Self> {
+    /// What follows `sort:`: `title:asc`, `title:desc`, or `title` alone.
+    pub fn words(words: &str) -> Option<(SortBy, Option<bool>)> {
         let (by, way) = match words.split_once(':') {
             Some((by, way)) => (by, Some(way)),
             None => (words, None),
@@ -97,12 +95,18 @@ impl Sort {
             _ => return None,
         };
         let desc = match way {
-            Some("asc") => false,
-            Some("desc") => true,
+            Some("asc") => Some(false),
+            Some("desc") => Some(true),
             Some(_) => return None,
-            None => now.is_some_and(|s| s.by == by && !s.desc),
+            None => None,
         };
-        Some(Self { by, desc })
+        Some((by, desc))
+    }
+
+    /// With no direction given, the same column as `now` turns it around.
+    pub fn toward(by: SortBy, desc: Option<bool>, now: Option<Self>) -> Self {
+        let desc = desc.unwrap_or_else(|| now.is_some_and(|s| s.by == by && !s.desc));
+        Self { by, desc }
     }
 
     /// `a` against `b`. Sort with a stable sort: equals keep Spotify's order,
@@ -249,20 +253,20 @@ impl<T: Named> Paged<T> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Command<'a> {
+pub enum Command {
     /// `:/text`; `:/` clears.
-    Name(&'a str),
+    Name(String),
     /// `:albums`, or `:albums /text` to set the name too.
-    Release(ReleaseFilter, Option<&'a str>),
+    Release(ReleaseFilter, Option<String>),
 }
 
 /// `None`: not a filter command. `Err`: one, misused (its usage).
-pub fn parse(line: &str) -> Option<Result<Command<'_>, String>> {
+pub fn parse(line: &str) -> Option<Result<Command, String>> {
     if let Some(name) = line.strip_prefix('/') {
-        return Some(Ok(Command::Name(name.trim())));
+        return Some(Ok(Command::Name(name.trim().to_string())));
     }
     let (head, name) = match line.split_once('/') {
-        Some((head, name)) => (head, Some(name.trim())),
+        Some((head, name)) => (head, Some(name.trim().to_string())),
         None => (line, None),
     };
     let mut words = head.split_whitespace();
@@ -276,9 +280,9 @@ pub fn parse(line: &str) -> Option<Result<Command<'_>, String>> {
 
 /// Apply a parsed command. The name part costs nothing; the type part reads
 /// only what isn't here yet.
-pub fn apply(state: &mut AppState, cmd: Command) -> Vec<Effect> {
+pub fn apply(state: &mut App, cmd: Command) -> Vec<Effect> {
     match cmd {
-        Command::Name(name) => set_name(state, name),
+        Command::Name(name) => set_name(state, &name),
         Command::Release(filter, name) => {
             // Off the artist page `set_release` refuses, so the name stays as is.
             if let (Some(name), Screen::Artist(page)) = (name, &mut state.nav.screen) {
@@ -301,7 +305,7 @@ pub fn reset(page: &mut ArtistPage) {
 }
 
 /// Only on the artist page itself, not on a release opened from it.
-pub(in crate::app) fn set_release(state: &mut AppState, filter: ReleaseFilter) -> Vec<Effect> {
+pub(in crate::app) fn set_release(state: &mut App, filter: ReleaseFilter) -> Vec<Effect> {
     let Screen::Artist(page) = &mut state.nav.screen else {
         set_error(state, "Filters work on an artist page.".into());
         return vec![];
@@ -318,7 +322,7 @@ pub(in crate::app) fn set_release(state: &mut AppState, filter: ReleaseFilter) -
 
 /// The focused panel's list by name. No call: more is read only when ↓ asks
 /// at the last match.
-pub(in crate::app) fn set_name(state: &mut AppState, name: &str) -> Vec<Effect> {
+pub(in crate::app) fn set_name(state: &mut App, name: &str) -> Vec<Effect> {
     match state.nav.focus {
         Pane::Library => {
             state.nav.lib_filters[state.nav.lib_mode.index()] = name.to_string();

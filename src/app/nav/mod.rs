@@ -1,16 +1,19 @@
 //! Only what the user chose: the screen and the way back from it, panes,
 //! overlays, cursors, filters and sort. Spotify's data is in the store.
 
+use crate::app::model::{SearchCategory, Uri};
+use crate::app::store::Cursor;
+use std::collections::HashMap;
+use std::time::Duration;
+
 mod artist;
 pub mod cursor;
 pub mod filter;
 pub mod open;
+pub mod search;
+pub mod shown;
+pub mod sort;
 
-use std::collections::HashMap;
-
-use super::model::{SearchCategory, Uri};
-use super::state::Typing;
-use super::store::Cursor;
 pub use artist::{ArtistPage, ArtistShown};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,5 +202,29 @@ impl Nav {
     /// Put the track list `uri` in the main panel, unfiltered.
     pub fn show_list(&mut self, uri: Uri) {
         self.screen = Screen::Tracks(TrackScreen { list: Some(uri), ..Default::default() });
+    }
+}
+
+/// How the open `:` command is being entered.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Typing {
+    keys: u32,
+    /// Waits between keys, each counted up to `PAUSE`.
+    waited: Duration,
+}
+
+impl Typing {
+    /// A key every 40 ms is 300 words a minute: no hand keeps that up.
+    const HAND: Duration = Duration::from_millis(40);
+    /// So one long pause can't make up for keys that come all at once.
+    const PAUSE: Duration = Duration::from_millis(100);
+
+    pub fn key(&mut self, waited: Duration) {
+        self.keys += 1;
+        self.waited += waited.min(Self::PAUSE);
+    }
+
+    pub fn by_machine(self) -> bool {
+        self.waited < Self::HAND * self.keys
     }
 }

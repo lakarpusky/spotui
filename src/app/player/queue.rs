@@ -1,7 +1,7 @@
 //! The order the queue is played in: its own, the sorted list's, or shuffled.
 
-use super::Player;
 use crate::app::model::{RepeatMode, Track};
+use crate::app::player::Player;
 
 impl Player {
     /// Shuffle the play queue, the current track first.

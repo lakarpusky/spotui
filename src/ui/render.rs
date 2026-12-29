@@ -7,14 +7,14 @@ use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
+use crate::app::app::WebLogin;
 use crate::app::model::{Connection, Cover, Loadable, Release, RepeatMode, SearchCategory, SearchResults, Uri};
 use crate::app::nav::{ArtistPage, LibraryMode, Overlay, Pane, Screen, Under};
 use crate::app::ports::PortError;
 use crate::app::settings::{fit_width, library_max, CoverEra, Row, ViewMode, TWO_PANES};
-use crate::app::state::WebLogin;
 use crate::app::store::Search;
 use crate::app::store::{Listing, Rows};
-use crate::app::AppState;
+use crate::app::App;
 
 use super::covers::Covers;
 use super::labels::{
@@ -25,7 +25,7 @@ use super::text::{cell, column, fmt_duration, or_placeholder, rcell, scroll, tru
 
 use super::theme;
 
-pub fn draw(f: &mut Frame, state: &AppState, view: &mut Viewports) {
+pub fn draw(f: &mut Frame, state: &App, view: &mut Viewports) {
     let area = f.area();
     let list_area = panes(f, area, state, view);
 
@@ -54,7 +54,7 @@ pub fn draw(f: &mut Frame, state: &AppState, view: &mut Viewports) {
 }
 
 /// Stays up until the stream is back, over any other error.
-fn connection_notice(state: &AppState) -> Option<String> {
+fn connection_notice(state: &App) -> Option<String> {
     let wait = state.reconnect_wait().map(|left| left.as_secs() + 1);
     Some(match (&state.connection, wait) {
         (Connection::Online | Connection::Connecting, _) => return None,
@@ -70,7 +70,7 @@ fn connection_notice(state: &AppState) -> Option<String> {
 }
 
 /// Stays up like the stream's, but under any error, which says more.
-fn login_notice(state: &AppState) -> Option<String> {
+fn login_notice(state: &App) -> Option<String> {
     let wait = state.reconnect_wait().map(|left| left.as_secs() + 1);
     Some(match (state.web_login, wait) {
         (WebLogin::Good, _) => return None,
@@ -85,7 +85,7 @@ fn login_notice(state: &AppState) -> Option<String> {
 }
 
 /// Draws both panes and returns the track list's area.
-fn panes(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> Rect {
+fn panes(f: &mut Frame, area: Rect, state: &App, view: &mut Viewports) -> Rect {
     view.one_pane = area.width < TWO_PANES;
     // With one pane nothing limits the saved width, so settings shows it.
     view.library_max = if view.one_pane { fit_width(i32::MAX) } else { library_max(area.width) };
@@ -192,7 +192,7 @@ fn list_switcher(mode: LibraryMode, width: usize) -> Line<'static> {
 
 /// The library item the main panel belongs to: where the Esc trail started,
 /// else what's on screen.
-fn open_item(state: &AppState) -> Option<&str> {
+fn open_item(state: &App) -> Option<&str> {
     if let Some(root) = state.nav.back.first() {
         return Some(root);
     }
@@ -219,7 +219,7 @@ fn library_row_style(focused: bool, cursor: bool, open: bool) -> Style {
 fn library_pane(
     f: &mut Frame,
     area: Rect,
-    state: &AppState,
+    state: &App,
     offsets: &mut [usize; 3],
     hits: &mut [Option<Vec<usize>>],
     player: Option<&mut Covers>,
@@ -354,7 +354,7 @@ fn nothing_in<T>(list: &Listing<T>, none: &'static str) -> Option<&'static str> 
     list.items.is_empty().then_some(if list.failed { COULDNT_LOAD } else { none })
 }
 
-fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports) -> Rect {
+fn tracks_pane(f: &mut Frame, area: Rect, state: &App, view: &mut Viewports) -> Rect {
     let focused = state.nav.focus == Pane::Tracks;
     let title = match &state.nav.screen {
         Screen::Artist(page) => format!("[2] {}", artist_title(state, page)),
@@ -405,7 +405,7 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
 /// Settings in groups, a line each: the name with every choice (the current one
 /// green). The cursor lights its texts, without a ground. Below, what the
 /// picked option is for.
-fn settings_page(f: &mut Frame, area: Rect, state: &AppState, picked: usize, images: bool) {
+fn settings_page(f: &mut Frame, area: Rect, state: &App, picked: usize, images: bool) {
     const NAME_W: usize = 17;
     let choice = |text: &'static str, on: bool| Span::styled(text, if on { theme::green() } else { theme::dim() });
     let dot = || Span::styled(" · ", theme::dim());
@@ -518,7 +518,7 @@ fn settings_page(f: &mut Frame, area: Rect, state: &AppState, picked: usize, ima
 }
 
 /// The track list, with its column names in a full-width window.
-fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usize, kept: &mut Option<Vec<usize>>) {
+fn track_list(f: &mut Frame, list_area: Rect, state: &App, offset: &mut usize, kept: &mut Option<Vec<usize>>) {
     let focused = state.nav.focus == Pane::Tracks;
     let with_artist = state.settings.track_view != ViewMode::Compact;
     let row_h = if with_artist { 2 } else { 1 };
@@ -606,9 +606,9 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
 
 /// Titled like a playlist: "Nas ✓ · 21 releases", with ✓ on an artist the
 /// user follows.
-fn artist_title(state: &AppState, page: &ArtistPage) -> String {
+fn artist_title(state: &App, page: &ArtistPage) -> String {
     let name = state.context_name(&page.uri).unwrap_or_else(|| "Artist".into());
-    let mut parts = vec![if state.in_library(&page.uri) { format!("{name} ✓") } else { name }];
+    let mut parts = vec![if state.store.in_library(&page.uri) { format!("{name} ✓") } else { name }];
     parts.extend(
         filter_label(page.with(state.store.discography(&page.uri)))
             .or_else(|| catalog_label(state.store.release_totals.get(&page.uri))),
@@ -629,7 +629,7 @@ fn grid_cols(width: usize) -> usize {
 }
 
 /// Reports its column count, which the reducer's up/down needs.
-fn artist_page(f: &mut Frame, area: Rect, state: &AppState, page: &ArtistPage, view: &mut Viewports) {
+fn artist_page(f: &mut Frame, area: Rect, state: &App, page: &ArtistPage, view: &mut Viewports) {
     let page = page.with(state.store.discography(&page.uri));
     let focused = state.nav.focus == Pane::Tracks;
     let playing = state.player.track.as_ref();
@@ -733,7 +733,7 @@ fn toast(f: &mut Frame, area: Rect, icon: &str, msg: &str, style: Style) {
     f.render_widget(Paragraph::new(lines), rect);
 }
 
-fn now_playing_bar(f: &mut Frame, area: Rect, state: &AppState, covers: &mut Covers) {
+fn now_playing_bar(f: &mut Frame, area: Rect, state: &App, covers: &mut Covers) {
     let block = Block::default().borders(Borders::TOP).border_style(theme::border(false));
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -856,7 +856,7 @@ fn key_hint(key: &'static str, desc: &'static str) -> [Span<'static>; 4] {
 }
 
 /// The legend's keys: (key, action).
-fn legend_keys(state: &AppState) -> Vec<(&'static str, &'static str)> {
+fn legend_keys(state: &App) -> Vec<(&'static str, &'static str)> {
     let on_artist = state.nav.focus == Pane::Tracks && matches!(state.nav.screen, Screen::Artist(_));
     let playing_shown = matches!(state.nav.screen, Screen::Tracks(_))
         && state.nav.list().is_some()
@@ -888,7 +888,7 @@ fn legend_keys(state: &AppState) -> Vec<(&'static str, &'static str)> {
 }
 
 /// The legend (`?`): one line over the bottom of `area`.
-fn key_panel(f: &mut Frame, area: Rect, state: &AppState) {
+fn key_panel(f: &mut Frame, area: Rect, state: &App) {
     if area.height == 0 {
         return;
     }
@@ -911,7 +911,7 @@ fn key_panel(f: &mut Frame, area: Rect, state: &AppState) {
     f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), rect);
 }
 
-fn search_overlay(f: &mut Frame, area: Rect, state: &AppState, offset: &mut usize) {
+fn search_overlay(f: &mut Frame, area: Rect, state: &App, offset: &mut usize) {
     let Overlay::Search { query, category, selected } = &state.nav.overlay else {
         return;
     };
@@ -1060,7 +1060,7 @@ impl Viewports {
     }
 }
 
-fn progress_ratio(state: &AppState) -> f64 {
+fn progress_ratio(state: &App) -> f64 {
     match &state.player.track {
         Some(t) if !t.duration.is_zero() => state.player.display_progress().as_secs_f64() / t.duration.as_secs_f64(),
         _ => 0.0,

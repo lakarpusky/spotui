@@ -1,21 +1,17 @@
 //! Actions (everything that can change state) and Effects (I/O the runtime
-//! performs). The reducer maps Action -> Effects; it never does I/O itself.
+//! performs). `update` maps Action -> Effects; it never does I/O itself.
 
 use std::time::Duration;
 
-use super::lookup::{Listed, Lookup};
+use super::commands::lookup::{Listed, Lookup};
+use super::commands::Intent;
 use super::model::{Album, Artist, Connection, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri};
-use super::nav::{LibraryMode, Pane};
 use super::ports::{LengthPage, LikedNow, Page, SearchPage};
 
 #[derive(Debug)]
 pub enum Action {
-    FocusPane(Pane),
-    SetLibraryMode(LibraryMode),
-    CyclePane,
-    MoveSelection(i32),
-    /// Left/right between cards on the artist page.
-    MoveAcross(i32),
+    /// What the user asked for.
+    Do(Intent),
     /// Cards per row on the artist page, reported after each draw.
     ArtistColumns(u16),
     /// What the window as last drawn has room for: the library pane's widest,
@@ -24,35 +20,9 @@ pub enum Action {
         library_max: u16,
         one_pane: bool,
     },
-    ActivateSelection,
-    /// Ctrl+Enter: play the selected album on an artist page without opening
-    /// it. Elsewhere the same as Enter.
-    PlaySelection,
-    ResizePane(i32),
-
-    TogglePlay,
-    Next,
-    Previous,
-    SeekBy(i64),
-    VolumeBy(i8),
-    ToggleShuffle,
-    CycleRepeat,
-
-    OpenSearch,
-    SearchInput(char),
-    SearchBackspace,
-    SearchCategory(SearchCategory),
-    CloseSearch,
-
-    OpenCommand,
     /// How long the app waited for the next key of a `:` command. Pasted and
     /// scripted keys come milliseconds apart; typed ones can't.
     KeyAfter(Duration),
-    CommandInput(char),
-    CommandBackspace,
-    SubmitCommand,
-    CloseOverlay,
-    ToggleKeys,
 
     LoadedPlaylists(Page<Playlist>),
     /// `:refresh`: the playlists as they are now.
@@ -69,10 +39,6 @@ pub enum Action {
     LoadedReleases(Uri, Option<ReleaseKind>, Page<Release>),
     /// Release counts already on disk, per artist: fills library rows.
     PeekedReleases(Vec<(Uri, u32)>),
-    /// Esc: back to the artist page the current list was opened from.
-    Back,
-    /// g: show the list that's playing, cursor on the current song.
-    GoToPlaying,
     /// Background results: `None` when the call failed (logged, not shown).
     LoadedPlaylistLengths {
         uri: Uri,
@@ -102,9 +68,6 @@ pub enum Action {
     /// The first connection failed: the app ends, saying why.
     StartFailed(String),
     Connection(Connection),
-    /// R: replace the streaming connection with a fresh one, and log in again
-    /// if the Web API login was refused.
-    Reconnect,
     /// Spotify refused the Web API login.
     LoginExpired,
     ClientRefused,
@@ -129,7 +92,6 @@ pub enum Action {
     LikedElsewhere(Vec<Uri>),
     LikedNow(Box<LikedNow>),
 
-    Quit,
     /// The system or a closed window asks to quit.
     Terminate,
 }

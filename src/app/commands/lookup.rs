@@ -1,8 +1,8 @@
 //! `:remove album:<name>` and the like: something the user added, found by its
 //! full name wherever they are, whatever the cursor is on.
 
-use super::action::Edit;
-use super::model::{Album, Artist, Playlist, Track, LIKED_URI};
+use crate::app::action::Edit;
+use crate::app::model::{Album, Artist, Playlist, Track, LIKED_URI};
 use crate::app::nav::filter::{plain, Named};
 
 #[derive(Debug, PartialEq, Eq)]

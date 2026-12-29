@@ -2,23 +2,40 @@
 //! that with the store and what's already on its way.
 
 use crate::app::action::Edit;
+use crate::app::app::{set_notice, WebLogin};
 use crate::app::model::{Loadable, Track, Uri};
 use crate::app::nav::cursor::cursor;
 use crate::app::nav::filter::shows;
 use crate::app::nav::open::artist_page_mut;
+use crate::app::nav::search::{clear_search_results, search_terms, SEARCH_MARGIN};
 use crate::app::nav::{LibraryMode, Overlay, Pane, Screen};
 use crate::app::ports::{LengthPage, LENGTH_MAX_TRACKS};
-use crate::app::reducer::lists::no_longer_coming;
-use crate::app::reducer::search::{clear_search_results, search_terms};
-use crate::app::reducer::{
-    set_notice, BACKGROUND_WINDOW, COVER_BATCH, COVER_PAUSE, COVER_WANTED, LOAD_MARGIN, PAGE_IDLE, RELEASE_MARGIN,
-    SEARCH_MARGIN,
-};
-use crate::app::state::WebLogin;
+use crate::app::store::pages::no_longer_coming;
 use crate::app::store::{Listing, Rows, Search};
-use crate::app::{AppState, Effect};
+use crate::app::{App, Effect};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
+
+pub(in crate::app) const LOAD_MARGIN: usize = 10;
+
+/// Releases come 10 per call, so page in closer to the end.
+pub(in crate::app) const RELEASE_MARGIN: usize = 3;
+
+/// Rest before the next page is asked for (`page_due`).
+pub(in crate::app) const PAGE_IDLE: Duration = Duration::from_millis(300);
+
+/// Cards, nearest the cursor, whose covers an artist page loads. Under the cap,
+/// or they would push each other out and load for ever.
+pub(in crate::app) const COVER_WANTED: usize = 500;
+
+pub(in crate::app) const COVER_BATCH: usize = 3;
+
+/// Rest between batches that downloaded something.
+pub(in crate::app) const COVER_PAUSE: Duration = Duration::from_millis(250);
+
+/// Rows either side of the cursor that background work looks at: about a
+/// screenful, never the whole list.
+pub(in crate::app) const BACKGROUND_WINDOW: usize = 25;
 
 /// The one background job in flight. A job can take several calls.
 #[derive(Clone, Debug, PartialEq)]
@@ -89,7 +106,7 @@ pub struct Sync {
 
 /// A library list, the first time it's shown and again if that failed. One
 /// already on its way is never asked twice.
-pub(in crate::app) fn library(state: &mut AppState, mode: LibraryMode) -> Vec<Effect> {
+pub(in crate::app) fn library(state: &mut App, mode: LibraryMode) -> Vec<Effect> {
     let (held, loading) = match mode {
         LibraryMode::Playlists => (!state.store.playlists.items.is_empty(), state.store.playlists.loading),
         LibraryMode::Artists => (!state.store.artists.items.is_empty(), state.store.artists.loading),
@@ -105,32 +122,32 @@ pub(in crate::app) fn library(state: &mut AppState, mode: LibraryMode) -> Vec<Ef
     }
 }
 
-pub(in crate::app) fn next_playlists(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn next_playlists(state: &mut App) -> Vec<Effect> {
     let list = &mut state.store.playlists;
     list.loading = true;
     vec![Effect::FetchPlaylists { offset: list.items.len() as u32 }]
 }
 
 /// Followed artists page by the last one's id.
-pub(in crate::app) fn next_artists(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn next_artists(state: &mut App) -> Vec<Effect> {
     let list = &mut state.store.artists;
     list.loading = true;
     vec![Effect::FetchArtists { after: list.items.last().map(|a| a.uri.clone()) }]
 }
 
-pub(in crate::app) fn next_albums(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn next_albums(state: &mut App) -> Vec<Effect> {
     let list = &mut state.store.albums;
     list.loading = true;
     vec![Effect::FetchAlbums { offset: list.items.len() as u32 }]
 }
 
 /// The page on its way was asked for before an edit moved where it starts.
-pub(in crate::app) fn albums_again(state: &AppState) -> Vec<Effect> {
+pub(in crate::app) fn albums_again(state: &App) -> Vec<Effect> {
     vec![Effect::FetchAlbums { offset: state.store.albums.next_offset() }]
 }
 
 /// Release counts already on disk fill the artist rows: no HTTP.
-pub(in crate::app) fn peek_releases(state: &AppState) -> Vec<Effect> {
+pub(in crate::app) fn peek_releases(state: &App) -> Vec<Effect> {
     let uris: Vec<Uri> = state
         .store
         .artists
@@ -147,7 +164,7 @@ pub(in crate::app) fn peek_releases(state: &AppState) -> Vec<Effect> {
 }
 
 /// The search's next page.
-pub(in crate::app) fn search_page(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn search_page(state: &mut App) -> Vec<Effect> {
     let Overlay::Search { query, category, .. } = &state.nav.overlay else { return vec![] };
     state.store.search.loading_more = true;
     vec![Effect::Search { query: search_terms(query), cat: *category, offset: state.store.search.fetched }]
@@ -158,7 +175,7 @@ pub(in crate::app) fn first_page(uri: Uri) -> Vec<Effect> {
 }
 
 /// The list on screen, after its first page failed.
-pub(in crate::app) fn reload_list(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn reload_list(state: &mut App) -> Vec<Effect> {
     let Some(uri) = state.nav.list().map(str::to_string) else { return vec![] };
     if let Some(list) = state.songs_mut() {
         list.loading = true;
@@ -167,13 +184,13 @@ pub(in crate::app) fn reload_list(state: &mut AppState) -> Vec<Effect> {
 }
 
 /// The play queue's next page.
-pub(in crate::app) fn queue_page(state: &mut AppState, context: Uri) -> Vec<Effect> {
+pub(in crate::app) fn queue_page(state: &mut App, context: Uri) -> Vec<Effect> {
     state.player.queue.loading = true;
     vec![Effect::FetchTracks { context, offset: state.player.queue.next_offset() }]
 }
 
 /// `:refresh` on a list that loaded: has it changed elsewhere?
-pub(in crate::app) fn ask_recheck(state: &mut AppState, songs: Option<Uri>) -> Vec<Effect> {
+pub(in crate::app) fn ask_recheck(state: &mut App, songs: Option<Uri>) -> Vec<Effect> {
     state.sync.recheck = Some(Recheck::default());
     vec![match songs {
         Some(uri) => Effect::RecheckList { uri },
@@ -183,7 +200,7 @@ pub(in crate::app) fn ask_recheck(state: &mut AppState, songs: Option<Uri>) -> V
 
 /// A page of tracks or a cover on its way isn't asked for again, however it
 /// came to be wanted: its reply serves. Applied once, to what leaves the reducer.
-pub(in crate::app) fn once(state: &mut AppState, mut effects: Vec<Effect>) -> Vec<Effect> {
+pub(in crate::app) fn once(state: &mut App, mut effects: Vec<Effect>) -> Vec<Effect> {
     effects.retain(|e| match e {
         Effect::FetchTracks { context, offset } => state.sync.fetching.insert((context.clone(), *offset)),
         Effect::FetchCover { url } => {
@@ -196,7 +213,7 @@ pub(in crate::app) fn once(state: &mut AppState, mut effects: Vec<Effect>) -> Ve
 
 /// Each move pushes `page_due` out; `Tick` asks for the page once it passes,
 /// so fast scrolling costs nothing until it slows.
-pub(in crate::app) fn rest_then_page(state: &mut AppState, before: (u8, usize)) -> Vec<Effect> {
+pub(in crate::app) fn rest_then_page(state: &mut App, before: (u8, usize)) -> Vec<Effect> {
     let now = cursor(state);
     // A key at the end asks for more too. Pages never load on their own.
     if now != before || state.sync.page_due.is_none_or(|(_, list)| list != now.0) {
@@ -205,7 +222,7 @@ pub(in crate::app) fn rest_then_page(state: &mut AppState, before: (u8, usize)) 
     vec![]
 }
 
-pub(in crate::app) fn page_in(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn page_in(state: &mut App) -> Vec<Effect> {
     if let Overlay::Search { selected, .. } = state.nav.overlay {
         let search = &state.store.search;
         let Loadable::Loaded(res) = &search.results else { return vec![] };
@@ -244,7 +261,7 @@ pub(in crate::app) fn page_in(state: &mut AppState) -> Vec<Effect> {
     vec![]
 }
 
-pub(in crate::app) fn request_more_tracks(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn request_more_tracks(state: &mut App) -> Vec<Effect> {
     let Some(context) = state.nav.list().map(str::to_string) else { return vec![] };
     let Some(list) = state.store.get_mut(&context).filter(|l| l.has_more() && !l.loading) else { return vec![] };
     list.loading = true;
@@ -253,17 +270,17 @@ pub(in crate::app) fn request_more_tracks(state: &mut AppState) -> Vec<Effect> {
 
 /// An album or artist opened, when nothing here says whether it's saved or
 /// followed: one check.
-pub(in crate::app) fn check_saved(state: &mut AppState, uri: &str) -> Option<Effect> {
+pub(in crate::app) fn check_saved(state: &mut App, uri: &str) -> Option<Effect> {
     if !["spotify:album:", "spotify:artist:", "spotify:track:"].iter().any(|kind| uri.starts_with(kind)) {
         return None;
     }
-    (state.library_says(uri).is_none() && state.sync.checking.insert(uri.to_string()))
+    (state.store.library_says(uri).is_none() && state.sync.checking.insert(uri.to_string()))
         .then(|| Effect::CheckSaved { uri: uri.to_string() })
 }
 
 /// Read a changed list again in the background, after any that wait already.
 /// The songs here stay up until it's in.
-pub(in crate::app) fn start_update(state: &mut AppState, uri: Uri) -> Vec<Effect> {
+pub(in crate::app) fn start_update(state: &mut App, uri: Uri) -> Vec<Effect> {
     match state.sync.updates.iter_mut().find(|u| u.uri == uri) {
         Some(update) => update.restart(),
         None => state.sync.updates.push_back(Update { uri, new: Listing::empty(), quiet: false }),
@@ -272,13 +289,13 @@ pub(in crate::app) fn start_update(state: &mut AppState, uri: Uri) -> Vec<Effect
     next_update(state)
 }
 
-pub(in crate::app) fn updating(state: &AppState, uri: &str) -> bool {
+pub(in crate::app) fn updating(state: &App, uri: &str) -> bool {
     state.sync.updates.iter().any(|u| u.uri == uri)
 }
 
 /// The next page of the first list being updated: one call at a time, none
 /// while a library change is on its way.
-pub(in crate::app) fn next_update(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn next_update(state: &mut App) -> Vec<Effect> {
     let Some(Update { uri, new, .. }) = state.sync.updates.front_mut().filter(|u| !u.new.loading && !state.changing)
     else {
         return vec![];
@@ -289,7 +306,7 @@ pub(in crate::app) fn next_update(state: &mut AppState) -> Vec<Effect> {
 
 /// One read for all that's waiting: one at a time, and none while a library
 /// change is on its way.
-pub(in crate::app) fn read_liked(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn read_liked(state: &mut App) -> Vec<Effect> {
     if state.sync.liked_pushed.is_empty() || state.sync.liked_reading.is_some() || state.changing {
         return vec![];
     }
@@ -300,7 +317,7 @@ pub(in crate::app) fn read_liked(state: &mut AppState) -> Vec<Effect> {
 
 /// The page at `offset` was on its way when its list was edited: ask for it
 /// where it starts now. One call when both lists wait for the same page.
-pub(in crate::app) fn read_again(state: &mut AppState, ctx: &Uri, offset: u32) -> Vec<Effect> {
+pub(in crate::app) fn read_again(state: &mut App, ctx: &Uri, offset: u32) -> Vec<Effect> {
     let mut starts = Vec::new();
     let on_screen = state.nav.list() == Some(ctx.as_str());
     if let Some(list) = state.store.get_mut(ctx).filter(|_| on_screen) {
@@ -319,7 +336,7 @@ pub(in crate::app) fn read_again(state: &mut AppState, ctx: &Uri, offset: u32) -
     starts.into_iter().map(|offset| Effect::FetchTracks { context: ctx.clone(), offset }).collect()
 }
 
-pub(in crate::app) fn wants_more_releases(state: &AppState) -> bool {
+pub(in crate::app) fn wants_more_releases(state: &App) -> bool {
     let margin = RELEASE_MARGIN.max(state.nav.artist_cols as usize);
     let Screen::Artist(page) = &state.nav.screen else { return false };
     let page = page.with(state.store.discography(&page.uri));
@@ -330,7 +347,7 @@ pub(in crate::app) fn wants_more_releases(state: &AppState) -> bool {
         && page.selected + margin >= page.choices().len()
 }
 
-pub(in crate::app) fn more_releases(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn more_releases(state: &mut App) -> Vec<Effect> {
     if !wants_more_releases(state) {
         return vec![];
     }
@@ -339,7 +356,7 @@ pub(in crate::app) fn more_releases(state: &mut AppState) -> Vec<Effect> {
 
 /// A sort needs every release the filters leave room for: the next page of them,
 /// one at a time.
-pub(in crate::app) fn read_to_sort(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn read_to_sort(state: &mut App) -> Vec<Effect> {
     let Screen::Artist(page) = &state.nav.screen else { return vec![] };
     let page = page.with(state.store.discography(&page.uri));
     if page.sort.is_none() || page.fully_loaded() || page.shown().is_none_or(|list| list.loading) {
@@ -348,7 +365,7 @@ pub(in crate::app) fn read_to_sort(state: &mut AppState) -> Vec<Effect> {
     next_releases(state)
 }
 
-pub(in crate::app) fn next_releases(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn next_releases(state: &mut App) -> Vec<Effect> {
     let Screen::Artist(page) = &state.nav.screen else { return vec![] };
     let data = state.store.releases.entry(page.uri.clone()).or_default();
     // Read on from the filter's own group, so its exact total comes with this call.
@@ -364,7 +381,7 @@ pub(in crate::app) fn next_releases(state: &mut AppState) -> Vec<Effect> {
 }
 
 /// The shown list's first page, if missing or past its TTL: one call.
-pub(in crate::app) fn load_releases(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn load_releases(state: &mut App) -> Vec<Effect> {
     let Screen::Artist(page) = &state.nav.screen else { return vec![] };
     let data = state.store.releases.entry(page.uri.clone()).or_default();
     let filter = page.filter;
@@ -381,7 +398,7 @@ pub(in crate::app) fn load_releases(state: &mut AppState) -> Vec<Effect> {
 }
 
 /// The search box's query, once typing has paused (`search_due` has passed).
-pub(in crate::app) fn due_search(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn due_search(state: &mut App) -> Vec<Effect> {
     if state.sync.search_due.is_none_or(|due| Instant::now() < due) {
         return vec![];
     }
@@ -389,7 +406,7 @@ pub(in crate::app) fn due_search(state: &mut AppState) -> Vec<Effect> {
 }
 
 /// Send the pending query now: the results show as loading only from here.
-pub(in crate::app) fn send_search(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn send_search(state: &mut App) -> Vec<Effect> {
     state.sync.search_due = None;
     clear_search_results(state);
     match &state.nav.overlay {
@@ -401,7 +418,7 @@ pub(in crate::app) fn send_search(state: &mut AppState) -> Vec<Effect> {
     }
 }
 
-pub(in crate::app) fn want_cover(state: &AppState, url: Option<&str>) -> Option<Effect> {
+pub(in crate::app) fn want_cover(state: &App, url: Option<&str>) -> Option<Effect> {
     let url = url?;
     if url.is_empty() || state.store.covers.contains(url) {
         return None;
@@ -409,7 +426,7 @@ pub(in crate::app) fn want_cover(state: &AppState, url: Option<&str>) -> Option<
     Some(Effect::FetchCover { url: url.to_string() })
 }
 
-pub(in crate::app) fn batch_reply(state: &mut AppState, url: &str, downloaded: bool) {
+pub(in crate::app) fn batch_reply(state: &mut App, url: &str, downloaded: bool) {
     if state.sync.cover_batch.remove(url) && downloaded {
         state.sync.cover_due = Some(Instant::now() + COVER_PAUSE);
     }
@@ -417,7 +434,7 @@ pub(in crate::app) fn batch_reply(state: &mut AppState, url: &str, downloaded: b
 
 /// The next few missing covers of the artist page on screen, nearest the cursor
 /// first (image CDN, not the Web API). One batch at a time.
-pub(in crate::app) fn next_covers(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn next_covers(state: &mut App) -> Vec<Effect> {
     if !state.sync.cover_batch.is_empty() || state.sync.cover_due.is_some_and(|due| Instant::now() < due) {
         return vec![];
     }
@@ -447,7 +464,7 @@ pub(in crate::app) fn next_covers(state: &mut AppState) -> Vec<Effect> {
 /// Start the next background job unless one is running: the row nearest the
 /// cursor, in the library list on screen, whose extra info isn't cached or
 /// has gone stale.
-pub(in crate::app) fn next_background(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn next_background(state: &mut App) -> Vec<Effect> {
     if state.sync.background.is_some() || !state.sync.updates.is_empty() || state.web_login != WebLogin::Good {
         return vec![];
     }
@@ -485,7 +502,7 @@ pub(in crate::app) fn near_cursor<T>(rows: Rows<'_, T>) -> impl Iterator<Item = 
 }
 
 pub(in crate::app) fn playlist_length_page(
-    state: &mut AppState,
+    state: &mut App,
     uri: Uri,
     offset: u32,
     page: Option<LengthPage>,
@@ -524,7 +541,7 @@ pub(in crate::app) fn playlist_length_page(
 }
 
 /// Only what waited for this request stops waiting; the rest is still on its way.
-pub(in crate::app) fn failed(state: &mut AppState, effect: &Effect) {
+pub(in crate::app) fn failed(state: &mut App, effect: &Effect) {
     match effect {
         Effect::FetchPlaylists { .. } => state.store.playlists.load_failed(),
         Effect::RecheckPlaylists | Effect::RecheckList { .. } => state.sync.recheck = None,

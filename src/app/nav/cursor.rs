@@ -5,9 +5,9 @@ use crate::app::nav::{LibraryMode, Overlay, Pane, Screen};
 use crate::app::settings::Row;
 use crate::app::store::step;
 use crate::app::sync::rest_then_page;
-use crate::app::{AppState, Effect};
+use crate::app::{App, Effect};
 
-pub(in crate::app) fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
+pub(in crate::app) fn move_selection(state: &mut App, delta: i32) -> Vec<Effect> {
     let before = cursor(state);
     if let Overlay::Search { selected, .. } = &mut state.nav.overlay {
         let search = &state.store.search;
@@ -39,7 +39,7 @@ pub(in crate::app) fn move_selection(state: &mut AppState, delta: i32) -> Vec<Ef
 }
 
 /// The library list on screen's cursor, moved among what its filter shows.
-pub(in crate::app) fn move_library(state: &mut AppState, delta: i32) {
+pub(in crate::app) fn move_library(state: &mut App, delta: i32) {
     let f = state.nav.lib_filter();
     let to = match state.nav.lib_mode {
         LibraryMode::Playlists => state.playlists().moved(f, delta),
@@ -50,12 +50,12 @@ pub(in crate::app) fn move_library(state: &mut AppState, delta: i32) {
 }
 
 /// The search is open: its keys never reach the list hidden behind it.
-pub(in crate::app) fn searching(state: &AppState) -> bool {
+pub(in crate::app) fn searching(state: &App) -> bool {
     matches!(state.nav.overlay, Overlay::Search { .. })
 }
 
 /// Which list the keys move, and where it is.
-pub(in crate::app) fn cursor(state: &AppState) -> (u8, usize) {
+pub(in crate::app) fn cursor(state: &App) -> (u8, usize) {
     if let (Overlay::Search { selected, .. }, Loadable::Loaded(_)) = (&state.nav.overlay, &state.store.search.results) {
         return (0, *selected);
     }

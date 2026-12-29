@@ -1,4 +1,4 @@
-//! Key -> Action resolution, keyed by the focused context. Overlays capture
+//! Key -> Intent resolution, keyed by the focused context. Overlays capture
 //! input first (they're modal); otherwise the pane keymap applies. This is the
 //! single place crossterm keys are interpreted.
 
@@ -7,11 +7,11 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::app::model::SearchCategory;
 use crate::app::nav::{Overlay, Pane, Screen};
 use crate::app::settings::ViewMode;
-use crate::app::{Action, AppState};
+use crate::app::{App, Intent};
 
-pub fn resolve(state: &AppState, key: KeyEvent) -> Option<Action> {
+pub fn resolve(state: &App, key: KeyEvent) -> Option<Intent> {
     if ctrl(key, 'c') {
-        return Some(Action::Quit);
+        return Some(Intent::Quit);
     }
     // Ctrl+S isn't `s`. With Alt it may be a character, on some layouts.
     let shortcut = key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
@@ -25,53 +25,53 @@ pub fn resolve(state: &AppState, key: KeyEvent) -> Option<Action> {
     }
 }
 
-fn pane_keys(state: &AppState, key: KeyEvent) -> Option<Action> {
+fn pane_keys(state: &App, key: KeyEvent) -> Option<Intent> {
     use KeyCode::*;
     Some(match key.code {
         // Numbers say where you are; brackets say which list the left panel shows.
-        Tab => Action::CyclePane,
-        Char('1') => Action::FocusPane(Pane::Library),
-        Char('2') => Action::FocusPane(Pane::Tracks),
-        Char('[') => Action::SetLibraryMode(state.nav.lib_mode.step(-1)),
-        Char(']') => Action::SetLibraryMode(state.nav.lib_mode.step(1)),
+        Tab => Intent::CyclePane,
+        Char('1') => Intent::FocusPane(Pane::Library),
+        Char('2') => Intent::FocusPane(Pane::Tracks),
+        Char('[') => Intent::SetLibraryMode(state.nav.lib_mode.step(-1)),
+        Char(']') => Intent::SetLibraryMode(state.nav.lib_mode.step(1)),
 
-        Up | Char('k') => Action::MoveSelection(-1),
-        Down | Char('j') => Action::MoveSelection(1),
-        Enter if key.modifiers.contains(KeyModifiers::CONTROL) => Action::PlaySelection,
-        Enter => Action::ActivateSelection,
+        Up | Char('k') => Intent::MoveSelection(-1),
+        Down | Char('j') => Intent::MoveSelection(1),
+        Enter if key.modifiers.contains(KeyModifiers::CONTROL) => Intent::PlaySelection,
+        Enter => Intent::ActivateSelection,
         // Ctrl+Enter for terminals that send it as a plain Enter.
         Char('P') if state.nav.focus == Pane::Tracks && matches!(state.nav.screen, Screen::Artist(_)) => {
-            Action::PlaySelection
+            Intent::PlaySelection
         }
-        Esc | Backspace if state.nav.keys_open => Action::ToggleKeys,
-        Esc | Backspace => Action::Back,
-        Char('<') | Char(',') => Action::ResizePane(-2),
-        Char('>') | Char('.') => Action::ResizePane(2),
+        Esc | Backspace if state.nav.keys_open => Intent::ToggleKeys,
+        Esc | Backspace => Intent::Back,
+        Char('<') | Char(',') => Intent::ResizePane(-2),
+        Char('>') | Char('.') => Intent::ResizePane(2),
 
-        Char(' ') => Action::TogglePlay,
-        Char('n') => Action::Next,
-        Char('p') => Action::Previous,
+        Char(' ') => Intent::TogglePlay,
+        Char('n') => Intent::Next,
+        Char('p') => Intent::Previous,
         // Between an artist page's cards, or a setting's values.
-        Left | Char('h') if takes_across(state) => Action::MoveAcross(-1),
-        Right | Char('l') if takes_across(state) => Action::MoveAcross(1),
-        Left | Char('h') => Action::SeekBy(-5),
-        Right | Char('l') => Action::SeekBy(5),
-        Char('+') | Char('=') => Action::VolumeBy(5),
-        Char('-') | Char('_') => Action::VolumeBy(-5),
-        Char('s') => Action::ToggleShuffle,
-        Char('r') => Action::CycleRepeat,
-        Char('R') => Action::Reconnect,
+        Left | Char('h') if takes_across(state) => Intent::MoveAcross(-1),
+        Right | Char('l') if takes_across(state) => Intent::MoveAcross(1),
+        Left | Char('h') => Intent::SeekBy(-5),
+        Right | Char('l') => Intent::SeekBy(5),
+        Char('+') | Char('=') => Intent::VolumeBy(5),
+        Char('-') | Char('_') => Intent::VolumeBy(-5),
+        Char('s') => Intent::ToggleShuffle,
+        Char('r') => Intent::CycleRepeat,
+        Char('R') => Intent::Reconnect,
 
-        Char('g') => Action::GoToPlaying,
-        Char('/') => Action::OpenSearch,
-        Char(':') => Action::OpenCommand,
-        Char('?') => Action::ToggleKeys,
+        Char('g') => Intent::GoToPlaying,
+        Char('/') => Intent::OpenSearch,
+        Char(':') => Intent::OpenCommand,
+        Char('?') => Intent::ToggleKeys,
         _ => return None,
     })
 }
 
 /// Left/right belong to the page shown instead of seeking.
-fn takes_across(state: &AppState) -> bool {
+fn takes_across(state: &App) -> bool {
     let across = match state.nav.screen {
         Screen::Artist(_) => state.settings.artist_view == ViewMode::Grid,
         Screen::Settings { .. } => true,
@@ -80,27 +80,27 @@ fn takes_across(state: &AppState) -> bool {
     state.nav.focus == Pane::Tracks && across
 }
 
-fn search_keys(key: KeyEvent, category: SearchCategory) -> Option<Action> {
+fn search_keys(key: KeyEvent, category: SearchCategory) -> Option<Intent> {
     use KeyCode::*;
     Some(match key.code {
-        Esc => Action::CloseSearch,
-        Backspace => Action::SearchBackspace,
-        Tab => Action::SearchCategory(next_category(category)),
-        Up => Action::MoveSelection(-1),
-        Down => Action::MoveSelection(1),
-        Enter => Action::ActivateSelection,
-        Char(c) => Action::SearchInput(c),
+        Esc => Intent::CloseSearch,
+        Backspace => Intent::SearchBackspace,
+        Tab => Intent::SearchCategory(next_category(category)),
+        Up => Intent::MoveSelection(-1),
+        Down => Intent::MoveSelection(1),
+        Enter => Intent::ActivateSelection,
+        Char(c) => Intent::SearchInput(c),
         _ => return None,
     })
 }
 
-fn command_keys(key: KeyEvent) -> Option<Action> {
+fn command_keys(key: KeyEvent) -> Option<Intent> {
     use KeyCode::*;
     Some(match key.code {
-        Esc => Action::CloseOverlay,
-        Enter => Action::SubmitCommand,
-        Backspace => Action::CommandBackspace,
-        Char(c) => Action::CommandInput(c),
+        Esc => Intent::CloseOverlay,
+        Enter => Intent::SubmitCommand,
+        Backspace => Intent::CommandBackspace,
+        Char(c) => Intent::CommandInput(c),
         _ => return None,
     })
 }

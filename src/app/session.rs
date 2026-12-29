@@ -1,16 +1,16 @@
 //! Where spotui was left, for the next start: the song, the page and the
 //! library panel. A search isn't kept: it opens on Liked Songs.
 
+use crate::app::commands::{perform, Intent};
 use crate::app::model::{Connection, Track, Uri};
 use crate::app::nav::cursor::searching;
 use crate::app::nav::filter::{ReleaseFilter, Sort};
 use crate::app::nav::open::{open_artist, open_context};
 use crate::app::nav::{ArtistPage, LibraryMode, Pane, Screen, Under};
 use crate::app::player::transport::reload;
-use crate::app::reducer::apply_action;
 use crate::app::store::{Cursor, Listing, Paged};
 use crate::app::sync::{first_page, want_cover};
-use crate::app::{model, Action, AppState, Effect};
+use crate::app::{model, App, Effect};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -96,7 +96,7 @@ pub struct Pending {
 pub(in crate::app) const SEARCH: &str = "spotui:search";
 
 /// Where things are now. Anything still on its way back keeps its saved value.
-pub fn snapshot(state: &AppState) -> Session {
+pub fn snapshot(state: &App) -> Session {
     let page = shown(state);
     // A search isn't kept, nor what led to it.
     let trimmed = |trail: &[Uri]| {
@@ -132,7 +132,7 @@ pub fn snapshot(state: &AppState) -> Session {
     }
 }
 
-pub(in crate::app) fn shown(state: &AppState) -> Shown {
+pub(in crate::app) fn shown(state: &App) -> Shown {
     if searching(state) {
         return Shown::Home;
     }
@@ -153,7 +153,7 @@ pub(in crate::app) fn shown(state: &AppState) -> Shown {
     Shown::List { uri, song, at, name_filter: state.nav.list_filter().to_string(), sort }
 }
 
-pub(in crate::app) fn artist_view(state: &AppState, uri: &str) -> Option<ArtistView> {
+pub(in crate::app) fn artist_view(state: &App, uri: &str) -> Option<ArtistView> {
     let page = match &state.nav.screen {
         Screen::Artist(page) if page.uri == uri => page,
         _ => state.nav.pages.get(uri)?,
@@ -170,7 +170,7 @@ pub(in crate::app) fn artist_view(state: &AppState, uri: &str) -> Option<ArtistV
     })
 }
 
-pub(in crate::app) fn song(state: &AppState) -> Option<Song> {
+pub(in crate::app) fn song(state: &App) -> Option<Song> {
     let track = state.player.track.clone()?;
     let context = state.player.context.clone()?;
     let queue = &state.player.queue;
@@ -192,9 +192,9 @@ pub(in crate::app) fn song(state: &AppState) -> Option<Song> {
     })
 }
 
-pub(in crate::app) fn restore(state: &mut AppState, saved: Session) -> Vec<Effect> {
+pub(in crate::app) fn restore(state: &mut App, saved: Session) -> Vec<Effect> {
     state.nav.lib_filters = saved.library_filters;
-    let mut fx = apply_action(state, Action::SetLibraryMode(saved.library));
+    let mut fx = perform(state, Intent::SetLibraryMode(saved.library));
     state.pending.library_row = saved.library_row;
     state.nav.focus = if saved.library_focused { Pane::Library } else { Pane::Tracks };
     for a in saved.artists {
@@ -228,7 +228,7 @@ pub(in crate::app) fn restore(state: &mut AppState, saved: Session) -> Vec<Effec
 }
 
 /// Loaded paused where it was: nothing plays by itself. No Web API call.
-pub(in crate::app) fn restore_song(state: &mut AppState, song: Song) -> Vec<Effect> {
+pub(in crate::app) fn restore_song(state: &mut App, song: Song) -> Vec<Effect> {
     let uri = song.track.uri.clone();
     let cover = song.track.cover_url.clone();
     state.player.progress = Duration::from_millis(song.position_ms).min(song.track.duration);
@@ -261,7 +261,7 @@ pub(in crate::app) fn restore_song(state: &mut AppState, song: Song) -> Vec<Effe
 
 /// The playlist list is in (or couldn't be read): ask for the waiting songs,
 /// unless another list was opened meanwhile.
-pub(in crate::app) fn waiting_list(state: &mut AppState) -> Vec<Effect> {
+pub(in crate::app) fn waiting_list(state: &mut App) -> Vec<Effect> {
     let Some(uri) = state.pending.list.take() else { return vec![] };
     if state.nav.list() != Some(uri.as_str()) {
         return vec![];
@@ -270,7 +270,7 @@ pub(in crate::app) fn waiting_list(state: &mut AppState) -> Vec<Effect> {
 }
 
 /// Put the track list's cursor back on its song, once the list is as it shows.
-pub(in crate::app) fn song_back(state: &mut AppState) {
+pub(in crate::app) fn song_back(state: &mut App) {
     let Some((list, song, at)) = &state.pending.song else { return };
     let sorting = state.track_cursor().sort.is_some() && state.songs().has_more();
     if state.nav.list() != Some(list.as_str()) || sorting {
@@ -285,7 +285,7 @@ pub(in crate::app) fn song_back(state: &mut AppState) {
 }
 
 /// The library list `mode` came in: the cursor back on its row.
-pub(in crate::app) fn row_back(state: &mut AppState, mode: LibraryMode) {
+pub(in crate::app) fn row_back(state: &mut App, mode: LibraryMode) {
     if state.nav.lib_mode != mode {
         return;
     }

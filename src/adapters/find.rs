@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use crate::app::lookup::{Added, Listed};
+use crate::app::commands::lookup::{Added, Listed};
 use crate::app::model::Artist;
 use crate::app::ports::{Page, PortResult, SpotifyApi, PAGE};
 

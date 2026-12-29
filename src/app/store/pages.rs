@@ -1,22 +1,118 @@
-//! Track lists and playlists: pages arriving, `:refresh` and what's kept for later.
+//! What Spotify answered, applied.
 
-use crate::app::model::{Track, Uri};
-use crate::app::nav::open::{clamp_artist_cursor, find_song};
-use crate::app::nav::LibraryMode;
-use crate::app::player::transport::next_in_queue;
+use crate::app::app::{fail, set_error, set_notice};
+use crate::app::model::{Album, Artist, Playlist, Release, ReleaseKind, Track, Uri};
+use crate::app::nav::open::{artist_page_mut, clamp_artist_cursor, find_song};
+use crate::app::nav::sort::to_top;
+use crate::app::nav::{ArtistPage, LibraryMode, Screen};
+use crate::app::player::transport::{next_in_queue, play_album};
 use crate::app::ports::{LikedNow, Page};
-use crate::app::reducer::commands::to_top;
-use crate::app::reducer::edits::onto_shown;
-use crate::app::reducer::{fail, set_error, set_notice};
-use crate::app::session::song_back;
+use crate::app::session::{row_back, song_back, waiting_list};
+use crate::app::store::edits::onto_shown;
 use crate::app::store::{Cursor, Listing, Paged};
-use crate::app::sync::{next_update, read_again, read_liked, request_more_tracks, start_update, Update};
-use crate::app::{model, AppState, Effect};
+use crate::app::sync::{
+    load_releases, next_update, read_again, read_liked, read_to_sort, request_more_tracks, start_update, Update,
+};
+use crate::app::{model, sync, App, Effect};
 use std::time::Duration;
+
+pub(in crate::app) fn playlists_loaded(state: &mut App, p: Page<Playlist>) -> Vec<Effect> {
+    state.store.playlists.absorb(p);
+    row_back(state, LibraryMode::Playlists);
+    waiting_list(state)
+}
+
+pub(in crate::app) fn artists_loaded(state: &mut App, p: Page<Artist>) -> Vec<Effect> {
+    state.store.artists.absorb(p);
+    row_back(state, LibraryMode::Artists);
+    sync::peek_releases(state)
+}
+
+pub(in crate::app) fn albums_loaded(state: &mut App, p: Page<Album>) -> Vec<Effect> {
+    // Asked for before an edit moved where it starts.
+    if state.store.albums.outdated.take_if(|at| *at == p.offset).is_some() {
+        return sync::albums_again(state);
+    }
+    state.store.albums.absorb(p);
+    row_back(state, LibraryMode::Albums);
+    vec![]
+}
+
+pub(in crate::app) fn releases_peeked(state: &mut App, found: Vec<(Uri, u32)>) -> Vec<Effect> {
+    for (uri, total) in found {
+        if state.store.release_totals.get(&uri).is_none() {
+            state.store.release_totals.put(&uri, total);
+        }
+    }
+    vec![]
+}
+
+pub(in crate::app) fn releases_loaded(
+    state: &mut App,
+    uri: Uri,
+    group: Option<ReleaseKind>,
+    releases: Page<Release>,
+) -> Vec<Effect> {
+    let first = releases.offset == 0;
+    let brought = !releases.items.is_empty();
+    // The last session's filter and cursor.
+    let left = if first && group.is_none() { state.pending.artists.remove(&uri) } else { None };
+    if let Some((page, data)) = artist_page_mut(state, &uri) {
+        let partial = !data.fully_loaded(page.filter);
+        data.add_releases(group, releases);
+        if let Some((filter, at)) = left {
+            (page.filter, page.selected) = (filter, at);
+        }
+        // Sorted now that all of it is here: from the top.
+        if page.sort.is_some() && partial && data.fully_loaded(page.filter) {
+            page.selected = 0;
+        }
+        // The library row's release count comes free with the page.
+        if group.is_none() {
+            let total = data.releases.total;
+            state.store.release_totals.put(&uri, total);
+        }
+    }
+    clamp_artist_cursor(state);
+    // A filter that waited for this page reads its group now, if it must.
+    let unread = |p: &ArtistPage| !p.with(state.store.discography(&p.uri)).shown_read();
+    if first && group.is_none() && matches!(&state.nav.screen, Screen::Artist(p) if p.uri == uri && unread(p)) {
+        return load_releases(state);
+    }
+    // A sort reads on to the end, unless a page brought nothing.
+    match &mut state.nav.screen {
+        Screen::Artist(page) if page.uri == uri && !brought => {
+            let shown = page.with(state.store.discography(&page.uri));
+            if shown.source() == group && !shown.fully_loaded() {
+                page.sort = None;
+            }
+            vec![]
+        }
+        Screen::Artist(page) if page.uri == uri => read_to_sort(state),
+        _ => vec![],
+    }
+}
+
+/// A page of a track list asked for.
+pub(in crate::app) fn songs_loaded(state: &mut App, ctx: Uri, p: Page<Track>) -> Vec<Effect> {
+    state.sync.fetching.remove(&(ctx.clone(), p.offset));
+    // An album picked to play (Ctrl+Enter on an artist page) plays once its
+    // first page is in; the same page also fills the list if it's on screen.
+    let picked = state
+        .player
+        .pending_album
+        .take_if(|(uri, _)| p.offset == 0 && *uri == ctx)
+        .map(|(_, back)| (Paged::from(Listing::of(p.items.clone(), p.total)), back));
+    let mut fx = tracks_loaded(state, ctx.clone(), p);
+    if let Some((list, back)) = picked {
+        fx.extend(play_album(state, ctx, list, back));
+    }
+    fx
+}
 
 /// A page of `ctx`'s tracks: it joins the list on screen and/or the play
 /// queue when it continues them.
-pub(in crate::app) fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Track>) -> Vec<Effect> {
+pub(in crate::app) fn tracks_loaded(state: &mut App, ctx: Uri, p: Page<Track>) -> Vec<Effect> {
     let again = read_again(state, &ctx, p.offset);
     if !again.is_empty() {
         return again;
@@ -72,7 +168,7 @@ pub(in crate::app) fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Trac
 }
 
 /// The page at `offset` won't join this list.
-pub(in crate::app) fn no_longer_coming(state: &mut AppState, ctx: &str, offset: u32) {
+pub(in crate::app) fn no_longer_coming(state: &mut App, ctx: &str, offset: u32) {
     let off_screen = state.nav.list() != Some(ctx);
     let Some(list) = state.store.get_mut(ctx) else { return };
     if list.outdated == Some(offset) || list.next_offset() == offset {
@@ -85,7 +181,7 @@ pub(in crate::app) fn no_longer_coming(state: &mut AppState, ctx: &str, offset: 
 }
 
 /// The songs on screen grew or were replaced: what's derived from them follows.
-pub(in crate::app) fn tracks_changed(state: &mut AppState, ctx: &Uri) {
+pub(in crate::app) fn tracks_changed(state: &mut App, ctx: &Uri) {
     clamp_artist_cursor(state);
     let songs = state.songs();
     if !songs.has_more() {
@@ -94,7 +190,7 @@ pub(in crate::app) fn tracks_changed(state: &mut AppState, ctx: &Uri) {
 }
 
 /// A fully loaded playlist gives its exact stats for free.
-pub(in crate::app) fn read_whole(state: &mut AppState, uri: &Uri, songs: usize, length: Duration) {
+pub(in crate::app) fn read_whole(state: &mut App, uri: &Uri, songs: usize, length: Duration) {
     if let Some(row) = state.store.playlists.items.iter_mut().find(|p| p.uri == *uri) {
         row.track_count = songs as u32;
         state.store.playlist_lengths.put(uri, Some(length));
@@ -103,7 +199,7 @@ pub(in crate::app) fn read_whole(state: &mut AppState, uri: &Uri, songs: usize, 
 
 /// A page read again. The new list takes over once it holds as many songs as
 /// were loaded, the one under the cursor included.
-pub(in crate::app) fn updated_page(state: &mut AppState, uri: Uri, p: Page<Track>) -> Vec<Effect> {
+pub(in crate::app) fn updated_page(state: &mut App, uri: Uri, p: Page<Track>) -> Vec<Effect> {
     let on_screen = state.nav.list() == Some(uri.as_str());
     let old = if on_screen { state.store.get(&uri) } else { state.store.held(&uri) }.map(Listing::copy);
     let Some(Update { new, quiet, .. }) = state.sync.updates.front_mut().filter(|u| u.uri == uri && u.new.loading)
@@ -172,7 +268,7 @@ pub(in crate::app) fn updated_page(state: &mut AppState, uri: Uri, p: Page<Track
 }
 
 /// Spotify pushed that these songs were liked or unliked.
-pub(in crate::app) fn liked_elsewhere(state: &mut AppState, mut songs: Vec<Uri>) -> Vec<Effect> {
+pub(in crate::app) fn liked_elsewhere(state: &mut App, mut songs: Vec<Uri>) -> Vec<Effect> {
     songs.retain(|s| !state.own_likes.remove(s));
     // Which way each went isn't said.
     for song in &songs {
@@ -184,7 +280,7 @@ pub(in crate::app) fn liked_elsewhere(state: &mut AppState, mut songs: Vec<Uri>)
 
 /// The top of Liked Songs after a push: its row follows, and a list that's
 /// held takes the page as an update does, reading on only as far as it must.
-pub(in crate::app) fn liked_now(state: &mut AppState, now: LikedNow) -> Vec<Effect> {
+pub(in crate::app) fn liked_now(state: &mut App, now: LikedNow) -> Vec<Effect> {
     let Some(reading) = state.sync.liked_reading.take() else { return vec![] };
     if reading.crossed || state.changing {
         state.sync.liked_pushed.extend(reading.songs);
@@ -229,7 +325,7 @@ pub(in crate::app) fn known_rest(old: &Listing<Track>, new: &Listing<Track>) -> 
     (old.total.checked_sub(at as u32) == new.total.checked_sub(new.items.len() as u32)).then_some(at)
 }
 
-pub(in crate::app) fn edited_during_recheck(state: &mut AppState) {
+pub(in crate::app) fn edited_during_recheck(state: &mut App) {
     if let Some(asked) = &mut state.sync.recheck {
         asked.edited = true;
     }
@@ -240,7 +336,7 @@ pub(in crate::app) fn edited_during_recheck(state: &mut AppState) {
 
 /// False when an edit made here crossed the answer to `:refresh`: it may be from
 /// before that, and would undo it here.
-pub(in crate::app) fn recheck_holds(state: &mut AppState) -> bool {
+pub(in crate::app) fn recheck_holds(state: &mut App) -> bool {
     let holds = state.sync.recheck.take().is_some_and(|asked| !asked.edited) && !state.changing;
     if !holds {
         state.sync.refreshed_at = None;
@@ -249,7 +345,7 @@ pub(in crate::app) fn recheck_holds(state: &mut AppState) -> bool {
     holds
 }
 
-pub(in crate::app) fn rechecked(state: &mut AppState, page: Page<model::Playlist>) -> Vec<Effect> {
+pub(in crate::app) fn rechecked(state: &mut App, page: Page<model::Playlist>) -> Vec<Effect> {
     if !recheck_holds(state) {
         return vec![];
     }
@@ -258,12 +354,12 @@ pub(in crate::app) fn rechecked(state: &mut AppState, page: Page<model::Playlist
     vec![]
 }
 
-pub(in crate::app) fn recheck_done(state: &mut AppState, changed: bool) {
+pub(in crate::app) fn recheck_done(state: &mut App, changed: bool) {
     set_notice(state, "↻", if changed { "Updated" } else { "Nothing changed" }.into());
 }
 
 /// The list `:refresh` asked about: its songs are read again if they changed.
-pub(in crate::app) fn rechecked_list(state: &mut AppState, uri: Uri, now: Option<model::Playlist>) -> Vec<Effect> {
+pub(in crate::app) fn rechecked_list(state: &mut App, uri: Uri, now: Option<model::Playlist>) -> Vec<Effect> {
     if !recheck_holds(state) {
         return vec![];
     }
@@ -279,7 +375,7 @@ pub(in crate::app) fn rechecked_list(state: &mut AppState, uri: Uri, now: Option
 }
 
 /// Its row follows, as returned; if its songs changed, they're read again when opened.
-pub(in crate::app) fn update_playlist(state: &mut AppState, mut new: model::Playlist) -> model::Playlist {
+pub(in crate::app) fn update_playlist(state: &mut App, mut new: model::Playlist) -> model::Playlist {
     /// Beyond this a new length costs too many calls for the few minutes it's off.
     const LENGTH_AGAIN_MAX: u32 = 100;
     let Some(row) = state.store.playlists.items.iter_mut().find(|p| p.uri == new.uri) else {
@@ -305,7 +401,7 @@ pub(in crate::app) fn update_playlist(state: &mut AppState, mut new: model::Play
 }
 
 /// The playlists as they are now, the cursor kept on its row. True if any changed.
-pub(in crate::app) fn update_playlists(state: &mut AppState, page: Page<model::Playlist>) -> bool {
+pub(in crate::app) fn update_playlists(state: &mut App, page: Page<model::Playlist>) -> bool {
     let old = state.store.playlists.items.clone();
     let items: Vec<_> = page.items.into_iter().map(|new| update_playlist(state, new)).collect();
     let row = state.nav.lib_cursors[0].selected;
@@ -320,7 +416,7 @@ pub(in crate::app) fn update_playlists(state: &mut AppState, page: Page<model::P
 }
 
 /// A sort cut short by leaving is dropped, not taken up again unasked.
-pub(in crate::app) fn drop_cut_sort(state: &mut AppState, uri: &str) {
+pub(in crate::app) fn drop_cut_sort(state: &mut App, uri: &str) {
     if state.store.get(uri).is_some_and(Listing::has_more) {
         if let Some(cursor) = state.nav.cursors.get_mut(uri) {
             cursor.sort = None;
