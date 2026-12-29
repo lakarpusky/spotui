@@ -5,7 +5,9 @@ use crate::app::session::Session;
 use crate::app::settings::Settings;
 use anyhow::{anyhow, Result};
 use std::fs::{File, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 
 pub mod cache;
 pub mod vault;
@@ -24,11 +26,13 @@ pub fn lock(dir: &Path) -> Result<File> {
     Ok(file)
 }
 
-/// Written aside, then renamed, so a crash never leaves half a file.
+/// Written aside, then renamed, so a crash never leaves half a file. Each write
+/// has its own aside file: two of one file at once would mix in a shared one.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    let mut aside = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    aside.write_all(bytes)?;
+    aside.persist(path)?;
+    Ok(())
 }
 
 /// `~/.config/spotui`, created if missing.
