@@ -82,7 +82,7 @@ fn run() -> Result<()> {
     }
     // First: librespot can end the process before the screen is up.
     // SAFETY: atexit takes a plain function, and this one only writes to the terminal.
-    unsafe { atexit(at_exit) };
+    unsafe { libc::atexit(at_exit) };
     let _left = LeftMain;
     init_tracing();
     // Until the process ends.
@@ -287,10 +287,6 @@ fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
     }
     tracing::info!(enhanced, "kitty keyboard protocol");
     Ok(Terminal::new(CrosstermBackend::new(out))?)
-}
-
-extern "C" {
-    fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
 }
 
 /// Set once `main` is left, by return or panic. `exit` skips that.
