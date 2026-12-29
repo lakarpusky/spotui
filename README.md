@@ -32,6 +32,8 @@ Personal Spotify apps run in **Development Mode**, which limits what they reach.
 - Unavailable songs show in grey, except inside albums.
 - Audio is 320 kbps.
 - No Spotify Connect: it can't control other devices.
+- While it runs, songs liked or unliked in another app show up by themselves.
+  For playlist changes made there, use `:refresh`.
 - No queue yet: the list you play from is what plays next.
 
 ## Install
