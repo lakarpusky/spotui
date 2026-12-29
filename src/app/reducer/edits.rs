@@ -334,6 +334,9 @@ pub(super) fn change_refused(state: &mut AppState) -> Option<&'static str> {
 
 pub(super) fn send_change(state: &mut AppState, change: Effect) -> Vec<Effect> {
     state.changing = true;
+    if let Effect::Edit(Edit::Like(track) | Edit::Unlike(track)) = &change {
+        state.own_likes.insert(track.uri.clone());
+    }
     vec![change]
 }
 

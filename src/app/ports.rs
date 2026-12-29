@@ -67,6 +67,9 @@ pub struct Page<T> {
     pub skipped: u32,
 }
 
+/// Beyond this many songs a list's length isn't worth its calls.
+pub const LENGTH_MAX_TRACKS: u32 = 2000;
+
 /// One page of a playlist's track lengths: how many tracks the page covered,
 /// their summed length, and the playlist's track count.
 #[derive(Debug)]
@@ -74,6 +77,15 @@ pub struct LengthPage {
     pub total: u32,
     pub fetched: u32,
     pub length: std::time::Duration,
+}
+
+/// Liked Songs as read after it changed elsewhere: its row, its first page, and
+/// its whole length when what's kept of it still adds up.
+#[derive(Debug)]
+pub struct LikedNow {
+    pub row: Playlist,
+    pub page: Page<Track>,
+    pub length: Option<std::time::Duration>,
 }
 
 #[derive(Debug)]
@@ -93,6 +105,8 @@ pub trait SpotifyApi: Send + Sync {
     async fn playlists(&self, offset: u32, limit: u32, again: bool) -> PortResult<Page<Playlist>>;
     /// One playlist (or Liked Songs) as Spotify has it now; `None` when it isn't in the library.
     async fn playlist_now(&self, uri: &Uri) -> PortResult<Option<Playlist>>;
+    /// Liked Songs now that `changed` were liked or unliked elsewhere. One call.
+    async fn liked_now(&self, changed: &[Uri]) -> PortResult<LikedNow>;
     /// Followed artists, after the artist `after` (cursor-paged by Spotify).
     async fn artists(&self, after: Option<&Uri>, limit: u32) -> PortResult<Page<Artist>>;
     async fn albums(&self, offset: u32, limit: u32) -> PortResult<Page<Album>>;
@@ -118,6 +132,10 @@ pub trait SpotifyApi: Send + Sync {
     async fn add_to_playlist(&self, playlist: &Uri, track: &Uri) -> PortResult<()>;
     /// Like a song, save an album or follow an artist, by its uri. One call.
     async fn save_to_library(&self, uri: &Uri) -> PortResult<()>;
+    /// `save_to_library` for a song, with what's known of it.
+    async fn like(&self, track: &Track) -> PortResult<()> {
+        self.save_to_library(&track.uri).await
+    }
     /// Undo `save_to_library`. One call.
     async fn remove_from_library(&self, uri: &Uri) -> PortResult<()>;
     /// Whether the user saved this album (or liked, followed…). One call.

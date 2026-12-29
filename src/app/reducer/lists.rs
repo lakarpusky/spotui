@@ -89,7 +89,7 @@ pub(super) fn read_whole(state: &mut AppState, uri: &Uri, songs: usize, length: 
 pub(super) fn start_update(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     match state.updates.iter_mut().find(|u| u.uri == uri) {
         Some(update) => update.restart(),
-        None => state.updates.push_back(Update { uri, new: Paged::default() }),
+        None => state.updates.push_back(Update { uri, new: Paged::default(), quiet: false }),
     }
     set_notice(state, "↻", "There are new changes. Updating in the background.".into());
     next_update(state)
@@ -102,7 +102,7 @@ pub(super) fn updating(state: &AppState, uri: &str) -> bool {
 /// The next page of the first list being updated: one call at a time, none
 /// while a library change is on its way.
 pub(super) fn next_update(state: &mut AppState) -> Vec<Effect> {
-    let Some(Update { uri, new }) = state.updates.front_mut().filter(|u| !u.new.loading && !state.changing) else {
+    let Some(Update { uri, new, .. }) = state.updates.front_mut().filter(|u| !u.new.loading && !state.changing) else {
         return vec![];
     };
     new.loading = true;
@@ -118,9 +118,10 @@ pub(super) fn updated_page(state: &mut AppState, uri: Uri, p: Page<Track>) -> Ve
     } else {
         state.track_cache.peek(&uri).cloned().map(Paged::from)
     };
-    let Some(Update { new, .. }) = state.updates.front_mut().filter(|u| u.uri == uri && u.new.loading) else {
+    let Some(Update { new, quiet, .. }) = state.updates.front_mut().filter(|u| u.uri == uri && u.new.loading) else {
         return vec![];
     };
+    let quiet = *quiet;
     new.loading = false;
     // The list was edited here meanwhile: this page may be from before or after.
     if new.outdated.take().is_some() || state.changing {
@@ -172,10 +173,68 @@ pub(super) fn updated_page(state: &mut AppState, uri: Uri, p: Page<Track>) -> Ve
             read_whole(state, &uri, list.items.len(), length);
         }
     }
-    if same {
+    if same && !quiet {
         recheck_done(state, false);
     }
     next_update(state)
+}
+
+/// Spotify pushed that these songs were liked or unliked.
+pub(super) fn liked_elsewhere(state: &mut AppState, mut songs: Vec<Uri>) -> Vec<Effect> {
+    songs.retain(|s| !state.own_likes.remove(s));
+    // Which way each went isn't said.
+    for song in &songs {
+        state.saved.remove(song);
+    }
+    state.liked_pushed.extend(songs);
+    read_liked(state)
+}
+
+/// One read for all that's waiting: one at a time, and none while a library
+/// change is on its way.
+pub(super) fn read_liked(state: &mut AppState) -> Vec<Effect> {
+    if state.liked_pushed.is_empty() || state.liked_reading.is_some() || state.changing {
+        return vec![];
+    }
+    let songs = std::mem::take(&mut state.liked_pushed);
+    state.liked_reading = Some(LikedReading { songs: songs.clone(), crossed: false });
+    vec![Effect::ReadLiked { songs }]
+}
+
+/// The top of Liked Songs after a push: its row follows, and a list that's
+/// held takes the page as an update does, reading on only as far as it must.
+pub(super) fn liked_now(state: &mut AppState, now: LikedNow) -> Vec<Effect> {
+    let Some(reading) = state.liked_reading.take() else { return vec![] };
+    if reading.crossed || state.changing {
+        state.liked_pushed.extend(reading.songs);
+        return read_liked(state);
+    }
+    let uri: Uri = model::LIKED_URI.into();
+    if state.active_context.as_ref() == Some(&uri) {
+        remember(state, false);
+    }
+    update_playlist(state, now.row);
+    match now.length {
+        Some(length) => state.playlist_lengths.put(&uri, Some(length)),
+        // The one known is old: the background lane reads it again.
+        None if state.playlist_lengths.get(&uri).is_some_and(Option::is_some) => state.playlist_lengths.remove(&uri),
+        None => {}
+    }
+    let mut fx = vec![];
+    if state.track_cache.peek(&uri).is_some() {
+        state.track_cache.outdate(&uri);
+        let idle = state.updates.is_empty();
+        match state.updates.iter_mut().find(|u| u.uri == uri) {
+            Some(update) => update.restart(),
+            None => {
+                let new = Paged { loading: idle, ..Default::default() };
+                state.updates.push_back(Update { uri: uri.clone(), new, quiet: true });
+            }
+        }
+        fx = if idle { updated_page(state, uri, now.page) } else { next_update(state) };
+    }
+    fx.extend(read_liked(state));
+    fx
 }
 
 /// Where the rest of Liked Songs starts in the `old` list, once that's known to
@@ -206,6 +265,9 @@ pub(super) fn read_again(state: &mut AppState, ctx: &Uri, offset: u32) -> Vec<Ef
 pub(super) fn edited_during_recheck(state: &mut AppState) {
     if let Some(asked) = &mut state.recheck {
         asked.edited = true;
+    }
+    if let Some(reading) = &mut state.liked_reading {
+        reading.crossed = true;
     }
 }
 

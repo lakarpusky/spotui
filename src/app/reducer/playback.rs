@@ -33,6 +33,8 @@ pub(super) fn start_track(state: &mut AppState, context: Uri, t: Track) -> Vec<E
 pub(super) fn connection_changed(state: &mut AppState, c: Connection) -> Vec<Effect> {
     let was_online = state.connection == Connection::Online;
     if was_online && c != Connection::Online {
+        // Their pushes may be lost with it.
+        state.own_likes.clear();
         state.playback.progress = state.display_progress();
         state.last_sync = Instant::now();
         state.resume_on_reconnect = state.playback.is_playing;

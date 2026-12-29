@@ -659,6 +659,15 @@ pub struct Recheck {
 pub struct Update {
     pub uri: Uri,
     pub new: Paged<Track>,
+    /// Not asked for with `:refresh`, so nothing is said.
+    pub quiet: bool,
+}
+
+/// The read of Liked Songs on its way after a push.
+pub struct LikedReading {
+    pub songs: Vec<Uri>,
+    /// The library was edited here meanwhile, so the answer may be from before.
+    pub crossed: bool,
 }
 
 impl Update {
@@ -822,6 +831,11 @@ pub struct AppState {
     pub notice: Option<(&'static str, String)>,
     /// A library change is on its way: no other goes out until it's answered.
     pub changing: bool,
+    /// Songs liked or unliked here: Spotify pushes them back, already applied.
+    pub own_likes: HashSet<Uri>,
+    /// Songs changed elsewhere, waiting for Liked Songs to be read.
+    pub liked_pushed: Vec<Uri>,
+    pub liked_reading: Option<LikedReading>,
     /// The last change came from a paste or script: until one is typed by
     /// hand, no other of those goes out.
     pub batch: bool,
@@ -919,6 +933,9 @@ impl AppState {
             error_at: Instant::now(),
             notice: None,
             changing: false,
+            own_likes: HashSet::new(),
+            liked_pushed: Vec::new(),
+            liked_reading: None,
             batch: false,
             typing: Typing::default(),
             confirm: None,

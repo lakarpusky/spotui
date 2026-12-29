@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::lookup::{Listed, Lookup};
 use super::model::{Album, Artist, Connection, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri};
-use super::ports::{LengthPage, Page, SearchPage};
+use super::ports::{LengthPage, LikedNow, Page, SearchPage};
 use super::state::{LibraryMode, Pane};
 
 #[derive(Debug)]
@@ -119,6 +119,9 @@ pub enum Action {
     /// Whether an album is saved or an artist followed; `None` when the check
     /// failed (logged).
     CheckedSaved(Uri, Option<bool>),
+    /// Spotify pushed that these songs were liked or unliked.
+    LikedElsewhere(Vec<Uri>),
+    LikedNow(Box<LikedNow>),
 
     Quit,
     /// The system or a closed window asks to quit.
@@ -130,7 +133,7 @@ impl Effect {
     /// lets them through only when the app is idle, so they never delay
     /// what the user is doing or push it into Spotify's rate limit.
     pub fn is_background(&self) -> bool {
-        matches!(self, Self::FetchPlaylistLengths { .. } | Self::UpdateTracks { .. })
+        matches!(self, Self::FetchPlaylistLengths { .. } | Self::UpdateTracks { .. } | Self::ReadLiked { .. })
     }
 
     /// For "Couldn't …" when it fails.
@@ -140,7 +143,7 @@ impl Effect {
             Self::RecheckPlaylists | Self::RecheckList { .. } => "check for changes",
             Self::FetchArtists { .. } => "load your artists",
             Self::FetchAlbums { .. } => "load your albums",
-            Self::FetchTracks { .. } | Self::UpdateTracks { .. } => "load the songs",
+            Self::FetchTracks { .. } | Self::UpdateTracks { .. } | Self::ReadLiked { .. } => "load the songs",
             Self::FetchReleases { .. } => "load the releases",
             Self::Search { .. } => "search",
             Self::CreatePlaylist { .. } => "create the playlist",
@@ -231,6 +234,10 @@ pub enum Effect {
     UpdateTracks {
         context: Uri,
         offset: u32,
+    },
+    /// The top of Liked Songs, `songs` having changed elsewhere. Background work.
+    ReadLiked {
+        songs: Vec<Uri>,
     },
     /// Followed artists page by cursor: the last loaded artist's uri.
     FetchArtists {

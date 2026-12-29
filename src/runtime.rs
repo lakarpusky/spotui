@@ -238,7 +238,7 @@ impl Runtime {
         let tx = self.tx.clone();
         let gate = self.gate.clone();
         let background = match &effect {
-            Effect::UpdateTracks { .. } => Some(UPDATE),
+            Effect::UpdateTracks { .. } | Effect::ReadLiked { .. } => Some(UPDATE),
             other => other.is_background().then_some(LENGTHS),
         };
 
@@ -328,6 +328,7 @@ async fn dispatch(effect: &Effect, api: &Arc<dyn SpotifyApi>, player: &Arc<dyn P
         FetchPlaylists { offset } => result(api.playlists(*offset, PAGE, false).await, Action::LoadedPlaylists),
         RecheckList { uri } => result(api.playlist_now(uri).await, |now| Action::RecheckedList(uri.clone(), now)),
         RecheckPlaylists => result(api.playlists(0, PAGE, true).await, Action::Rechecked),
+        ReadLiked { songs } => result(api.liked_now(songs).await, |now| Action::LikedNow(Box::new(now))),
         FetchArtists { after } => result(api.artists(after.as_ref(), PAGE).await, Action::LoadedArtists),
         FetchAlbums { offset } => result(api.albums(*offset, PAGE).await, Action::LoadedAlbums),
         FetchTracks { context, offset } => {
@@ -368,7 +369,8 @@ async fn dispatch(effect: &Effect, api: &Arc<dyn SpotifyApi>, player: &Arc<dyn P
             use crate::app::action::Edit::*;
             let uri = edit.uri().to_string();
             let done = match edit {
-                Like(_) | Save(_) | Follow(_) => api.save_to_library(&uri).await,
+                Like(track) => api.like(track).await,
+                Save(_) | Follow(_) => api.save_to_library(&uri).await,
                 Unlike(_) | Unsave(_) | Unfollow(_) | Remove(_) => api.remove_from_library(&uri).await,
                 TakeOut { playlist, .. } => api.remove_from_playlist(&playlist.uri, &uri).await,
                 Add { playlist, .. } => match api.playlist_has(&playlist.uri, &uri).await {

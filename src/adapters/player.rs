@@ -8,8 +8,11 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
+use futures_util::stream::select_all;
+use futures_util::StreamExt;
 use librespot::core::authentication::Credentials;
 use librespot::core::config::SessionConfig;
+use librespot::core::dealer::protocol::PayloadValue;
 use librespot::core::error::ErrorKind;
 use librespot::core::session::Session;
 use librespot::core::spotify_id::SpotifyId;
@@ -28,6 +31,7 @@ use crate::app::settings::Settings;
 use crate::app::Action;
 
 use super::browser::{self, Login};
+use super::pushed;
 use super::vault::Vault;
 
 /// librespot's keymaster id — the only client Spotify's access point accepts for
@@ -118,6 +122,7 @@ impl Controller {
         self.vault.save_streaming(reusable_login(&session));
         self.needs_login.store(false, Relaxed);
         self.gave_up.store(false, Relaxed);
+        listen_for_changes(session.clone(), self.tx.clone());
         self.player.set_session(session.clone());
         if let Ok(mut current) = self.session.lock() {
             *current = session;
@@ -186,6 +191,40 @@ async fn connect(credentials: Credentials) -> Result<Session, librespot::core::E
     }
 }
 
+/// What Spotify pushes when the library changes elsewhere, over the streaming
+/// connection: no Web API call. Unofficial, like streaming itself.
+fn listen_for_changes(session: Session, tx: UnboundedSender<Action>) {
+    const PUSHED: [&str; 2] = ["hm://collection/collection/", "hm://playlist/v2/"];
+    tokio::spawn(async move {
+        let dealer = session.dealer();
+        // Subscribed before the start, so nothing is missed.
+        let subscribed: Result<Vec<_>, _> = PUSHED.iter().map(|uri| dealer.add_listen_for(*uri)).collect();
+        let started = match subscribed {
+            Ok(streams) => dealer.start().await.map(|()| select_all(streams)),
+            Err(e) => Err(e),
+        };
+        let mut pushed = match started {
+            Ok(pushed) => pushed,
+            Err(e) => return tracing::warn!(%e, "no push channel"),
+        };
+        while let Some(message) = pushed.next().await {
+            let PayloadValue::Raw(payload) = message.payload else { continue };
+            if message.uri.starts_with("hm://collection/") {
+                let songs = pushed::songs(&payload);
+                if !songs.is_empty() {
+                    let _ = tx.send(Action::LikedElsewhere(songs));
+                }
+            } else if message.uri.starts_with("hm://playlist/v2/playlist/")
+                || message.uri.starts_with("hm://playlist/v2/user/")
+            {
+                // Not acted on until one of the user's own has been seen.
+                let hex: String = payload.iter().map(|b| format!("{b:02x}")).collect();
+                tracing::info!(uri = %message.uri, %hex, "playlist push");
+            }
+        }
+    });
+}
+
 /// librespot would only panic later, on its player thread.
 pub fn check_sound() -> Result<()> {
     use cpal::traits::{DeviceTrait, HostTrait};
@@ -221,6 +260,7 @@ pub async fn start(
         None => connect(Credentials::with_access_token(keymaster_login().await?)).await.map_err(failed)?,
     };
     vault.save_streaming(reusable_login(&session));
+    listen_for_changes(session.clone(), tx.clone());
 
     let backend = audio_backend::find(None).ok_or_else(|| anyhow!("no audio backend"))?;
     let mixer_fn = mixer::find(None).ok_or_else(|| anyhow!("no mixer"))?;

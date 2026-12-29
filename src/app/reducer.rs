@@ -18,12 +18,12 @@ use super::filter;
 use super::filter::{plain, shows, Sort, SortBy};
 use super::lookup::{self, Added, Listed, Lookup, Request};
 use super::model::{self, Connection, Loadable, RepeatMode, SearchResults, Track, Uri};
-use super::ports::{LengthPage, Page};
+use super::ports::{LengthPage, LikedNow, Page, LENGTH_MAX_TRACKS};
 use super::session::Session;
 use super::settings::{Row, SettingsPage, ViewMode};
 use super::state::{
-    step, AppState, ArtistPage, Background, CachedTracks, Deck, LibraryMode, Overlay, Paged, Pane, Recheck, Typing,
-    Update, View, WebLogin,
+    step, AppState, ArtistPage, Background, CachedTracks, Deck, LibraryMode, LikedReading, Overlay, Paged, Pane,
+    Recheck, Typing, Update, View, WebLogin,
 };
 use background::*;
 use commands::*;
@@ -70,9 +70,6 @@ const ERROR_TTL: Duration = Duration::from_secs(8);
 /// Rows either side of the cursor that background work looks at: about a
 /// screenful, never the whole list.
 const BACKGROUND_WINDOW: usize = 25;
-
-/// Longer playlists show their track count only: summing them costs too many calls.
-const LENGTH_MAX_TRACKS: u32 = 2000;
 
 /// Artist pages kept for instant revisits.
 const ARTIST_PAGES_CAP: usize = 16;
@@ -324,6 +321,8 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         Rechecked(p) => rechecked(state, p),
         RecheckedList(uri, now) => rechecked_list(state, uri, now),
         UpdatedTracks(uri, p) => updated_page(state, uri, p),
+        LikedElsewhere(songs) => liked_elsewhere(state, songs),
+        LikedNow(now) => liked_now(state, *now),
         LoadedPlaylistLengths { uri, offset, page } => playlist_length_page(state, uri, offset, page),
         LoadedArtists(p) => {
             state.artists.absorb(p);
@@ -575,6 +574,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
                 }
             }
             fx.extend(next_update(state));
+            fx.extend(read_liked(state));
             fx.extend(next_background(state));
             fx
         }
@@ -712,6 +712,11 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
                     }
                 }
             }
+        }
+        Effect::ReadLiked { .. } => state.liked_reading = None,
+        Effect::Edit(Edit::Like(track) | Edit::Unlike(track)) => {
+            state.own_likes.remove(&track.uri);
+            state.changing = false;
         }
         Effect::Edit(_) | Effect::CreatePlaylist { .. } | Effect::ReadAdded(_) => state.changing = false,
         Effect::Login => state.web_login = WebLogin::Expired,
