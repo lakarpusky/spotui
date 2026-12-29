@@ -166,7 +166,8 @@ for a second `Enter`.
 | `:col:time` | show / hide the time column |
 | `:sort:<column>` | by title, album, artist or time; artist page: title or year |
 
-Repeat a sort to reverse it, or add `:asc` / `:desc`. `:sort` alone resets.
+Repeat a sort to reverse it, or add `:asc` / `:desc`. `:sort` alone resets. A long
+list sorts what's loaded so far; the rest joins the order as you scroll.
 
 ### Filter
 

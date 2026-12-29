@@ -178,15 +178,10 @@ impl<'a, T: Named> Rows<'a, T> {
     pub fn matching(&self, filter: &str) -> Vec<usize> {
         let items = &self.list.items;
         let mut hits: Vec<usize> = (0..items.len()).filter(|&i| shows(&items[i], filter)).collect();
-        if let Some(sort) = self.sorted() {
+        if let Some(sort) = self.sort {
             hits.sort_by(|&a, &b| sort.order(&items[a], &items[b]));
         }
         hits
-    }
-
-    /// The order in force: a list is sorted only once all of it is here.
-    pub fn sorted(&self) -> Option<Sort> {
-        self.sort.filter(|_| !self.list.has_more())
     }
 
     /// The item under the cursor, if the filter shows it.
@@ -197,7 +192,7 @@ impl<'a, T: Named> Rows<'a, T> {
     /// Where the cursor goes, moved by `delta` among what shows.
     pub fn moved(&self, filter: &str, delta: i32) -> usize {
         let wrap = !self.list.has_more();
-        if filter.is_empty() && self.sorted().is_none() {
+        if filter.is_empty() && self.sort.is_none() {
             return step(self.selected, self.list.items.len(), delta, wrap);
         }
         let hits = self.matching(filter);
@@ -207,13 +202,12 @@ impl<'a, T: Named> Rows<'a, T> {
         }
     }
 
-    /// Filtered, more is read only from the last match, or with none yet.
+    /// Near the end of what shows. Filtered, more is read only from the last
+    /// match, or with none yet.
     pub fn wants_more_matching(&self, filter: &str, margin: usize) -> bool {
-        let at_end = if filter.is_empty() {
-            self.selected + margin >= self.list.items.len()
-        } else {
-            self.matching(filter).last().is_none_or(|&i| self.selected >= i)
-        };
+        let shown = self.matching(filter);
+        let margin = if filter.is_empty() { margin } else { 1 };
+        let at_end = shown.iter().position(|&i| i == self.selected).is_none_or(|at| at + margin >= shown.len());
         self.list.has_more() && !self.list.loading && at_end
     }
 }
@@ -221,10 +215,6 @@ impl<'a, T: Named> Rows<'a, T> {
 impl<T: Named> Paged<T> {
     pub fn matching(&self, filter: &str) -> Vec<usize> {
         self.rows().matching(filter)
-    }
-
-    pub fn sorted(&self) -> Option<Sort> {
-        self.rows().sorted()
     }
 
     pub fn picked(&self, filter: &str) -> Option<&T> {

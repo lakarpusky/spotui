@@ -148,9 +148,7 @@ pub(in crate::app) fn shown(state: &App) -> Shown {
         Some((_, song, at)) => (Some(song.clone()), *at),
         None => (state.songs().items.get(cursor.selected).map(|t| t.uri.clone()), cursor.selected),
     };
-    // A sort still reading the list is dropped, as on leaving it.
-    let sort = cursor.sort.filter(|_| !state.songs().has_more());
-    Shown::List { uri, song, at, name_filter: state.nav.list_filter().to_string(), sort }
+    Shown::List { uri, song, at, name_filter: state.nav.list_filter().to_string(), sort: cursor.sort }
 }
 
 pub(in crate::app) fn artist_view(state: &App, uri: &str) -> Option<ArtistView> {
@@ -159,13 +157,12 @@ pub(in crate::app) fn artist_view(state: &App, uri: &str) -> Option<ArtistView> 
         _ => state.nav.pages.get(uri)?,
     };
     let (filter, at) = state.pending.artists.get(uri).copied().unwrap_or((page.filter, page.selected));
-    let complete = page.with(state.store.discography(&page.uri)).fully_loaded();
     Some(ArtistView {
         uri: page.uri.clone(),
         name: page.name.clone(),
         filter,
         name_filter: page.name_filter.clone(),
-        sort: page.sort.filter(|_| complete),
+        sort: page.sort,
         at,
     })
 }
@@ -272,8 +269,7 @@ pub(in crate::app) fn waiting_list(state: &mut App) -> Vec<Effect> {
 /// Put the track list's cursor back on its song, once the list is as it shows.
 pub(in crate::app) fn song_back(state: &mut App) {
     let Some((list, song, at)) = &state.pending.song else { return };
-    let sorting = state.track_cursor().sort.is_some() && state.songs().has_more();
-    if state.nav.list() != Some(list.as_str()) || sorting {
+    if state.nav.list() != Some(list.as_str()) {
         return;
     }
     let items = &state.songs().items;

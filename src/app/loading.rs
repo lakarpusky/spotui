@@ -109,17 +109,6 @@ pub(in crate::app) fn more_releases(state: &mut App) -> Vec<Effect> {
     next_releases(state)
 }
 
-/// A sort needs every release the filters leave room for: the next page of them,
-/// one at a time.
-pub(in crate::app) fn read_to_sort(state: &mut App) -> Vec<Effect> {
-    let Screen::Artist(page) = &state.nav.screen else { return vec![] };
-    let page = page.with(state.store.discography(&page.uri));
-    if page.sort.is_none() || page.fully_loaded() || page.shown().is_none_or(|list| list.loading) {
-        return vec![];
-    }
-    next_releases(state)
-}
-
 pub(in crate::app) fn load_releases(state: &mut App) -> Vec<Effect> {
     let Screen::Artist(page) = &state.nav.screen else { return vec![] };
     sync::load_releases(&mut state.store, &page.uri, page.filter)

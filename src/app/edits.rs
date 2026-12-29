@@ -248,7 +248,7 @@ pub(in crate::app) fn add_end<T>(list: &mut Paged<T>, item: T) {
 /// to the next one the filter shows, or the last.
 pub(in crate::app) fn drop_items<T: filter::Named>(list: &mut Paged<T>, filter: &str, is: impl Fn(&T) -> bool) -> i32 {
     // Sorted, the row shown next isn't the next item: find it before dropping.
-    let next_shown = list.sorted().and_then(|_| {
+    let next_shown = list.sort.and_then(|_| {
         let hits = list.matching(filter);
         let (before, after) = hits.split_at(hits.iter().position(|&i| i == list.selected)?);
         let kept = |i: &&usize| !is(&list.items[**i]);

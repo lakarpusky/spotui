@@ -7,7 +7,6 @@ use crate::app::model::LibraryMode;
 use crate::app::model::{Loadable, SearchResults, Track, Uri};
 use crate::app::nav::{ArtistPage, Overlay, Pane, Screen, TrackScreen, Under};
 use crate::app::playback::{play_album, play_from_view, unavailable};
-use crate::app::replies::drop_cut_sort;
 use crate::app::search::send_search;
 use crate::app::settings::Row;
 use crate::app::store::{step, Cursor, Discography, Listing};
@@ -127,7 +126,6 @@ pub(in crate::app) fn back_to_list(state: &mut App, uri: Uri) -> Vec<Effect> {
         return open_list(state, uri);
     }
     park_view(state);
-    drop_cut_sort(state, &uri);
     state.store.show(&uri);
     let check = check_saved(&mut state.sync, &state.store, &uri);
     state.nav.show_list(uri);
@@ -253,7 +251,7 @@ pub(in crate::app) fn close_settings(state: &mut App) -> Vec<Effect> {
 
 /// Leave the current screen. An artist page goes back into the cache.
 pub(in crate::app) fn park_view(state: &mut App) {
-    let mut page = match std::mem::take(&mut state.nav.screen) {
+    let page = match std::mem::take(&mut state.nav.screen) {
         Screen::Artist(page) => page,
         Screen::Settings { under, .. } => {
             if let Under::List(list) = under {
@@ -266,10 +264,6 @@ pub(in crate::app) fn park_view(state: &mut App) {
             return;
         }
     };
-    // A sort cut short by leaving is dropped, not taken up again unasked.
-    if page.sort.is_some() && !page.with(state.store.discography(&page.uri)).fully_loaded() {
-        page.sort = None;
-    }
     if state.nav.pages.len() >= ARTIST_PAGES_CAP && !state.nav.pages.contains_key(&page.uri) {
         // Never a page Esc or `g` leads back to.
         let kept = |u: &Uri| state.nav.back.contains(u) || state.player.back.contains(u);
@@ -388,7 +382,6 @@ pub(in crate::app) fn go_to_playing(state: &mut App) -> Vec<Effect> {
         let read = state.player.queue.next_offset();
         let right = |l: &Listing<Track>| l.next_offset() >= read || l.items.iter().any(is_playing);
         if ctx != "spotui:search" && state.store.held(&ctx).is_some_and(right) {
-            drop_cut_sort(state, &ctx);
             state.store.show(&ctx);
         } else {
             state.store.put(&ctx, state.player.queue.copy());

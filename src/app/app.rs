@@ -558,10 +558,6 @@ fn request_failed(state: &mut App, effect: &Effect) {
                 if let Some(list) = state.songs_mut() {
                     list.load_failed();
                 }
-                // Read for a sort: don't go on asking.
-                if state.songs().has_more() {
-                    state.sort_songs_by(None);
-                }
                 state.nav.set_finding(None);
             } else if let Some(list) = state.store.get_mut(context).filter(|l| l.next_offset() == *offset) {
                 list.load_failed();
@@ -576,12 +572,8 @@ fn request_failed(state: &mut App, effect: &Effect) {
             state.player.pending_album.take_if(|(uri, _)| uri == context);
         }
         Effect::FetchReleases { uri, group, .. } => {
-            if let Some((page, data)) = artist_page_mut(state, uri) {
+            if let Some((_, data)) = artist_page_mut(state, uri) {
                 data.stop_loading(*group);
-                // Read for a sort: don't go on asking.
-                if !data.fully_loaded(page.filter) {
-                    page.sort = None;
-                }
             }
         }
         Effect::Search { query: q, cat, .. } => {

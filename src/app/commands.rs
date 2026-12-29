@@ -4,7 +4,7 @@ use crate::app::action::{Added, Edit, Listed, Lookup};
 use crate::app::app::{event, fail, quit, set_error, set_notice, WebLogin};
 use crate::app::edits::{already_in, edit_icon, settled};
 use crate::app::filter::{plain, Command, Named, ReleaseFilter, Sort, SortBy};
-use crate::app::loading::{load_releases, read_to_sort, reload_list, request_more_tracks, rest_then_page};
+use crate::app::loading::{load_releases, reload_list, rest_then_page};
 use crate::app::model::LibraryMode;
 use crate::app::model::{Album, Artist, Playlist, SearchCategory, Track, Uri, LIKED_URI};
 use crate::app::nav::{Overlay, Pane, Screen, Typing};
@@ -920,8 +920,8 @@ pub(in crate::app) fn toggle_column(state: &mut App, row: Row) -> Vec<Effect> {
 /// `:sort:title|album|artist|time` on a track list, `:sort:title|year` on an
 /// artist page. `:asc` or `:desc` sets the direction; without, the same column
 /// again turns it around. `:sort` alone gives the usual order back. The cursor
-/// goes to the top. What's only partly here is read to its end first, and shows
-/// sorted once it is.
+/// goes to the top. 0 calls: it orders what's loaded, and what scrolling reads
+/// later joins the order.
 pub(in crate::app) fn sort_view(state: &mut App, words: Option<(SortBy, Option<bool>)>) -> Vec<Effect> {
     let now = match &state.nav.screen {
         Screen::Artist(page) => page.sort,
@@ -1021,9 +1021,7 @@ pub(in crate::app) fn set_release(state: &mut App, filter: ReleaseFilter) -> Vec
     }
     page.filter = filter;
     page.selected = 0;
-    let mut fx = load_releases(state);
-    fx.extend(read_to_sort(state));
-    fx
+    load_releases(state)
 }
 
 /// The focused panel's list by name. No call: more is read only when ↓ asks
@@ -1058,17 +1056,12 @@ pub(in crate::app) fn sortable(state: &App) -> bool {
         .is_some_and(|c| c == model::LIKED_URI || c.starts_with("spotify:playlist:") || c.starts_with("spotify:album:"))
 }
 
-/// 1 call per 50 songs not on disk.
 pub(in crate::app) fn sort_songs(state: &mut App, sort: Option<Sort>) -> Vec<Effect> {
     if state.track_cursor().sort == sort {
         return vec![];
     }
     state.sort_songs_by(sort);
     to_top(state);
-    if sort.is_some() && (state.songs().has_more() || state.songs().loading) {
-        set_notice(state, "\u{21bb}", "Reading the rest of the list to sort it.".into());
-        return request_more_tracks(state);
-    }
     vec![]
 }
 
@@ -1077,7 +1070,6 @@ pub(in crate::app) fn to_top(state: &mut App) {
     state.select_song(first.unwrap_or(0));
 }
 
-/// 1 call per 10 releases still missing of what the type filter shows.
 pub(in crate::app) fn sort_releases(state: &mut App, sort: Option<Sort>) -> Vec<Effect> {
     let Screen::Artist(page) = &mut state.nav.screen else { return vec![] };
     if page.sort == sort {
@@ -1085,9 +1077,5 @@ pub(in crate::app) fn sort_releases(state: &mut App, sort: Option<Sort>) -> Vec<
     }
     page.sort = sort;
     page.selected = 0;
-    if sort.is_some() && !page.with(state.store.discography(&page.uri)).fully_loaded() {
-        set_notice(state, "\u{21bb}", "Reading the rest of the releases to sort them.".into());
-        return read_to_sort(state);
-    }
     vec![]
 }

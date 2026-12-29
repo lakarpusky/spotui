@@ -242,8 +242,7 @@ impl<'a> ArtistShown<'a> {
     }
 
     /// Indexes into `shown()` in display order: albums, singles & EPs,
-    /// compilations; filtered, only what the filter keeps. Sorted, once all of
-    /// that is here.
+    /// compilations; filtered, only what the filter keeps; then `:sort`.
     pub fn choices(&self) -> Vec<usize> {
         let Some(list) = self.shown() else { return vec![] };
         let keeps = |r: &Release| self.filter.keeps(r) && shows(r, &self.name_filter);
@@ -252,7 +251,7 @@ impl<'a> ArtistShown<'a> {
             let rank = |k: ReleaseKind| ReleaseKind::ORDER.iter().position(|o| *o == k);
             idx.sort_by_key(|&i| rank(list.items[i].kind));
         }
-        if let Some(sort) = self.sort.filter(|_| self.fully_loaded()) {
+        if let Some(sort) = self.sort {
             idx.sort_by(|&a, &b| sort.order(&list.items[a], &list.items[b]));
         }
         idx

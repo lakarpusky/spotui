@@ -221,7 +221,7 @@ impl Player {
         self.back = back;
         self.name = name;
         self.context = Some(context);
-        self.play_order = list.sorted().map_or_else(Vec::new, |_| list.matching(""));
+        self.play_order = list.sort.map_or_else(Vec::new, |_| list.matching(""));
         self.queue = list;
         if self.shuffle {
             self.rebuild_shuffle();
@@ -315,6 +315,16 @@ impl Player {
             let at = self.shuffle_cursor + 1 + self.rng.usize(..ahead);
             self.shuffle_order.insert(at, i);
         }
+    }
+
+    /// Tracks from `from` on joined a queue started sorted: they're ordered in
+    /// with the songs still to come.
+    pub fn extend_order(&mut self, from: usize) {
+        let Some(sort) = self.queue.sort.filter(|_| !self.play_order.is_empty()) else { return };
+        let ahead = self.play_order.iter().position(|&i| i == self.queue.selected).map_or(0, |at| at + 1);
+        self.play_order.extend(from..self.queue.items.len());
+        let items = &self.queue.items;
+        self.play_order[ahead..].sort_by(|&a, &b| sort.order(&items[a], &items[b]));
     }
 
     /// Repeat-all starts the list over after its last song, once all of it is here.

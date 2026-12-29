@@ -81,9 +81,8 @@ pub(in crate::app) fn unavailable(t: &Track) -> String {
 
 /// Play the list on screen from its cursor: it becomes the play queue.
 pub(in crate::app) fn play_from_view(state: &mut App, context: Uri) -> Vec<Effect> {
-    // Only an order on screen is played: not one still waiting for the list.
     let rows = state.rows();
-    let list = Paged { list: rows.list.copy(), selected: rows.selected, sort: rows.sorted() };
+    let list = Paged { list: rows.list.copy(), selected: rows.selected, sort: rows.sort };
     let back = state.nav.back.clone();
     play_list(state, context, list, back)
 }

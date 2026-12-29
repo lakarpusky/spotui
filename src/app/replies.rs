@@ -3,7 +3,7 @@
 use crate::app::app::{fail, set_error, set_notice};
 use crate::app::commands::to_top;
 use crate::app::edits::onto_shown;
-use crate::app::loading::{load_releases, read_to_sort, request_more_tracks, start_update};
+use crate::app::loading::{load_releases, start_update};
 use crate::app::model::LibraryMode;
 use crate::app::model::{Album, Artist, Playlist, Release, ReleaseKind, Track, Uri};
 use crate::app::nav::{ArtistPage, Screen};
@@ -49,18 +49,21 @@ pub(in crate::app) fn releases_loaded(
     releases: Page<Release>,
 ) -> Vec<Effect> {
     let first = releases.offset == 0;
-    let brought = !releases.items.is_empty();
     // The last session's filter and cursor.
     let left = if first && group.is_none() { state.pending.artists.remove(&uri) } else { None };
     if let Some((page, data)) = artist_page_mut(state, &uri) {
-        let partial = !data.fully_loaded(page.filter);
+        // Sorted, new releases can land above the cursor: it stays on its card.
+        let on = page.sort.and_then(|_| {
+            let shown = page.with(data);
+            let at = *shown.choices().get(page.selected)?;
+            Some(shown.shown()?.items[at].uri.clone())
+        });
         data.add_releases(group, releases);
+        if let Some(on) = on {
+            page.select(data, &on);
+        }
         if let Some((filter, at)) = left {
             (page.filter, page.selected) = (filter, at);
-        }
-        // Sorted now that all of it is here: from the top.
-        if page.sort.is_some() && partial && data.fully_loaded(page.filter) {
-            page.selected = 0;
         }
         // The library row's release count comes free with the page.
         if group.is_none() {
@@ -74,18 +77,7 @@ pub(in crate::app) fn releases_loaded(
     if first && group.is_none() && matches!(&state.nav.screen, Screen::Artist(p) if p.uri == uri && unread(p)) {
         return load_releases(state);
     }
-    // A sort reads on to the end, unless a page brought nothing.
-    match &mut state.nav.screen {
-        Screen::Artist(page) if page.uri == uri && !brought => {
-            let shown = page.with(state.store.discography(&page.uri));
-            if shown.source() == group && !shown.fully_loaded() {
-                page.sort = None;
-            }
-            vec![]
-        }
-        Screen::Artist(page) if page.uri == uri => read_to_sort(state),
-        _ => vec![],
-    }
+    vec![]
 }
 
 /// A page of a track list asked for.
@@ -125,12 +117,13 @@ pub(in crate::app) fn tracks_loaded(state: &mut App, ctx: Uri, p: Page<Track>) -
     if for_queue {
         let before = state.player.queue.items.len();
         state.player.queue.absorb(p.clone());
+        state.player.extend_order(before);
         if state.player.shuffle {
             state.player.extend_shuffle(before);
         }
         state.player.upcoming = state.player.next_songs(10);
     }
-    let brought = p.items.len() + p.skipped as usize > 0;
+    let first = p.offset == 0;
     // The list held takes it too when only the queue asked, so `g` reads on.
     if continues {
         state.store.absorb(&ctx, p);
@@ -142,15 +135,9 @@ pub(in crate::app) fn tracks_loaded(state: &mut App, ctx: Uri, p: Page<Track>) -
         state.last_error = None;
     }
     let mut fx = if for_view { find_song(state) } else { vec![] };
-    // A sort needs the whole list: read on, unless a page brought nothing.
-    if for_view && state.track_cursor().sort.is_some() {
-        if !state.songs().has_more() {
-            to_top(state); // sorted now that all of it is here
-        } else if brought {
-            fx.extend(request_more_tracks(state));
-        } else {
-            state.sort_songs_by(None);
-        }
+    // Sorted before any song was here: start at the top of the order.
+    if for_view && first && state.track_cursor().sort.is_some() && state.track_cursor().selected == 0 {
+        to_top(state);
     }
     if for_view {
         song_back(state);
@@ -400,15 +387,6 @@ pub(in crate::app) fn update_playlists(state: &mut App, page: Page<model::Playli
     let filter = state.nav.lib_filters[LibraryMode::Playlists.index()].clone();
     state.edit_playlists(|l| onto_shown(l, &filter));
     changed
-}
-
-/// A sort cut short by leaving is dropped, not taken up again unasked.
-pub(in crate::app) fn drop_cut_sort(state: &mut App, uri: &str) {
-    if state.store.get(uri).is_some_and(Listing::has_more) {
-        if let Some(cursor) = state.nav.cursors.get_mut(uri) {
-            cursor.sort = None;
-        }
-    }
 }
 
 /// The page at `offset` was on its way when its list was edited: ask for it
