@@ -715,6 +715,12 @@ impl SpotifyApi for LiveApi {
         if let (Some(snap), Ok(mut snaps)) = (made.snapshot_id.clone(), self.snapshots.lock()) {
             snaps.insert(made.id.clone(), snap);
         }
+        // Known to be empty: opening it, or adding to it, has nothing to read.
+        if made.snapshot_id.is_some() {
+            let path = format!("/playlists/{}/items", made.id);
+            let empty = json!({ "items": [], "total": 0 });
+            self.auth.store(&path, &tracks_query(0, PAGE), list_fresh(&made.snapshot_id), &empty);
+        }
         Ok(Playlist {
             uri: format!("spotify:playlist:{}", made.id).into(),
             name: name.into(),
