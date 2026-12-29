@@ -86,7 +86,7 @@ fn run() -> Result<()> {
     let _left = LeftMain;
     init_tracing();
     // Until the process ends.
-    let _only_one = adapters::storage::paths::lock(&adapters::storage::paths::config_dir()?)?;
+    let _only_one = adapters::storage::lock(&adapters::storage::config_dir()?)?;
     install_panic_hook();
     // Again only when the kept login turns out refused (`Action::SavedLoginRefused`).
     loop {
@@ -97,12 +97,12 @@ fn run() -> Result<()> {
         // Build the backend before touching the terminal, so any browser login
         // prompt isn't hidden behind the alternate screen.
         let gate = Arc::new(adapters::web::gate::RateGate::new());
-        let settings = adapters::storage::settings::load(&adapters::storage::settings::path()?);
+        let settings = adapters::storage::load_settings(&adapters::storage::settings_path()?);
         let (api, player, vault, connection) = tokio.block_on(build_backend(tx.clone(), gate.clone(), &settings))?;
         // After the login: another account's is deleted there.
         let last = {
             let _t = timing::start("session load");
-            adapters::storage::session::load(&adapters::storage::session::path()?)
+            adapters::storage::load_session(&adapters::storage::session_path()?)
         };
 
         let mut terminal = {
@@ -137,15 +137,15 @@ fn run() -> Result<()> {
 /// `--logout`: the way out when spotui can't stay up long enough for `:logout`.
 fn log_out_without_starting() -> Result<()> {
     init_tracing();
-    let dir = adapters::storage::paths::config_dir()?;
+    let dir = adapters::storage::config_dir()?;
     // A running spotui would write its login back.
-    let _only_one = adapters::storage::paths::lock(&dir)?;
+    let _only_one = adapters::storage::lock(&dir)?;
     log_out(&Vault::open(adapters::storage::vault::system_entry().ok(), &dir))
 }
 
 /// `:logout`, once every task has ended, so none writes a login back.
 fn log_out(vault: &Vault) -> Result<()> {
-    let dir = adapters::storage::paths::config_dir()?;
+    let dir = adapters::storage::config_dir()?;
     // Not `println!`: it panics when the window is gone.
     let _ = writeln!(stdout(), "Logging out of Spotify…");
     vault.forget(&dir).map_err(|left| {
@@ -166,7 +166,7 @@ const LOG_MAX: u64 = 1024 * 1024;
 /// Logs go to `~/.config/spotui/spotui.log`, never stderr: anything printed to
 /// the terminal paints over the TUI. No log file means no logging.
 fn init_tracing() {
-    let Ok(dir) = adapters::storage::paths::config_dir() else { return };
+    let Ok(dir) = adapters::storage::config_dir() else { return };
     let log = dir.join("spotui.log");
     if std::fs::metadata(&log).is_ok_and(|m| m.len() > LOG_MAX) {
         let _ = std::fs::rename(&log, dir.join("spotui.old.log"));
@@ -189,7 +189,7 @@ async fn build_backend(
     gate: Arc<adapters::web::gate::RateGate>,
     settings: &Settings,
 ) -> Result<Backend> {
-    use adapters::storage::paths;
+    use adapters::storage;
     use adapters::storage::vault;
     use adapters::web::endpoints::LiveApi;
     use adapters::{login, stream};
@@ -205,7 +205,7 @@ async fn build_backend(
         None => Ok(()),
     };
 
-    let dir = paths::config_dir()?;
+    let dir = storage::config_dir()?;
     // No keychain: log in at each start.
     let vault = {
         let _t = timing::start("keychain");

@@ -1,4 +1,3 @@
-pub mod background;
 pub mod covers;
 pub mod keymap;
 #[cfg(test)]

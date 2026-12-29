@@ -1,7 +1,7 @@
 //! The Web API's OAuth login, under the user's own app id (its own rate quota);
 //! streaming logs in apart, in `stream.rs`.
 
-use crate::adapters::storage::paths::config_dir;
+use crate::adapters::storage::config_dir;
 use crate::adapters::storage::vault::Vault;
 use crate::adapters::web::gate::RateGate;
 use crate::adapters::web::http::*;

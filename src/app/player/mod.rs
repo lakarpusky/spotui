@@ -5,7 +5,6 @@ use crate::app::model::{RepeatMode, Track, Uri};
 use crate::app::store::Paged;
 use std::time::{Duration, Instant};
 
-mod queue;
 pub mod transport;
 
 /// What the player is doing with the current song. Only a loaded one can be

@@ -2,7 +2,7 @@
 //! it. Playback is librespot's, in `stream.rs`.
 
 use crate::adapters::storage::cache::Fresh;
-use crate::adapters::storage::liked::LikedSongs;
+use crate::adapters::storage::cache::LikedSongs;
 use crate::adapters::web::gate::{BACKGROUND, UPDATE};
 use crate::adapters::web::http::{parse, WebAuth};
 use crate::adapters::web::wire::*;

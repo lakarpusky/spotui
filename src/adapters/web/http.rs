@@ -3,8 +3,8 @@
 
 use crate::adapters::login::*;
 use crate::adapters::storage::cache::{DiskCache, Fresh};
-use crate::adapters::storage::session;
 use crate::adapters::storage::vault::Vault;
+use crate::adapters::storage::SESSION_FILE;
 use crate::adapters::web::gate::{in_background, retrying, RateGate};
 use crate::app::ports::{PortError, PortResult};
 use crate::app::Action;
@@ -230,7 +230,7 @@ impl WebAuth {
             calls: Default::default(),
             gate,
             disk: DiskCache::open(&dir.join("cache")),
-            session_file: dir.join(session::FILE),
+            session_file: dir.join(SESSION_FILE),
             api_base: API_BASE.into(),
             token_url: TOKEN_URL.into(),
             server_retries: SERVER_RETRIES,

@@ -15,7 +15,7 @@ use ratatui::Terminal;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time;
 
-use crate::adapters::storage::{session, settings};
+use crate::adapters::storage::{save_session, save_settings, session_path, settings_path};
 use crate::adapters::web::endpoints::read_added;
 use crate::adapters::web::gate::{retrying, OnRetry, RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, ON_RETRY, UPDATE};
 use crate::app::model::{Connection, Uri};
@@ -26,7 +26,7 @@ use crate::app::settings::Settings;
 use crate::app::{bootstrap_effects, snapshot, update, Action, App, Effect, Intent};
 use crate::timing::{self, Tally, Timer};
 use crate::ui::covers::Covers;
-use crate::ui::{background, keymap, theme, view};
+use crate::ui::{keymap, theme, view};
 
 #[cfg(test)]
 mod tests;
@@ -115,7 +115,7 @@ impl Runtime {
         // Before the events: both read the terminal's answers themselves.
         {
             let _t = timing::start("terminal background query");
-            theme::use_light(background::is_light());
+            theme::use_light(theme::terminal_is_light());
         }
         {
             let _t = timing::start("terminal image support query");
@@ -222,7 +222,7 @@ impl Runtime {
             return Ok(());
         }
         // Only on leaving: the position changes all the time while playing.
-        if let Err(e) = session::path().and_then(|path| session::save(&path, &snapshot(&self.state))) {
+        if let Err(e) = session_path().and_then(|path| save_session(&path, &snapshot(&self.state))) {
             tracing::warn!(%e, "couldn't save where you were");
         }
         *logout = self.state.logout;
@@ -239,7 +239,7 @@ impl Runtime {
         if now == self.saved {
             return;
         }
-        if let Err(e) = settings::path().and_then(|path| settings::save(&path, &now)) {
+        if let Err(e) = settings_path().and_then(|path| save_settings(&path, &now)) {
             tracing::warn!(%e, "couldn't save the settings");
         }
         self.saved = now;
