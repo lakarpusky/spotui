@@ -57,8 +57,8 @@ spotui uses a Spotify app that you create. It's free and set up once.
    description.
 2. Add this redirect URI, exactly: `http://127.0.0.1:8889/login`.
 3. Pick **Web API** and save.
-4. Start spotui and paste the **Client ID** from the app's settings. It stays
-   hidden as you paste. The client secret isn't needed.
+4. Start spotui and paste the **Client ID** from the app's settings. The client
+   secret isn't needed.
 
 Using an account other than the app owner's? Add it under **User Management**
 first.

@@ -21,8 +21,7 @@ fn valid(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// `set` is `SPOTUI_CLIENT_ID`. `read` takes a line without showing it, `None`
-/// when there's no more.
+/// `set` is `SPOTUI_CLIENT_ID`. `read` takes a line, `None` when there's no more.
 pub fn find(
     dir: &Path,
     set: Option<String>,
@@ -42,14 +41,14 @@ pub fn ask(mut read: impl FnMut() -> io::Result<Option<String>>, out: &mut impl 
         "spotui needs your own Spotify app (free, set up once):\n\n\
          \x20 1. Create one at https://developer.spotify.com/dashboard, for the Web API.\n\
          \x20 2. Add this redirect URI, exactly: {WEB_REDIRECT}\n\
-         \x20 3. Paste its Client ID here (it stays hidden) and press Enter.\n\nClient ID: "
+         \x20 3. Paste its Client ID here and press Enter.\n\nClient ID: "
     )?;
     loop {
         out.flush()?;
         let line = read()?;
-        // Enter wasn't shown either.
-        writeln!(out)?;
         let Some(line) = line else {
+            // No Enter was typed, so the prompt's line is still open.
+            writeln!(out)?;
             return Err(anyhow!("No Client ID given. Start spotui again, or set SPOTUI_CLIENT_ID."));
         };
         let id = line.trim();

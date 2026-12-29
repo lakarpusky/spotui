@@ -4,17 +4,14 @@ mod gate;
 mod runtime;
 mod ui;
 
-use std::io::{stderr, stdin, stdout, IsTerminal, Stdout, Write};
+use std::io::{stderr, stdin, stdout, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::cursor::Show;
-use crossterm::event::{
-    self, Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
-};
+use crossterm::event::{KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement, EnterAlternateScreen, LeaveAlternateScreen,
@@ -186,7 +183,7 @@ async fn build_backend(
     let dir = paths::config_dir()?;
     let set = std::env::var("SPOTUI_CLIENT_ID").ok().filter(|id| !id.is_empty());
     let from_env = set.is_some();
-    let mut client = client_id::find(&dir, set, read_hidden, &mut stderr())?;
+    let mut client = client_id::find(&dir, set, read_line, &mut stderr())?;
 
     // No keychain: log in at each start.
     let entry = vault::system_entry().inspect_err(|e| tracing::warn!(%e, "no system keychain")).ok();
@@ -206,7 +203,7 @@ async fn build_backend(
                 };
                 let _ = writeln!(stderr(), "{said}\n");
                 // A saved one stays until a new one has logged in.
-                client = client_id::ask(read_hidden, &mut stderr())?;
+                client = client_id::ask(read_line, &mut stderr())?;
             }
             web => break web?,
         }
@@ -225,40 +222,10 @@ async fn build_backend(
     Ok((api, player, vault))
 }
 
-/// A line typed or pasted without being shown; `None` on Ctrl+C, Ctrl+D or the
-/// end of piped input.
-fn read_hidden() -> std::io::Result<Option<String>> {
-    if !stdin().is_terminal() {
-        let mut line = String::new();
-        return Ok((stdin().read_line(&mut line)? > 0).then_some(line));
-    }
-    // Raw mode is what stops the echo.
-    enable_raw_mode()?;
-    let line = typed_line();
-    disable_raw_mode()?;
-    line
-}
-
-fn typed_line() -> std::io::Result<Option<String>> {
+/// A line from the terminal; `None` at the end of the input.
+fn read_line() -> std::io::Result<Option<String>> {
     let mut line = String::new();
-    loop {
-        let Event::Key(key) = event::read()? else { continue };
-        if key.kind == KeyEventKind::Release {
-            continue;
-        }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
-            KeyCode::Enter => return Ok(Some(line)),
-            // A pasted line feed.
-            KeyCode::Char('j') if ctrl => return Ok(Some(line)),
-            KeyCode::Char('c' | 'd') if ctrl => return Ok(None),
-            KeyCode::Char(c) if !ctrl => line.push(c),
-            KeyCode::Backspace => {
-                line.pop();
-            }
-            _ => {}
-        }
-    }
+    Ok((stdin().read_line(&mut line)? > 0).then_some(line))
 }
 
 /// Set while the terminal is the TUI's.
