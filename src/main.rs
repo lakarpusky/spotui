@@ -7,7 +7,7 @@ mod util;
 
 use std::io::{stderr, stdin, stdout, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -273,7 +273,82 @@ static IN_TUI: AtomicBool = AtomicBool::new(false);
 /// Set once the terminal took the kitty keyboard protocol, so exit undoes it.
 static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
 
+/// Browser logins that have the terminal (librespot prints its link there), and
+/// whether the screen was given back since the last draw.
+struct Aside {
+    logins: u32,
+    returned: bool,
+}
+
+/// Held while drawing, so a login never prints into a frame.
+static ASIDE: Mutex<Aside> = Mutex::new(Aside { logins: 0, returned: false });
+
+fn aside() -> MutexGuard<'static, Aside> {
+    ASIDE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The terminal is a browser login's until this is dropped. Raw mode stays, so
+/// R and Ctrl-C still work.
+pub struct StepAside;
+
+pub fn step_aside() -> StepAside {
+    let mut aside = aside();
+    aside.logins += 1;
+    if aside.logins == 1 && IN_TUI.load(Ordering::SeqCst) {
+        leave_screen();
+    }
+    StepAside
+}
+
+impl Drop for StepAside {
+    fn drop(&mut self) {
+        let mut aside = aside();
+        aside.logins -= 1;
+        if aside.logins == 0 && IN_TUI.load(Ordering::SeqCst) {
+            let _ = enter_screen();
+            aside.returned = true;
+        }
+    }
+}
+
+pub fn is_aside() -> bool {
+    aside().logins > 0
+}
+
+/// Draws if something `changed` or the screen was just given back (`draw` is
+/// told, to paint it whole), and never while a login has the terminal.
+pub fn on_screen<T>(changed: bool, draw: impl FnOnce(bool) -> T) -> Option<T> {
+    let mut aside = aside();
+    if aside.logins > 0 || !(changed || aside.returned) {
+        return None;
+    }
+    Some(draw(std::mem::take(&mut aside.returned)))
+}
+
+fn enter_screen() -> std::io::Result<()> {
+    execute!(stdout(), EnterAlternateScreen)?;
+    if KEYBOARD_ENHANCED.load(Ordering::Relaxed) {
+        execute!(stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+    }
+    Ok(())
+}
+
+fn leave_screen() {
+    if KEYBOARD_ENHANCED.load(Ordering::Relaxed) {
+        let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
+    }
+    let _ = execute!(stdout(), LeaveAlternateScreen, Show);
+    // Not `println!`: it panics when the window is gone. Raw mode needs the `\r`.
+    let _ = write!(
+        stdout(),
+        "\r\nspotui is waiting for you to log in to Spotify in your browser.\r\n\
+         If you closed the page, R opens it again (30 s after the last R). Ctrl-C quits.\r\n\r\n"
+    );
+}
+
 fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
+    // A login may already be waiting, behind the first screen.
+    let waiting = aside();
     IN_TUI.store(true, Ordering::SeqCst);
     enable_raw_mode()?;
     let mut out = stdout();
@@ -286,7 +361,11 @@ fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
         KEYBOARD_ENHANCED.store(true, Ordering::Relaxed);
     }
     tracing::info!(enhanced, "kitty keyboard protocol");
-    Ok(Terminal::new(CrosstermBackend::new(out))?)
+    let terminal = Terminal::new(CrosstermBackend::new(out))?;
+    if waiting.logins > 0 {
+        leave_screen();
+    }
+    Ok(terminal)
 }
 
 /// Set once `main` is left, by return or panic. `exit` skips that.
@@ -321,6 +400,10 @@ fn restore_terminal() {
         return;
     }
     let _ = disable_raw_mode();
+    // Already on the normal screen. `try_lock`: a crash in a draw holds it.
+    if ASIDE.try_lock().is_ok_and(|aside| aside.logins > 0) {
+        return;
+    }
     if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
         let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     }

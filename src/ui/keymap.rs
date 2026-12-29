@@ -25,6 +25,16 @@ pub fn resolve(state: &App, key: KeyEvent) -> Option<Intent> {
     }
 }
 
+/// While a browser login has the terminal nothing of the app is seen: only R and
+/// Ctrl-C act.
+pub fn resolve_aside(key: KeyEvent) -> Option<Intent> {
+    if ctrl(key, 'c') {
+        return Some(Intent::Quit);
+    }
+    let held = key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
+    (key.code == KeyCode::Char('R') && !held).then_some(Intent::Reconnect)
+}
+
 fn pane_keys(state: &App, key: KeyEvent) -> Option<Intent> {
     use KeyCode::*;
     Some(match key.code {

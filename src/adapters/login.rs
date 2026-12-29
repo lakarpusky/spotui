@@ -267,6 +267,7 @@ pub enum BrowserLogin {
 
 /// Wait for the browser as long as it takes. `redirect` is `http://host:port/login`.
 pub async fn browser_log_in(client_id: &str, redirect: &str, scopes: &[&str]) -> Result<OAuthToken> {
+    let _aside = crate::step_aside();
     let client = OAuthClientBuilder::new(client_id, redirect, scopes.to_vec())
         .open_in_browser()
         .build()

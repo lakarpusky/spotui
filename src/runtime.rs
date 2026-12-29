@@ -120,7 +120,9 @@ impl Runtime {
 
         {
             let _t = timing::start("first draw");
-            terminal.draw(|f| view::draw(f, &self.state, &mut self.viewports))?;
+            if let Some(drawn) = crate::on_screen(true, |whole| self.draw(terminal, whole)) {
+                drawn?;
+            }
         }
         drop(startup);
         // The last draw's sizes changed the state, which isn't on screen yet.
@@ -140,7 +142,12 @@ impl Runtime {
                     waited += idle.elapsed();
                     match maybe_event {
                         Some(Ok(Event::Key(key))) => {
-                            if let Some(intent) = keymap::resolve(&self.state, key) {
+                            let intent = if crate::is_aside() {
+                                keymap::resolve_aside(key)
+                            } else {
+                                keymap::resolve(&self.state, key)
+                            };
+                            if let Some(intent) = intent {
                                 let gap = std::mem::take(&mut waited);
                                 // A held Backspace repeats faster than a hand types.
                                 let counts = !matches!(intent, Intent::CommandBackspace);
@@ -158,12 +165,6 @@ impl Runtime {
                 }
                 Some(action) = rx.recv() => {
                     waited += idle.elapsed();
-                    // A browser login prints its URL over the screen; repaint it all.
-                    if matches!(action, Action::Connection(_) | Action::LoggedIn | Action::PortFailed(Effect::Login, _)) {
-                        // A screen that can't be cleared can't be drawn: seen below.
-                        let _ = terminal.clear();
-                        self.viewports.covers.resend();
-                    }
                     self.apply(action).await;
                 }
                 _ = tick.tick() => {
@@ -180,26 +181,14 @@ impl Runtime {
             if self.state.should_quit {
                 break;
             }
-            if lost.is_none() && changed {
-                shown = self.state.clock();
-                let since = std::time::Instant::now();
-                let mut built = Duration::ZERO;
-                let drawn = terminal
-                    .draw(|f| {
-                        let since = std::time::Instant::now();
-                        view::draw(f, &self.state, &mut self.viewports);
-                        built = since.elapsed();
-                    })
-                    .map(drop);
-                let took = since.elapsed();
-                self.draws.add("draw", took);
-                // The rest of it is comparing with the last frame and writing it out.
-                if took >= timing::SLOW {
-                    timing::took("draw, of it building the frame", built);
+            if lost.is_none() {
+                if changed {
+                    shown = self.state.clock();
                 }
-                match drawn {
-                    Ok(()) => stale = self.sync_columns().await,
-                    Err(e) => lost = Some(e),
+                match crate::on_screen(changed, |whole| self.draw(terminal, whole)) {
+                    Some(Ok(())) => stale = self.sync_columns().await,
+                    Some(Err(e)) => lost = Some(e),
+                    None => {}
                 }
             }
         }
@@ -222,6 +211,30 @@ impl Runtime {
             tracing::warn!(%e, "lost the terminal");
             Err(e.into())
         })
+    }
+
+    /// One frame. `whole`: nothing on the screen can be counted on.
+    fn draw(&mut self, terminal: &mut Term, whole: bool) -> std::io::Result<()> {
+        if whole {
+            terminal.clear()?;
+            self.viewports.covers.resend();
+        }
+        let since = std::time::Instant::now();
+        let mut built = Duration::ZERO;
+        let drawn = terminal
+            .draw(|f| {
+                let since = std::time::Instant::now();
+                view::draw(f, &self.state, &mut self.viewports);
+                built = since.elapsed();
+            })
+            .map(drop);
+        let took = since.elapsed();
+        self.draws.add("draw", took);
+        // The rest of it is comparing with the last frame and writing it out.
+        if took >= timing::SLOW {
+            timing::took("draw, of it building the frame", built);
+        }
+        drawn
     }
 
     /// On each tick rather than each change, so a held volume key writes a few
