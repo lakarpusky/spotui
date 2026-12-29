@@ -57,10 +57,12 @@ const LIGHT: Palette = Palette {
     ground: Color::Rgb(255, 255, 255),
     green: Color::Rgb(30, 158, 30),
     cyan: Color::Rgb(26, 148, 150),
+    amber: Color::Rgb(150, 105, 10),
     white: DARK.dim,
     sub: DARK.white,
     sub_track: DARK.white,
     off: DARK.white,
+    blank: Color::Rgb(232, 234, 232),
     divider: Color::Rgb(222, 228, 222),
     row_bg: Color::Rgb(220, 224, 220),
     row_fg: Color::Rgb(20, 20, 20),
@@ -127,7 +129,7 @@ pub fn selected() -> Style {
 pub fn lit_row() -> Style {
     Style::default().fg(colors().row_fg).bg(colors().row_bg)
 }
-/// The cursor in search results: on a light terminal, lit as a track row.
+/// The cursor in search results: in the light theme, lit as a track row.
 pub fn result_cursor() -> Style {
     if is_light() {
         lit_row()
