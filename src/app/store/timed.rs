@@ -28,7 +28,7 @@ impl<V> Timed<V> {
     }
 
     pub fn put(&mut self, uri: &str, value: V) {
-        self.map.insert(uri.to_string(), (value, Instant::now()));
+        self.map.insert(uri.into(), (value, Instant::now()));
     }
 
     #[cfg(test)]

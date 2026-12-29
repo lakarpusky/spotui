@@ -1,6 +1,7 @@
 use crate::app::app::fail;
 use crate::app::commands::changes::STILL_CHANGING;
 use crate::app::commands::{perform, Intent};
+use crate::app::model::Uri;
 use crate::app::nav::{LibraryMode, Pane, Screen};
 use crate::app::sync::{ask_recheck, load_releases, reload_list, updating};
 use crate::app::{model, App, Effect};
@@ -26,7 +27,7 @@ pub(in crate::app) fn refresh_command(state: &mut App) -> Vec<Effect> {
         (Pane::Tracks, Screen::Settings { .. }) => (false, false),
     };
     // A list of the user's own may have changed in another app.
-    let songs = state.nav.list().map(str::to_string).filter(|_| state.nav.focus == Pane::Tracks);
+    let songs = state.nav.list().map(Uri::from).filter(|_| state.nav.focus == Pane::Tracks);
     let recheck = match (&songs, &state.nav.screen) {
         (None, _) => state.nav.focus == Pane::Library && state.nav.lib_mode == LibraryMode::Playlists,
         (Some(uri), Screen::Tracks(_)) => uri == model::LIKED_URI || uri.starts_with("spotify:playlist:"),

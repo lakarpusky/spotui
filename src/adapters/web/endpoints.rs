@@ -1,25 +1,22 @@
 //! Parses only the fields spotui uses, so Spotify's field restrictions never break
-//! it. Playback is librespot's, in `player.rs`.
+//! it. Playback is librespot's, in `stream.rs`.
 
-use std::sync::Arc;
-use std::time::Duration;
-
-use async_trait::async_trait;
-use reqwest::Method;
-use serde::de::{DeserializeOwned, Deserializer};
-use serde::Deserialize;
-use serde_json::json;
-
+use crate::adapters::storage::cache::Fresh;
+use crate::adapters::storage::liked::LikedSongs;
+use crate::adapters::web::gate::{BACKGROUND, UPDATE};
+use crate::adapters::web::http::{parse, WebAuth};
+use crate::adapters::web::wire::*;
 use crate::app::model::{
     Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, SearchResults, Track, Uri, LIKED_URI,
 };
-
-/// Covers are downscaled to this on decode: half-blocks need no more.
-const COVER_SIDE: u32 = 64;
 use crate::app::ports::{
     LengthPage, LikedNow, Page, PortError, PortResult, SearchPage, SpotifyApi, LENGTH_MAX_TRACKS, PAGE,
 };
-use crate::gate::{BACKGROUND, UPDATE};
+use async_trait::async_trait;
+use reqwest::Method;
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// Spotify rejects search offsets past 1000, so treat that as the end.
 const SEARCH_MAX: u32 = 1000;
@@ -29,10 +26,6 @@ const SEARCH_PAGE: u32 = 10;
 const PLAYLISTS_MAX: u32 = 1000;
 /// `/artists/{id}/albums` caps `limit` at 10 (400 "Invalid limit" above).
 const RELEASES_PAGE: u32 = 10;
-
-use super::auth::{parse, WebAuth};
-use super::disk_cache::Fresh;
-use super::liked::LikedSongs;
 
 // How long a cached answer counts, by what it holds. Every call costs
 // Personal Tier quota, so anything that rarely changes is kept long.
@@ -64,7 +57,7 @@ fn id_of(uri: &str) -> &str {
 }
 
 /// A playlist's tracks with only the fields we use: smaller for large ones.
-pub(super) fn tracks_query(offset: u32, limit: u32) -> Vec<(&'static str, String)> {
+pub(in crate::adapters) fn tracks_query(offset: u32, limit: u32) -> Vec<(&'static str, String)> {
     let mut q = page_query(offset, limit);
     q.push((
         "fields",
@@ -85,187 +78,9 @@ fn page_query(offset: u32, limit: u32) -> Vec<(&'static str, String)> {
     vec![("limit", limit.to_string()), ("offset", offset.to_string())]
 }
 
-/// A page where one broken row doesn't take the rest with it: it's `None`, and
-/// still counted, as Spotify's offsets do.
-#[derive(Deserialize)]
-#[serde(bound(deserialize = "T: DeserializeOwned"))]
-struct Listing<T> {
-    #[serde(default, deserialize_with = "rows")]
-    items: Vec<Option<T>>,
-    #[serde(default)]
-    total: u32,
-}
-
-impl<T> Default for Listing<T> {
-    fn default() -> Self {
-        Self { items: Vec::new(), total: 0 }
-    }
-}
-
-/// Null, or without what it takes to open it, is `None`. With nothing on the
-/// page readable the reply's shape has changed, which mustn't pass for empty.
-fn rows<'de, D: Deserializer<'de>, T: DeserializeOwned>(de: D) -> Result<Vec<Option<T>>, D::Error> {
-    let mut why = None;
-    let rows: Vec<Option<T>> = Vec::<serde_json::Value>::deserialize(de)?
-        .into_iter()
-        .map(|row| match row {
-            serde_json::Value::Null => None,
-            row => T::deserialize(row).map_err(|e| why = Some(e)).ok(),
-        })
-        .collect();
-    match why {
-        Some(e) if rows.iter().all(Option::is_none) => Err(serde::de::Error::custom(e)),
-        _ => Ok(rows),
-    }
-}
-
-#[derive(Deserialize, Default)]
-struct Named {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    id: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-struct Total {
-    #[serde(default)]
-    total: u32,
-}
-
-#[derive(Deserialize)]
-struct WireTrack {
-    #[serde(default)]
-    uri: Option<String>,
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    duration_ms: u64,
-    #[serde(default)]
-    artists: Vec<Named>,
-    #[serde(default)]
-    album: Option<WireTrackAlbum>,
-    /// Not in every reply (albums leave it out).
-    #[serde(default)]
-    is_playable: Option<bool>,
-}
-
-#[derive(Deserialize, Default)]
-struct WireTrackAlbum {
-    /// Local files have none.
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    images: Vec<WireImage>,
-}
-
-#[derive(Deserialize)]
-struct WireImage {
-    #[serde(default)]
-    url: String,
-}
-
-/// Spotify returns images largest-first; the last is the smallest thumbnail.
-fn smallest_cover(images: &[WireImage]) -> Option<String> {
-    images.last().map(|i| i.url.clone()).filter(|u| !u.is_empty())
-}
-
-fn to_track(t: WireTrack) -> Track {
-    let uri = t.uri.or_else(|| t.id.as_ref().map(|i| format!("spotify:track:{i}"))).unwrap_or_default();
-    let (album, album_uri, cover_url) = match t.album {
-        Some(a) => (a.name, a.id.map(|i| format!("spotify:album:{i}")), smallest_cover(&a.images)),
-        None => (String::new(), None, None),
-    };
-    Track {
-        // Local files and podcast episodes can't play here.
-        playable: t.is_playable.unwrap_or(true) && uri.starts_with("spotify:track:"),
-        uri,
-        artist_uri: t.artists.first().and_then(|a| a.id.clone()).map(|i| format!("spotify:artist:{i}")),
-        artists: t.artists.into_iter().map(|a| a.name).collect(),
-        album,
-        album_uri,
-        cover_url,
-        title: t.name,
-        duration: Duration::from_millis(t.duration_ms),
-    }
-}
-
-#[derive(Deserialize)]
-struct WirePlaylist {
-    id: String,
-    #[serde(default)]
-    collaborative: bool,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    owner: Named,
-    /// Changes whenever the playlist does; validates its cached items.
-    #[serde(default)]
-    snapshot_id: Option<String>,
-    /// Track count. Spotify renamed `tracks` to `items` (Feb 2026); read both.
-    #[serde(default)]
-    items: Total,
-    #[serde(default)]
-    tracks: Total,
-}
-
-#[derive(Deserialize)]
-struct SavedAlbum {
-    album: WireAlbum,
-}
-#[derive(Deserialize)]
-struct WireAlbum {
-    id: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    total_tracks: Option<u32>,
-    #[serde(default)]
-    artists: Vec<Named>,
-    #[serde(default)]
-    images: Vec<WireImage>,
-}
-
-/// `GET /albums/{id}`: the album's own name and art, plus its first page of
-/// tracks (which, being simplified, carry no album object).
-#[derive(Deserialize)]
-struct WireFullAlbum {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    images: Vec<WireImage>,
-    #[serde(default)]
-    tracks: Listing<WireTrack>,
-}
-
-#[derive(Deserialize)]
-struct Me {
-    id: String,
-}
-
-/// `album_group` is deprecated, so the kind comes from `album_type`.
-#[derive(Deserialize)]
-struct WireRelease {
-    id: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    album_type: String,
-    #[serde(default)]
-    release_date: String,
-    #[serde(default)]
-    total_tracks: u32,
-    #[serde(default)]
-    images: Vec<WireImage>,
-}
-
 /// Every group (albums first), or one `group`. The fetch and the disk peek
 /// share it, so they hit one cache key.
-pub(super) fn releases_query(group: Option<ReleaseKind>, offset: u32) -> Vec<(&'static str, String)> {
+pub(in crate::adapters) fn releases_query(group: Option<ReleaseKind>, offset: u32) -> Vec<(&'static str, String)> {
     let groups = match group {
         None => "album,single,compilation",
         Some(ReleaseKind::Album) => "album",
@@ -330,12 +145,8 @@ fn assemble_from<T>(
     Some(Page { items, offset, total, skipped: 0 })
 }
 
-fn playlist_songs(p: Listing<PlaylistItem>) -> (Vec<Option<Track>>, u32) {
-    (p.items.into_iter().map(|i| i.and_then(|i| i.item).map(to_track)).collect(), p.total)
-}
-
 /// A playlist reply from `offset` as the pages opening it would have got.
-pub(super) fn split_pages(reply: &serde_json::Value, offset: u32) -> Vec<(u32, serde_json::Value)> {
+pub(in crate::adapters) fn split_pages(reply: &serde_json::Value, offset: u32) -> Vec<(u32, serde_json::Value)> {
     let Some(items) = reply["items"].as_array() else { return vec![] };
     let pages = items.chunks(PAGE as usize).enumerate();
     pages.map(|(i, rows)| (offset + i as u32 * PAGE, json!({ "total": reply["total"], "items": rows }))).collect()
@@ -351,91 +162,6 @@ fn cant_open(e: PortError) -> PortError {
         }
         e => e,
     }
-}
-
-fn to_artists(res: Followed) -> (Vec<Option<Artist>>, u32) {
-    let total = res.artists.total;
-    let artist = |a: Named| a.id.map(|id| Artist { uri: format!("spotify:artist:{id}"), name: a.name });
-    (res.artists.items.into_iter().map(|a| a.and_then(artist)).collect(), total)
-}
-
-fn to_albums(page: Listing<SavedAlbum>) -> (Vec<Option<Album>>, u32) {
-    let album = |s: SavedAlbum| Album {
-        uri: format!("spotify:album:{}", s.album.id),
-        name: s.album.name,
-        artist: s.album.artists.into_iter().map(|a| a.name).collect::<Vec<_>>().join(", "),
-        cover_url: smallest_cover(&s.album.images),
-        track_count: s.album.total_tracks,
-    };
-    (page.items.into_iter().map(|s| s.map(album)).collect(), page.total)
-}
-
-/// A broken row keeps its place. It takes the kind of the group asked for, else
-/// of the row before it, since Spotify lists group by group.
-fn to_releases(rows: Vec<Option<WireRelease>>, group: Option<ReleaseKind>) -> Vec<Release> {
-    let rows: Vec<Option<Release>> = rows.into_iter().map(|r| r.map(to_release)).collect();
-    // One ahead of the first readable row takes that one's kind.
-    let mut kind = group.or_else(|| rows.iter().flatten().next().map(|r| r.kind)).unwrap_or(ReleaseKind::Album);
-    let place = |row: Option<Release>| match row {
-        Some(release) => {
-            kind = release.kind;
-            release
-        }
-        None => Release::unreadable(kind),
-    };
-    rows.into_iter().map(place).collect()
-}
-
-fn to_release(r: WireRelease) -> Release {
-    let kind = match r.album_type.as_str() {
-        "single" => ReleaseKind::Single,
-        "compilation" => ReleaseKind::Compilation,
-        _ => ReleaseKind::Album,
-    };
-    Release {
-        uri: format!("spotify:album:{}", r.id),
-        name: r.name,
-        kind,
-        year: r.release_date.get(..4).and_then(|y| y.parse().ok()),
-        track_count: r.total_tracks,
-        cover_url: smallest_cover(&r.images),
-    }
-}
-
-#[derive(Deserialize)]
-struct SavedTrack {
-    /// Null when the song is unavailable.
-    #[serde(default)]
-    track: Option<WireTrack>,
-}
-#[derive(Deserialize)]
-struct PlaylistItem {
-    /// Null when the item is unavailable. (The deprecated `track` twin is ignored.)
-    #[serde(default)]
-    item: Option<WireTrack>,
-}
-
-#[derive(Deserialize)]
-struct Followed {
-    artists: Listing<Named>,
-}
-
-/// Rows as a page, the unavailable and unreadable ones left out but counted.
-fn available<T>(rows: Page<Option<T>>) -> Page<T> {
-    let count = rows.items.len();
-    let items: Vec<T> = rows.items.into_iter().flatten().collect();
-    Page { skipped: (count - items.len()) as u32, items, offset: rows.offset, total: rows.total }
-}
-
-fn decode_cover(bytes: &[u8]) -> Option<Cover> {
-    let img = image::load_from_memory(bytes).ok()?;
-    let small = image::imageops::resize(&img.to_rgb8(), COVER_SIDE, COVER_SIDE, image::imageops::FilterType::Triangle);
-    let pixels = small.pixels().map(|p| (p[0], p[1], p[2])).collect();
-    Some(Cover { side: COVER_SIDE as u16, pixels, from_disk: false })
-}
-
-fn liked_rows(p: Listing<SavedTrack>) -> (Vec<Option<Track>>, u32) {
-    (p.items.into_iter().map(|s| s.and_then(|s| s.track).map(to_track)).collect(), p.total)
 }
 
 fn rest_of(all: LikedSongs, offset: u32) -> Page<Track> {
@@ -667,7 +393,7 @@ impl LiveApi {
         let mine = |p: &WirePlaylist| p.owner.id.as_deref() == Some(me);
         let rows = page.items.into_iter().flatten().filter(|p| p.collaborative || mine(p)).map(|p| Playlist {
             owned: mine(&p),
-            uri: format!("spotify:playlist:{}", p.id),
+            uri: format!("spotify:playlist:{}", p.id).into(),
             name: p.name,
             track_count: p.items.total.max(p.tracks.total),
             version: p.snapshot_id,
@@ -761,7 +487,7 @@ impl SpotifyApi for LiveApi {
         // It has the count and the newest song too, so it serves the next start.
         self.auth.store("/me/tracks", &page_query(0, 1), LIBRARY, &reply);
         for uri in changed {
-            self.auth.forget("/me/library/contains", &[("uris", uri.clone())]);
+            self.auth.forget("/me/library/contains", &[("uris", uri.to_string())]);
         }
 
         let total = page.total;
@@ -828,8 +554,8 @@ impl SpotifyApi for LiveApi {
                 let cover_url = smallest_cover(&album.images);
                 let song = |t: WireTrack| Track {
                     album: album.name.clone(),
-                    album_uri: Some(context.to_string()),
-                    cover_url: cover_url.clone(),
+                    album_uri: Some(context.clone()),
+                    cover_url: cover_url.clone().map(Into::into),
                     ..to_track(t)
                 };
                 let items = p.items.into_iter().map(|t| t.map(song)).collect::<Vec<_>>();
@@ -936,7 +662,7 @@ impl SpotifyApi for LiveApi {
                     .filter_map(|v| {
                         let name = v.get("name")?.as_str()?.to_string();
                         let id = v.get("id")?.as_str()?;
-                        Some(Artist { uri: format!("spotify:artist:{id}"), name })
+                        Some(Artist { uri: format!("spotify:artist:{id}").into(), name })
                     })
                     .collect();
                 SearchResults::Artists(artists)
@@ -958,7 +684,13 @@ impl SpotifyApi for LiveApi {
                             })
                             .unwrap_or_default();
                         let track_count = v.get("total_tracks").and_then(|n| n.as_u64()).map(|n| n as u32);
-                        Some(Album { uri: format!("spotify:album:{id}"), name, artist, cover_url: None, track_count })
+                        Some(Album {
+                            uri: format!("spotify:album:{id}").into(),
+                            name,
+                            artist,
+                            cover_url: None,
+                            track_count,
+                        })
                     })
                     .collect();
                 SearchResults::Albums(albums)
@@ -977,7 +709,7 @@ impl SpotifyApi for LiveApi {
             snaps.insert(made.id.clone(), snap);
         }
         Ok(Playlist {
-            uri: format!("spotify:playlist:{}", made.id),
+            uri: format!("spotify:playlist:{}", made.id).into(),
             name: name.into(),
             track_count: 0,
             owned: true,
@@ -1076,7 +808,7 @@ impl SpotifyApi for LiveApi {
     }
 
     async fn save_to_library(&self, uri: &Uri) -> PortResult<()> {
-        self.auth.send(Method::PUT, "/me/library", &[("uris", uri.clone())], None).await?;
+        self.auth.send(Method::PUT, "/me/library", &[("uris", uri.to_string())], None).await?;
         self.library_edited(uri, true);
         Ok(())
     }
@@ -1093,7 +825,7 @@ impl SpotifyApi for LiveApi {
 
     async fn remove_from_library(&self, uri: &Uri) -> PortResult<()> {
         let kept = self.current_kept().filter(|_| uri.starts_with("spotify:track:"));
-        self.auth.send(Method::DELETE, "/me/library", &[("uris", uri.clone())], None).await?;
+        self.auth.send(Method::DELETE, "/me/library", &[("uris", uri.to_string())], None).await?;
         self.library_edited(uri, false);
         if let Some(mut kept) = kept {
             kept.unliked(uri);
@@ -1103,7 +835,8 @@ impl SpotifyApi for LiveApi {
     }
 
     async fn in_library(&self, uri: &Uri) -> PortResult<bool> {
-        let found: Vec<bool> = self.auth.get_json("/me/library/contains", &[("uris", uri.clone())], FOLLOWED).await?;
+        let found: Vec<bool> =
+            self.auth.get_json("/me/library/contains", &[("uris", uri.to_string())], FOLLOWED).await?;
         Ok(found.first().copied().unwrap_or(false))
     }
 

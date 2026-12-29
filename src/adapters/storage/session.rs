@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::app::session::Session;
 
-use super::paths::{config_dir, write_whole};
+use crate::adapters::storage::paths::{config_dir, write_whole};
 
 pub const FILE: &str = "session.json";
 

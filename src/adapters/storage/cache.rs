@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime};
 use fnv::FnvHasher;
 use serde::{Deserialize, Serialize};
 
-use super::paths::write_whole;
+use crate::adapters::storage::paths::write_whole;
 
 /// Bump when the stored format changes; old entries are then ignored.
 const VERSION: &str = "v1";

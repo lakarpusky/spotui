@@ -117,7 +117,7 @@ impl Store {
 
     /// A list just read or asked for, in place of what was there.
     pub fn put(&mut self, uri: &str, songs: Listing<Track>) {
-        self.lists.put(uri.to_string(), Held { songs, stale: false });
+        self.lists.put(uri.into(), Held { songs, stale: false });
     }
 
     /// The next page of a list held.

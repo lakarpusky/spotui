@@ -15,18 +15,18 @@ use ratatui::Terminal;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time;
 
-use crate::adapters::find::read_added;
-use crate::adapters::{session, settings};
-use crate::app::model::Connection;
+use crate::adapters::storage::{session, settings};
+use crate::adapters::web::find::read_added;
+use crate::adapters::web::gate::{retrying, OnRetry, RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, ON_RETRY, UPDATE};
+use crate::app::model::{Connection, Uri};
 use crate::app::nav::Overlay;
 use crate::app::ports::{Player, PortError, PortResult, SpotifyApi, PAGE};
 use crate::app::session::Session;
 use crate::app::settings::Settings;
 use crate::app::{bootstrap_effects, snapshot, update, Action, App, Effect, Intent};
-use crate::gate::{retrying, OnRetry, RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, ON_RETRY, UPDATE};
 use crate::timing::{self, Tally, Timer};
 use crate::ui::covers::Covers;
-use crate::ui::{background, keymap, render, theme};
+use crate::ui::{background, keymap, theme, view};
 
 #[cfg(test)]
 mod tests;
@@ -76,7 +76,7 @@ pub struct Runtime {
     player: Arc<dyn Player>,
     tx: UnboundedSender<Action>,
     gate: Arc<RateGate>,
-    viewports: render::Viewports,
+    viewports: view::Viewports,
     /// As last written to disk.
     saved: Settings,
     reduces: Tally,
@@ -128,7 +128,7 @@ impl Runtime {
 
         {
             let _t = timing::start("first draw");
-            terminal.draw(|f| render::draw(f, &self.state, &mut self.viewports))?;
+            terminal.draw(|f| view::draw(f, &self.state, &mut self.viewports))?;
         }
         drop(startup);
         // The last draw's sizes changed the state, which isn't on screen yet.
@@ -195,7 +195,7 @@ impl Runtime {
                 let drawn = terminal
                     .draw(|f| {
                         let since = std::time::Instant::now();
-                        render::draw(f, &self.state, &mut self.viewports);
+                        view::draw(f, &self.state, &mut self.viewports);
                         built = since.elapsed();
                     })
                     .map(drop);
@@ -442,7 +442,7 @@ async fn dispatch(effect: &Effect, api: &Arc<dyn SpotifyApi>, player: &Arc<dyn P
         }
         // Only decoration: a failure is logged, not shown.
         FetchCover { url } => {
-            let cover = api.cover(url).await.inspect_err(|e| tracing::warn!(url, %e, "cover failed")).ok();
+            let cover = api.cover(url).await.inspect_err(|e| tracing::warn!(%url, %e, "cover failed")).ok();
             Ok(Some(Action::LoadedCover(url.clone(), cover)))
         }
         // Typing is debounced by the reducer (`search_due`), so this is one query.
@@ -455,7 +455,7 @@ async fn dispatch(effect: &Effect, api: &Arc<dyn SpotifyApi>, player: &Arc<dyn P
         CreatePlaylist { name } => result(api.create_playlist(name).await, Action::CreatedPlaylist),
         Edit(edit) => {
             use crate::app::action::Edit::*;
-            let uri = edit.uri().to_string();
+            let uri = Uri::from(edit.uri());
             let done = match edit {
                 Like(track) => api.like(track).await,
                 Save(_) | Follow(_) => api.save_to_library(&uri).await,

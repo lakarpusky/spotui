@@ -1,87 +1,44 @@
-//! Web API OAuth and the authenticated HTTP layer. The user's own app id mints the
-//! token (its own rate quota); streaming logs in separately, in `player.rs`.
+//! The one way a Web API call goes out: cache, block check, rate gate, send, login
+//! refresh, retry, decode.
 
+use crate::adapters::login::browser::{self, Login};
+use crate::adapters::login::*;
+use crate::adapters::storage::cache::{DiskCache, Fresh};
+use crate::adapters::storage::session;
+use crate::adapters::storage::vault::Vault;
+use crate::adapters::web::gate::{in_background, retrying, RateGate};
+use crate::app::ports::{PortError, PortResult};
+use crate::app::Action;
+use crate::timing;
+use librespot::oauth::OAuthToken;
+use reqwest::{Client, Method, StatusCode};
+use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
-
-use anyhow::{anyhow, Context, Result};
-use librespot::oauth::{OAuthClientBuilder, OAuthToken};
-use reqwest::{Client, Method, StatusCode};
-use serde::de::DeserializeOwned;
-use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Notify, RwLock};
 
-use crate::app::ports::{PortError, PortResult};
-use crate::app::Action;
-use crate::gate::{in_background, retrying, RateGate};
-use crate::timing;
-
-use super::browser::{self, Login};
-use super::client_id::ClientId;
-use super::disk_cache::{DiskCache, Fresh};
-
-use super::paths::config_dir;
-use super::session;
-use super::vault::Vault;
-
-pub const WEB_REDIRECT: &str = "http://127.0.0.1:8889/login";
 pub const API_BASE: &str = "https://api.spotify.com/v1";
-const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
-
-pub const WEB_SCOPES: &[&str] = &[
-    "playlist-read-private",
-    "playlist-read-collaborative",
-    "playlist-modify-private",
-    "playlist-modify-public",
-    "user-library-read",
-    "user-library-modify",
-    "user-follow-read",
-    "user-follow-modify",
-];
-
-pub async fn login(
-    client: &ClientId,
-    gate: Arc<RateGate>,
-    vault: Arc<Vault>,
-    tx: UnboundedSender<Action>,
-) -> Result<Arc<WebAuth>> {
-    let dir = config_dir()?;
-    let (token, got) = reuse_or_login(client, &vault).await?;
-    if got != Got::Kept {
-        vault.save_refresh_token(&token.refresh_token);
-        vault.save_access(&client.id, &token.access_token, expiry(&token));
-    }
-    let mut auth = WebAuth::new(client.id.clone(), token, &dir, gate, vault).telling(tx);
-    if got == Got::Kept {
-        auth = auth.on_a_kept_token();
-    }
-    let auth = Arc::new(auth);
-    if got == Got::Browser {
-        auth.drop_other_account().await;
-    }
-    keep_fresh(&auth);
-    Ok(auth)
-}
 
 /// Waits before each new try of a read that got a server error.
-const SERVER_RETRIES: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(5), Duration::from_secs(7)];
+pub(in crate::adapters) const SERVER_RETRIES: [Duration; 3] =
+    [Duration::from_secs(3), Duration::from_secs(5), Duration::from_secs(7)];
 
 /// Refresh the Web API token this long before it expires, so no call ever
 /// meets an expired one.
-const REFRESH_AHEAD: Duration = Duration::from_secs(120);
+pub(in crate::adapters) const REFRESH_AHEAD: Duration = Duration::from_secs(120);
 
 /// When `tok` expires, on the wall clock: `Instant` stops while the Mac
 /// sleeps, so it would think the token fresher than it is after a nap.
-fn expiry(tok: &OAuthToken) -> SystemTime {
+pub(in crate::adapters) fn expiry(tok: &OAuthToken) -> SystemTime {
     SystemTime::now() + tok.expires_at.saturating_duration_since(Instant::now())
 }
 
 /// Check every 30s, so the token is renewed even while nothing calls the API.
-fn keep_fresh(auth: &Arc<WebAuth>) {
+pub(in crate::adapters) fn keep_fresh(auth: &Arc<WebAuth>) {
     let weak = Arc::downgrade(auth);
     tokio::spawn(async move {
         loop {
@@ -92,80 +49,8 @@ fn keep_fresh(auth: &Arc<WebAuth>) {
     });
 }
 
-/// How the token at start was come by.
-#[derive(PartialEq)]
-enum Got {
-    /// Still good from last time, and not yet tried.
-    Kept,
-    Renewed,
-    /// Another account may have logged in.
-    Browser,
-}
-
-/// The token kept from last time, else a silent renewal with the saved login,
-/// else the browser.
-async fn reuse_or_login(client: &ClientId, vault: &Vault) -> Result<(OAuthToken, Got)> {
-    let client_id = client.id.as_str();
-    // A login saved under another id can't be renewed with one typed just now.
-    // A refresh keeps the scopes of the login it came from, so a new scope
-    // needs a browser login once.
-    let saved = if client.new { None } else { vault.refresh_token(WEB_SCOPES) };
-    if let Some(refresh) = &saved {
-        if let Some((access_token, left)) = vault.access_token(client_id, REFRESH_AHEAD) {
-            let token = OAuthToken {
-                access_token,
-                refresh_token: refresh.clone(),
-                expires_at: Instant::now() + left,
-                token_type: "Bearer".into(),
-                scopes: vec![],
-            };
-            return Ok((token, Got::Kept));
-        }
-    }
-    match saved {
-        Some(refresh) => match refresh_token(&http_client(), TOKEN_URL, client_id, &refresh).await {
-            Ok(tok) => {
-                log_refreshed(&refresh, &tok);
-                return Ok((tok, Got::Renewed));
-            }
-            Err(e @ PortError::ClientRefused) => return Err(e.into()),
-            // Only this one is worth a new login.
-            Err(PortError::Unauthorized) => {
-                tracing::warn!(pid = std::process::id(), "the saved Web API login was refused at start")
-            }
-            Err(PortError::Network(e)) => {
-                return Err(anyhow!(
-                    "Can't reach Spotify ({e}). Check your internet connection, then start spotui again."
-                ))
-            }
-            Err(e) => return Err(anyhow!("Spotify couldn't renew your login ({e}). Try again in a while.")),
-        },
-        None if client_refused(&http_client(), TOKEN_URL, client_id).await => {
-            return Err(PortError::ClientRefused.into())
-        }
-        None => {}
-    }
-    let client = OAuthClientBuilder::new(client_id, WEB_REDIRECT, WEB_SCOPES.to_vec())
-        .open_in_browser()
-        .build()
-        .context("building OAuth client")?;
-    let tok = client
-        .get_access_token_async()
-        .await
-        .context("Web API login failed — check your client id and that the redirect URI is registered")?;
-    vault.save_web_login(&tok.refresh_token, WEB_SCOPES);
-    Ok((tok, Got::Browser))
-}
-
-/// Which process got a token, and whether the one it sent is now spent. The
-/// tokens themselves never reach the log.
-fn log_refreshed(sent: &str, got: &OAuthToken) {
-    let rotated = got.refresh_token != sent;
-    tracing::info!(pid = std::process::id(), rotated, "refreshed the Web API token");
-}
-
 /// One for all of it: building it takes a while.
-fn http_client() -> Client {
+pub(in crate::adapters) fn http_client() -> Client {
     static HTTP: LazyLock<Client> = LazyLock::new(|| {
         let _t = timing::start("http client");
         Client::builder()
@@ -178,73 +63,8 @@ fn http_client() -> Client {
 }
 
 /// Without the request's address, which means nothing to the user.
-fn no_network(e: reqwest::Error) -> PortError {
+pub(in crate::adapters) fn no_network(e: reqwest::Error) -> PortError {
     PortError::Network(e.without_url().to_string())
-}
-
-/// Asked before a browser login, which never returns for a refused id: its error
-/// shows only after sign-in, and `/authorize` redirects any id there. Only a
-/// made-up code tells them apart (`invalid_client`, else `invalid_grant`); a
-/// made-up refresh token gets `invalid_grant` for any id (seen 2026-12-28).
-async fn client_refused(http: &Client, url: &str, client_id: &str) -> bool {
-    let form = [
-        ("grant_type", "authorization_code"),
-        ("code", "none"),
-        ("redirect_uri", WEB_REDIRECT),
-        ("code_verifier", "0123456789012345678901234567890123456789012"),
-        ("client_id", client_id),
-    ];
-    // Anything else, no network included, is left to the browser login.
-    let Ok(resp) = http.post(url).form(&form).send().await else { return false };
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
-    matches!(read_refresh(status, &body, ""), Err(PortError::ClientRefused))
-}
-
-/// Our own call, not librespot's: that one has no timeout, and can't tell a
-/// refused login from no network.
-async fn refresh_token(http: &Client, url: &str, client_id: &str, refresh: &str) -> PortResult<OAuthToken> {
-    let _t = timing::start("token refresh");
-    let form = [("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", client_id)];
-    let resp = http.post(url).form(&form).send().await.map_err(no_network)?;
-    let status = resp.status();
-    read_refresh(status, &resp.text().await.map_err(no_network)?, refresh)
-}
-
-/// `Unauthorized` only when Spotify says the login itself is no longer good
-/// (expired after 180 days, revoked or replaced), `ClientRefused` when it's the
-/// Client ID.
-pub(super) fn read_refresh(status: StatusCode, body: &str, refresh: &str) -> PortResult<OAuthToken> {
-    #[derive(Deserialize)]
-    struct Token {
-        access_token: String,
-        #[serde(default)]
-        expires_in: Option<u64>,
-        /// Only when it replaces the one sent.
-        #[serde(default)]
-        refresh_token: Option<String>,
-    }
-    #[derive(Deserialize)]
-    struct Refused {
-        error: String,
-    }
-    if !status.is_success() {
-        let why = serde_json::from_str::<Refused>(body).map(|r| r.error).unwrap_or_default();
-        match why.as_str() {
-            "invalid_grant" => return Err(PortError::Unauthorized),
-            "invalid_client" => return Err(PortError::ClientRefused),
-            _ => {}
-        }
-        return Err(PortError::Http { status: status.as_u16(), message: format!("status {} {why}", status.as_u16()) });
-    }
-    let token: Token = serde_json::from_str(body).map_err(|e| PortError::Unreadable(format!("login: {e}")))?;
-    Ok(OAuthToken {
-        access_token: token.access_token,
-        refresh_token: token.refresh_token.filter(|t| !t.is_empty()).unwrap_or_else(|| refresh.to_string()),
-        expires_at: Instant::now() + Duration::from_secs(token.expires_in.unwrap_or(3600)),
-        token_type: "Bearer".into(),
-        scopes: vec![],
-    })
 }
 
 pub struct WebAuth {
@@ -295,25 +115,25 @@ impl Drop for WebAuth {
 }
 
 /// "/search 12, /artists/{id} 4", most-called first.
-fn tally(calls: &HashMap<String, u32>) -> String {
+pub(in crate::adapters) fn tally(calls: &HashMap<String, u32>) -> String {
     let mut v: Vec<_> = calls.iter().collect();
     v.sort_by(|a, b| b.1.cmp(a.1));
     v.iter().map(|(e, n)| format!("{e} {n}")).collect::<Vec<_>>().join(", ")
 }
 
-pub(super) fn cache_key(path: &str, query: &[(&str, String)]) -> String {
+pub(in crate::adapters) fn cache_key(path: &str, query: &[(&str, String)]) -> String {
     let q: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
     format!("{path}?{}", q.join("&"))
 }
 
 /// A reply as `T`. A null field counts as missing, so the wire structs'
 /// defaults cover both ways Spotify leaves one out.
-pub(super) fn parse<T: DeserializeOwned>(mut reply: serde_json::Value) -> PortResult<T> {
+pub(in crate::adapters) fn parse<T: DeserializeOwned>(mut reply: serde_json::Value) -> PortResult<T> {
     drop_nulls(&mut reply);
     serde_json::from_value(reply).map_err(|e| PortError::Unreadable(e.to_string()))
 }
 
-fn drop_nulls(v: &mut serde_json::Value) {
+pub(in crate::adapters) fn drop_nulls(v: &mut serde_json::Value) {
     match v {
         serde_json::Value::Object(fields) => {
             fields.retain(|_, field| !field.is_null());
@@ -325,16 +145,16 @@ fn drop_nulls(v: &mut serde_json::Value) {
 }
 
 /// A 429 asking for a longer wait than this is a block, not a hiccup.
-const BLOCK_AFTER: u64 = 32;
+pub(in crate::adapters) const BLOCK_AFTER: u64 = 32;
 
 /// "/artists/3YV8…/albums" → "/artists/{id}/albums": Spotify blocks an
 /// endpoint, not one item.
-fn endpoint(path: &str) -> String {
+pub(in crate::adapters) fn endpoint(path: &str) -> String {
     let is_id = |s: &str| s.len() == 22 && s.chars().all(|c| c.is_ascii_alphanumeric());
     path.split('/').map(|s| if is_id(s) { "{id}" } else { s }).collect::<Vec<_>>().join("/")
 }
 
-fn load_blocks(file: &Path) -> HashMap<String, SystemTime> {
+pub(in crate::adapters) fn load_blocks(file: &Path) -> HashMap<String, SystemTime> {
     let now = SystemTime::now();
     std::fs::read_to_string(file)
         .ok()
@@ -346,7 +166,7 @@ fn load_blocks(file: &Path) -> HashMap<String, SystemTime> {
         .collect()
 }
 
-fn save_blocks(file: &Path, blocks: &HashMap<String, SystemTime>) {
+pub(in crate::adapters) fn save_blocks(file: &Path, blocks: &HashMap<String, SystemTime>) {
     let secs: HashMap<&String, u64> = blocks
         .iter()
         .filter_map(|(k, t)| Some((k, t.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs())))
@@ -356,7 +176,7 @@ fn save_blocks(file: &Path, blocks: &HashMap<String, SystemTime>) {
     }
 }
 
-fn blocked_feature(endpoint: &str) -> &'static str {
+pub(in crate::adapters) fn blocked_feature(endpoint: &str) -> &'static str {
     match endpoint {
         "/artists/{id}/albums" => "loading artists' releases",
         "/search" => "searching",
@@ -367,7 +187,7 @@ fn blocked_feature(endpoint: &str) -> &'static str {
     }
 }
 
-fn blocked(endpoint: &str, left: Duration) -> PortError {
+pub(in crate::adapters) fn blocked(endpoint: &str, left: Duration) -> PortError {
     let secs = left.as_secs();
     let when = match secs {
         0..=5399 => format!("{} minutes", secs.div_ceil(60).max(1)),
@@ -384,7 +204,7 @@ fn blocked(endpoint: &str, left: Duration) -> PortError {
 }
 
 impl WebAuth {
-    pub(super) fn new(
+    pub(in crate::adapters) fn new(
         client_id: String,
         token: OAuthToken,
         dir: &Path,
@@ -420,7 +240,7 @@ impl WebAuth {
 
     /// Ask `server` instead of Spotify, with no wait before another try.
     #[cfg(test)]
-    pub(super) fn answered_by(mut self, server: &str) -> Self {
+    pub(in crate::adapters) fn answered_by(mut self, server: &str) -> Self {
         self.api_base = server.into();
         self.token_url = format!("{server}/token");
         self.server_retries = [Duration::ZERO; 3];
@@ -571,7 +391,7 @@ impl WebAuth {
 
     /// After a browser login: what's stored goes unless it's the same user's.
     /// One call (`/me`).
-    async fn drop_other_account(&self) {
+    pub(in crate::adapters) async fn drop_other_account(&self) {
         let id = |me: serde_json::Value| me.get("id").and_then(|id| id.as_str()).map(str::to_string);
         let before = self.cached_json("/me", &[], Fresh::For(Duration::MAX)).and_then(id);
         let now = self.get_json("/me", &[], Fresh::Refetch).await.ok().and_then(id);
@@ -755,7 +575,7 @@ impl WebAuth {
 }
 
 /// Spotify's error body is `{"error": {"status": n, "message": "..."}}`.
-fn error_message(body: &str, status: StatusCode) -> String {
+pub(in crate::adapters) fn error_message(body: &str, status: StatusCode) -> String {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v.pointer("/error/message")?.as_str().map(|m| m.trim().to_string()))
@@ -763,6 +583,6 @@ fn error_message(body: &str, status: StatusCode) -> String {
         .unwrap_or_else(|| status.canonical_reason().unwrap_or("request failed").to_string())
 }
 
-fn clip(s: &str) -> String {
+pub(in crate::adapters) fn clip(s: &str) -> String {
     s.chars().take(200).collect()
 }

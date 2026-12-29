@@ -34,5 +34,5 @@ fn song(item: &[u8]) -> Option<Uri> {
     if kind != 0 {
         return None;
     }
-    Some(format!("spotify:track:{}", id?.to_base62().ok()?))
+    Some(format!("spotify:track:{}", id?.to_base62().ok()?).into())
 }

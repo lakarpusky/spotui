@@ -366,12 +366,12 @@ pub(in crate::app) fn album_target(state: &App) -> Option<model::Album> {
                 uri: r.uri.clone(),
                 name: r.name.clone(),
                 artist: page.name.clone(),
-                cover_url: r.cover_url.clone(),
+                cover_url: r.cover_url.clone().map(Into::into),
                 track_count: Some(r.track_count),
             })
         }
         Screen::Tracks(_) => {
-            let uri = state.nav.list().map(str::to_string).filter(|c| c.starts_with("spotify:album:"))?;
+            let uri = state.nav.list().map(Uri::from).filter(|c| c.starts_with("spotify:album:"))?;
             let first = state.songs().items.first();
             Some(model::Album {
                 name: state.context_name(&uri).or_else(|| first.map(|t| t.album.clone())).unwrap_or_default(),

@@ -1,6 +1,6 @@
 //! What is on screen: the store seen through where the user is.
 
-use crate::app::model::{Album, Artist, Playlist, Track, LIKED_URI};
+use crate::app::model::{Album, Artist, Playlist, Track, Uri, LIKED_URI};
 use crate::app::nav::filter::Sort;
 use crate::app::nav::{LibraryMode, Pane, Screen};
 use crate::app::settings::fit_width;
@@ -52,7 +52,7 @@ impl App {
     }
 
     fn track_cursor_mut(&mut self) -> Option<&mut Cursor> {
-        let uri = self.nav.list()?.to_string();
+        let uri = Uri::from(self.nav.list()?);
         Some(self.nav.cursors.entry(uri).or_default())
     }
 
@@ -90,7 +90,7 @@ impl App {
     /// Change a list held and where its cursor is, together.
     pub fn edit_rows<R>(&mut self, uri: &str, change: impl FnOnce(&mut Paged<Track>) -> R) -> Option<R> {
         let list = self.store.get_mut(uri)?;
-        let cursor = self.nav.cursors.entry(uri.to_string()).or_default();
+        let cursor = self.nav.cursors.entry(uri.into()).or_default();
         Some(with_cursor(list, cursor, change))
     }
 

@@ -142,7 +142,7 @@ pub(in crate::app) fn shown(state: &App) -> Shown {
         Screen::Settings { under: Under::Artist(uri), .. } => return Shown::Artist(uri.clone()),
         Screen::Settings { .. } | Screen::Tracks(_) => {}
     }
-    let Some(uri) = state.nav.list().map(str::to_string).filter(|uri| uri != SEARCH) else { return Shown::Home };
+    let Some(uri) = state.nav.list().map(Uri::from).filter(|uri| uri != SEARCH) else { return Shown::Home };
     let cursor = state.track_cursor();
     let (song, at) = match state.pending.song.as_ref().filter(|(list, ..)| *list == uri) {
         Some((_, song, at)) => (Some(song.clone()), *at),

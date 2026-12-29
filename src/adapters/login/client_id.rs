@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, Result};
 
-use super::auth::WEB_REDIRECT;
+use crate::adapters::login::WEB_REDIRECT;
 
 const FILE: &str = "client_id";
 

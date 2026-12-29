@@ -36,7 +36,7 @@ pub(in crate::app) fn edited(state: &mut App, edit: Edit) -> Vec<Effect> {
         _ => None,
     };
     if let Some(saved) = saved {
-        state.store.saved.insert(edit.uri().to_string(), saved);
+        state.store.saved.insert(edit.uri().into(), saved);
     }
     shift_queue(state, &edit);
     let icon = edit_icon(&edit);

@@ -232,9 +232,9 @@ This puts `spotui` in `~/.cargo/bin`. Keep `--locked`, or the build may fail.
 ## Architecture
 
 - **One-way flow:** keys, a 250ms tick and player events become `Action`s. The
-  reducer changes `AppState` and returns `Effect`s. Their results come back as
+  core changes its one state and returns `Effect`s. Their results come back as
   `Action`s.
-- **The reducer owns playback order.** Spotify is never polled for what's
+- **spotui owns playback order.** Spotify is never polled for what's
   playing.
 - **Rate limits:** calls are 300ms apart, at most 20 per 30s. A short limit is
   retried up to 3 times; a long block is remembered across restarts. Repeats come

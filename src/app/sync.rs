@@ -176,7 +176,7 @@ pub(in crate::app) fn first_page(uri: Uri) -> Vec<Effect> {
 
 /// The list on screen, after its first page failed.
 pub(in crate::app) fn reload_list(state: &mut App) -> Vec<Effect> {
-    let Some(uri) = state.nav.list().map(str::to_string) else { return vec![] };
+    let Some(uri) = state.nav.list().map(Uri::from) else { return vec![] };
     if let Some(list) = state.songs_mut() {
         list.loading = true;
     }
@@ -262,7 +262,7 @@ pub(in crate::app) fn page_in(state: &mut App) -> Vec<Effect> {
 }
 
 pub(in crate::app) fn request_more_tracks(state: &mut App) -> Vec<Effect> {
-    let Some(context) = state.nav.list().map(str::to_string) else { return vec![] };
+    let Some(context) = state.nav.list().map(Uri::from) else { return vec![] };
     let Some(list) = state.store.get_mut(&context).filter(|l| l.has_more() && !l.loading) else { return vec![] };
     list.loading = true;
     vec![Effect::FetchTracks { offset: list.next_offset(), context }]
@@ -274,8 +274,8 @@ pub(in crate::app) fn check_saved(state: &mut App, uri: &str) -> Option<Effect> 
     if !["spotify:album:", "spotify:artist:", "spotify:track:"].iter().any(|kind| uri.starts_with(kind)) {
         return None;
     }
-    (state.store.library_says(uri).is_none() && state.sync.checking.insert(uri.to_string()))
-        .then(|| Effect::CheckSaved { uri: uri.to_string() })
+    (state.store.library_says(uri).is_none() && state.sync.checking.insert(uri.into()))
+        .then(|| Effect::CheckSaved { uri: uri.into() })
 }
 
 /// Read a changed list again in the background, after any that wait already.
@@ -423,7 +423,7 @@ pub(in crate::app) fn want_cover(state: &App, url: Option<&str>) -> Option<Effec
     if url.is_empty() || state.store.covers.contains(url) {
         return None;
     }
-    Some(Effect::FetchCover { url: url.to_string() })
+    Some(Effect::FetchCover { url: url.into() })
 }
 
 pub(in crate::app) fn batch_reply(state: &mut App, url: &str, downloaded: bool) {
@@ -457,8 +457,8 @@ pub(in crate::app) fn next_covers(state: &mut App) -> Vec<Effect> {
             }
         }
     }
-    state.sync.cover_batch = batch.iter().cloned().collect();
-    batch.into_iter().map(|url| Effect::FetchCover { url }).collect()
+    state.sync.cover_batch = batch.iter().cloned().map(Into::into).collect();
+    batch.into_iter().map(|url| Effect::FetchCover { url: url.into() }).collect()
 }
 
 /// Start the next background job unless one is running: the row nearest the

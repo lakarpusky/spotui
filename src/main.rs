@@ -1,9 +1,9 @@
 mod adapters;
 mod app;
-mod gate;
 mod runtime;
 mod timing;
 mod ui;
+mod util;
 
 use std::io::{stderr, stdin, stdout, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,7 +21,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use tokio::sync::mpsc;
 
-use adapters::vault::Vault;
+use adapters::storage::vault::Vault;
 use app::ports::{Player, PortError, SpotifyApi};
 use app::settings::Settings;
 use runtime::Runtime;
@@ -86,7 +86,7 @@ fn run() -> Result<()> {
     let _left = LeftMain;
     init_tracing();
     // Until the process ends.
-    let _only_one = adapters::paths::lock(&adapters::paths::config_dir()?)?;
+    let _only_one = adapters::storage::paths::lock(&adapters::storage::paths::config_dir()?)?;
     install_panic_hook();
     // Again only when the kept login turns out refused (`Action::SavedLoginRefused`).
     loop {
@@ -96,13 +96,13 @@ fn run() -> Result<()> {
         let (tx, rx) = mpsc::unbounded_channel();
         // Build the backend before touching the terminal, so any browser login
         // prompt isn't hidden behind the alternate screen.
-        let gate = Arc::new(gate::RateGate::new());
-        let settings = adapters::settings::load(&adapters::settings::path()?);
+        let gate = Arc::new(adapters::web::gate::RateGate::new());
+        let settings = adapters::storage::settings::load(&adapters::storage::settings::path()?);
         let (api, player, vault, connection) = tokio.block_on(build_backend(tx.clone(), gate.clone(), &settings))?;
         // After the login: another account's is deleted there.
         let last = {
             let _t = timing::start("session load");
-            adapters::session::load(&adapters::session::path()?)
+            adapters::storage::session::load(&adapters::storage::session::path()?)
         };
 
         let mut terminal = {
@@ -137,15 +137,15 @@ fn run() -> Result<()> {
 /// `--logout`: the way out when spotui can't stay up long enough for `:logout`.
 fn log_out_without_starting() -> Result<()> {
     init_tracing();
-    let dir = adapters::paths::config_dir()?;
+    let dir = adapters::storage::paths::config_dir()?;
     // A running spotui would write its login back.
-    let _only_one = adapters::paths::lock(&dir)?;
-    log_out(&Vault::open(adapters::vault::system_entry().ok(), &dir))
+    let _only_one = adapters::storage::paths::lock(&dir)?;
+    log_out(&Vault::open(adapters::storage::vault::system_entry().ok(), &dir))
 }
 
 /// `:logout`, once every task has ended, so none writes a login back.
 fn log_out(vault: &Vault) -> Result<()> {
-    let dir = adapters::paths::config_dir()?;
+    let dir = adapters::storage::paths::config_dir()?;
     // Not `println!`: it panics when the window is gone.
     let _ = writeln!(stdout(), "Logging out of Spotify…");
     vault.forget(&dir).map_err(|left| {
@@ -166,7 +166,7 @@ const LOG_MAX: u64 = 1024 * 1024;
 /// Logs go to `~/.config/spotui/spotui.log`, never stderr: anything printed to
 /// the terminal paints over the TUI. No log file means no logging.
 fn init_tracing() {
-    let Ok(dir) = adapters::paths::config_dir() else { return };
+    let Ok(dir) = adapters::storage::paths::config_dir() else { return };
     let log = dir.join("spotui.log");
     if std::fs::metadata(&log).is_ok_and(|m| m.len() > LOG_MAX) {
         let _ = std::fs::rename(&log, dir.join("spotui.old.log"));
@@ -186,17 +186,19 @@ fn init_tracing() {
 
 async fn build_backend(
     tx: mpsc::UnboundedSender<app::Action>,
-    gate: Arc<gate::RateGate>,
+    gate: Arc<adapters::web::gate::RateGate>,
     settings: &Settings,
 ) -> Result<Backend> {
-    use adapters::api::LiveApi;
-    use adapters::vault;
-    use adapters::{auth, client_id, paths, player};
+    use adapters::login::client_id;
+    use adapters::storage::paths;
+    use adapters::storage::vault;
+    use adapters::web::endpoints::LiveApi;
+    use adapters::{login, stream};
 
     // Alongside the logins, and heard from before the user is asked for anything.
     let mut sound = Some(std::thread::spawn(|| {
         let _t = timing::start("sound check");
-        player::check_sound()
+        stream::check_sound()
     }));
     let mut sound_checked = move || match sound.take().map(std::thread::JoinHandle::join) {
         Some(Ok(checked)) => checked,
@@ -212,7 +214,7 @@ async fn build_backend(
         Arc::new(Vault::open(entry, &dir))
     };
     // With both logins saved nothing is asked, so the check can finish later.
-    if vault.refresh_token(auth::WEB_SCOPES).is_none() || vault.streaming().is_none() {
+    if vault.refresh_token(login::WEB_SCOPES).is_none() || vault.streaming().is_none() {
         sound_checked()?;
     }
 
@@ -223,7 +225,7 @@ async fn build_backend(
 
     let web_login = timing::start("web login");
     let web = loop {
-        match auth::login(&client, gate.clone(), vault.clone(), tx.clone()).await {
+        match login::login(&client, gate.clone(), vault.clone(), tx.clone()).await {
             Err(e) if matches!(e.downcast_ref(), Some(PortError::ClientRefused)) => {
                 if from_env {
                     anyhow::bail!(
@@ -252,9 +254,9 @@ async fn build_backend(
     sound_checked()?;
     let (controller, events, connection) = {
         let _t = timing::start("streaming login and player");
-        player::start(tx.clone(), settings, vault.clone()).await?
+        stream::start(tx.clone(), settings, vault.clone()).await?
     };
-    player::forward_player_events(events, tx, controller.clone());
+    stream::forward_player_events(events, tx, controller.clone());
 
     let api: Arc<dyn SpotifyApi> = Arc::new(LiveApi::new(web));
     let player: Arc<dyn Player> = controller;

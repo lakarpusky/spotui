@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::app::settings::Settings;
 
-use super::paths::{config_dir, write_whole};
+use crate::adapters::storage::paths::{config_dir, write_whole};
 
 pub fn path() -> Result<PathBuf> {
     Ok(config_dir()?.join("settings.json"))

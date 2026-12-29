@@ -2,6 +2,8 @@
 //! drops a registered device while the official app is around, and every control
 //! call then 404s.
 
+pub mod pushed;
+
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,9 +33,8 @@ use crate::app::settings::Settings;
 use crate::app::Action;
 use crate::timing;
 
-use super::browser::{self, Login};
-use super::pushed;
-use super::vault::Vault;
+use crate::adapters::login::browser::{self, Login};
+use crate::adapters::storage::vault::Vault;
 
 /// librespot's keymaster id — the only client Spotify's access point accepts for
 /// streaming. Accepts any 127.0.0.1 loopback redirect, so no app registration.
@@ -348,7 +349,7 @@ pub fn forward_player_events(mut events: PlayerEventChannel, tx: UnboundedSender
                 controller.sounding(&track_id.to_string());
             }
             let action = match event {
-                PlayerEvent::EndOfTrack { track_id, .. } => Some(Action::TrackEnded(track_id.to_string())),
+                PlayerEvent::EndOfTrack { track_id, .. } => Some(Action::TrackEnded(track_id.to_string().into())),
                 // The connection dropped: recover now. The reducer reloads
                 // the track once it's back, instead of skipping through the list.
                 PlayerEvent::Unavailable { .. } | PlayerEvent::Stopped { .. } if controller.session_lost() => {
@@ -362,20 +363,20 @@ pub fn forward_player_events(mut events: PlayerEventChannel, tx: UnboundedSender
                     tokio::spawn(async move {
                         let uri = track_id.to_string();
                         let _ = tx.send(if c.not_on_spotify(track_id).await {
-                            Action::Unavailable(uri)
+                            Action::Unavailable(uri.into())
                         } else {
-                            Action::PlaybackFailed(uri, "the song couldn't be loaded".into())
+                            Action::PlaybackFailed(uri.into(), "the song couldn't be loaded".into())
                         });
                     });
                     None
                 }
                 PlayerEvent::Stopped { track_id, .. } => {
-                    Some(Action::PlaybackFailed(track_id.to_string(), "playback stopped".into()))
+                    Some(Action::PlaybackFailed(track_id.to_string().into(), "playback stopped".into()))
                 }
                 PlayerEvent::Playing { track_id, position_ms, .. }
                 | PlayerEvent::Paused { track_id, position_ms, .. }
                 | PlayerEvent::PositionCorrection { track_id, position_ms, .. } => {
-                    Some(Action::PlayerAt(track_id.to_string(), Duration::from_millis(position_ms.into())))
+                    Some(Action::PlayerAt(track_id.to_string().into(), Duration::from_millis(position_ms.into())))
                 }
                 PlayerEvent::TimeToPreloadNextTrack { .. } => Some(Action::PreloadNext),
                 _ => None,

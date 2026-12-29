@@ -76,7 +76,7 @@ pub(in crate::app) fn activate(state: &mut App) -> Vec<Effect> {
                 Screen::Tracks(_) => {}
             }
             if let (Some(ctx), Some(t)) =
-                (state.nav.list().map(str::to_string), state.rows().picked(state.nav.list_filter()).cloned())
+                (state.nav.list().map(Uri::from), state.rows().picked(state.nav.list_filter()).cloned())
             {
                 // The song playing goes on: trying would stop it for nothing.
                 if !t.playable {
@@ -135,7 +135,7 @@ pub(in crate::app) fn back_to_list(state: &mut App, uri: Uri) -> Vec<Effect> {
 /// `:go:artist` / `:go:album`: the page of the song under the cursor. Esc
 /// comes back to it.
 pub(in crate::app) fn go_command(state: &mut App, to: GoTo) -> Vec<Effect> {
-    let (Some(track), Some(from)) = (picked_song(state), state.nav.list().map(str::to_string)) else {
+    let (Some(track), Some(from)) = (picked_song(state), state.nav.list().map(Uri::from)) else {
         return fail(state, "Put the cursor on a song first.");
     };
     let (to, page) = match to {
@@ -295,7 +295,7 @@ pub(in crate::app) fn artist_page_mut<'a>(
         Screen::Artist(page) if page.uri == uri => page,
         _ => state.nav.pages.get_mut(uri)?,
     };
-    Some((page, state.store.releases.entry(uri.to_string()).or_default()))
+    Some((page, state.store.releases.entry(uri.into()).or_default()))
 }
 
 pub(in crate::app) fn clamp_artist_cursor(state: &mut App) {

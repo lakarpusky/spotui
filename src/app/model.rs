@@ -4,7 +4,78 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-pub type Uri = String;
+/// A Spotify address (`spotify:track:…`), or spotui's own for the search. Its
+/// own type, so a name or an id can't be passed where one is meant.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct Uri(String);
+
+impl Uri {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for Uri {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for Uri {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for Uri {
+    fn from(s: String) -> Self {
+        Self(s)
+    }
+}
+
+impl From<&str> for Uri {
+    fn from(s: &str) -> Self {
+        Self(s.into())
+    }
+}
+
+impl From<&Uri> for Uri {
+    fn from(uri: &Uri) -> Self {
+        uri.clone()
+    }
+}
+
+impl std::fmt::Display for Uri {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl PartialEq<str> for Uri {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<String> for Uri {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<Uri> for str {
+    fn eq(&self, other: &Uri) -> bool {
+        self == other.0
+    }
+}
+
+impl PartialEq<&str> for Uri {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
 
 /// Sentinel context for the user's saved tracks ("Liked Songs"), which isn't a
 /// real playlist in the API.
@@ -72,7 +143,7 @@ impl Release {
     /// Holds the place of a row that couldn't be read, so counting the list
     /// still says where the next page starts. Never shown.
     pub fn unreadable(kind: ReleaseKind) -> Self {
-        Self { uri: String::new(), name: String::new(), kind, year: None, track_count: 0, cover_url: None }
+        Self { uri: Uri::default(), name: String::new(), kind, year: None, track_count: 0, cover_url: None }
     }
 
     pub fn is_unreadable(&self) -> bool {
@@ -152,7 +223,7 @@ impl SearchResults {
         match (self, more) {
             (Self::Tracks(a), Self::Tracks(b)) => push_new(a, b, |t| pair(&t.title, &t.artist_line())),
             (Self::Albums(a), Self::Albums(b)) => push_new(a, b, |x| pair(&x.name, &x.artist)),
-            (Self::Artists(a), Self::Artists(b)) => push_new(a, b, |x| x.uri.clone()),
+            (Self::Artists(a), Self::Artists(b)) => push_new(a, b, |x| x.uri.to_string()),
             _ => {}
         }
     }

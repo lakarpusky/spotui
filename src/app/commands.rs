@@ -241,7 +241,7 @@ pub(in crate::app) fn perform(state: &mut App, intent: Intent) -> Vec<Effect> {
         Back => match state.nav.back.pop() {
             Some(uri) if !uri.starts_with("spotify:artist:") => back_to_list(state, uri),
             Some(uri) => {
-                let left = state.nav.list().map(str::to_string);
+                let left = state.nav.list().map(Uri::from);
                 let fx = open_artist(state, uri, true);
                 // On the card just left, which after `g` isn't the last one opened.
                 if let (Screen::Artist(page), Some(left)) = (&mut state.nav.screen, left) {
