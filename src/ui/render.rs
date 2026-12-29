@@ -10,7 +10,8 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::model::{Connection, Cover, Loadable, Release, RepeatMode, SearchCategory, SearchResults, Uri};
 use crate::app::ports::PortError;
 use crate::app::settings::{fit_width, library_max, CoverEra, Row, SettingsPage, ViewMode, TWO_PANES};
-use crate::app::state::{ArtistPage, LibraryMode, Overlay, Paged, Pane, View, WebLogin};
+use crate::app::state::{ArtistPage, LibraryMode, Overlay, Pane, View, WebLogin};
+use crate::app::store::{Listing, Paged};
 use crate::app::AppState;
 
 use super::covers::Covers;
@@ -347,7 +348,7 @@ fn with_player(inner: Rect) -> std::rc::Rc<[Rect]> {
 const COULDNT_LOAD: &str = "Couldn't load";
 
 /// What to say in place of an empty list's rows.
-fn nothing_in<T>(list: &Paged<T>, none: &'static str) -> Option<&'static str> {
+fn nothing_in<T>(list: &Listing<T>, none: &'static str) -> Option<&'static str> {
     list.items.is_empty().then_some(if list.failed { COULDNT_LOAD } else { none })
 }
 
@@ -357,22 +358,23 @@ fn tracks_pane(f: &mut Frame, area: Rect, state: &AppState, view: &mut Viewports
         View::Artist(page) => format!("[2] {}", artist_title(state, page)),
         View::Settings(_) => "[2] SETTINGS".into(),
         View::Tracks => {
-            let total = state.tracks.total.max(state.tracks.items.len() as u32);
-            let loading = if state.tracks.loading { " · loading…" } else { "" };
+            let songs = state.songs();
+            let total = songs.total.max(songs.items.len() as u32);
+            let loading = if songs.loading { " · loading…" } else { "" };
             let mut filter = if state.tracks_filter.is_empty() {
                 String::new()
             } else {
                 format!(" · “{}”", state.tracks_filter)
             };
-            if let Some(sort) = state.tracks.sort {
+            if let Some(sort) = state.track_cursor().sort {
                 filter.push_str(&format!(" · {}", sort_label(sort)));
             }
             // The count and length are in the library's rows too, so only a
             // full-width window repeats them. Short of room the
             // length goes, then the count, rather than be cut mid-number.
             let spare = f.area().width >= FULL_COLS;
-            let dur = fmt_duration(state.tracks_duration);
-            let suffix = if state.tracks.has_more() { "+" } else { "" };
+            let dur = fmt_duration(songs.length());
+            let suffix = if songs.has_more() { "+" } else { "" };
             let name = format!("[2] {}", list_name(state));
             let counted = format!("{name} · {total} tracks");
             let timed = format!("{counted} · {dur}{suffix}");
@@ -523,8 +525,10 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
     let head: u16 = if f.area().width >= FULL_COLS { 2 } else { 0 };
     let visible = (list_area.height.saturating_sub(head) as usize / row_h).max(1);
     let filter = state.tracks_filter.as_str();
-    let hits = kept.get_or_insert_with(|| state.tracks.matching(filter));
-    let at = hits.iter().position(|&i| i == state.tracks.selected).unwrap_or(0);
+    let songs = state.songs();
+    let selected = state.track_cursor().selected;
+    let hits = kept.get_or_insert_with(|| state.rows().matching(filter));
+    let at = hits.iter().position(|&i| i == selected).unwrap_or(0);
     let start = scroll(offset, at, hits.len(), visible);
     let playing = state.playback.track.as_ref().map(|t| t.uri.as_str());
 
@@ -549,9 +553,9 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
 
     // Numbered as shown: filtered, 1..n over the matches.
     for (n, &i) in hits.iter().enumerate().skip(start).take(visible) {
-        let t = &state.tracks.items[i];
+        let t = &songs.items[i];
         let is_playing = Some(t.uri.as_str()) == playing;
-        let is_sel = focused && i == state.tracks.selected;
+        let is_sel = focused && i == selected;
         // The cursor's row lights up. The current song has a green title, and its
         // number turns into ▶ while it sounds.
         let text = if is_sel { theme::lit_row() } else { theme::white() };
@@ -585,13 +589,13 @@ fn track_list(f: &mut Frame, list_area: Rect, state: &AppState, offset: &mut usi
         }
     }
 
-    if state.tracks.loading {
-        let text = if state.tracks.items.is_empty() { "loading…" } else { "  loading more…" };
+    if songs.loading {
+        let text = if songs.items.is_empty() { "loading…" } else { "  loading more…" };
         lines.push(Line::from(Span::styled(text, theme::dim())));
-    } else if let Some(text) = nothing_in(&state.tracks, "No songs yet") {
+    } else if let Some(text) = nothing_in(songs, "No songs yet") {
         lines.push(Line::from(Span::styled(text, theme::dim())));
     } else if hits.is_empty() {
-        let text = if state.tracks.has_more() { "No matches in what's loaded · ↓ for more" } else { "No matches" };
+        let text = if songs.has_more() { "No matches in what's loaded · ↓ for more" } else { "No matches" };
         lines.push(Line::from(Span::styled(text, theme::dim())));
     }
 

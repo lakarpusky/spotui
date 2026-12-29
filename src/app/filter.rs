@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use super::action::Effect;
 use super::model::{Album, Artist, Playlist, Release, ReleaseKind, Track};
 use super::reducer::{load_releases, read_to_sort, set_error};
-use super::state::{step, AppState, ArtistPage, LibraryMode, Paged, Pane, View};
+use super::state::{AppState, ArtistPage, LibraryMode, Pane, View};
+use super::store::{step, Paged, Rows};
 
 /// What an artist page shows (`:albums` … `:all`). Singles and EPs share
 /// Spotify's singles group.
@@ -186,45 +187,71 @@ pub fn shows(item: &impl Named, filter: &str) -> bool {
     filter.is_empty() || item.name().to_lowercase().contains(&filter.to_lowercase())
 }
 
-impl<T: Named> Paged<T> {
+impl<'a, T: Named> Rows<'a, T> {
     /// Indexes of the items whose name holds `filter`, any case (all when
     /// empty), in the order shown.
     pub fn matching(&self, filter: &str) -> Vec<usize> {
-        let mut hits: Vec<usize> = (0..self.items.len()).filter(|&i| shows(&self.items[i], filter)).collect();
+        let items = &self.list.items;
+        let mut hits: Vec<usize> = (0..items.len()).filter(|&i| shows(&items[i], filter)).collect();
         if let Some(sort) = self.sorted() {
-            hits.sort_by(|&a, &b| sort.order(&self.items[a], &self.items[b]));
+            hits.sort_by(|&a, &b| sort.order(&items[a], &items[b]));
         }
         hits
     }
 
     /// The order in force: a list is sorted only once all of it is here.
     pub fn sorted(&self) -> Option<Sort> {
-        self.sort.filter(|_| !self.has_more())
+        self.sort.filter(|_| !self.list.has_more())
     }
 
     /// The item under the cursor, if the filter shows it.
-    pub fn picked(&self, filter: &str) -> Option<&T> {
-        self.items.get(self.selected).filter(|it| shows(*it, filter))
+    pub fn picked(&self, filter: &str) -> Option<&'a T> {
+        self.list.items.get(self.selected).filter(|it| shows(*it, filter))
     }
 
-    pub fn move_matching(&mut self, filter: &str, delta: i32) {
+    /// Where the cursor goes, moved by `delta` among what shows.
+    pub fn moved(&self, filter: &str, delta: i32) -> usize {
+        let wrap = !self.list.has_more();
         if filter.is_empty() && self.sorted().is_none() {
-            return self.move_by(delta);
+            return step(self.selected, self.list.items.len(), delta, wrap);
         }
         let hits = self.matching(filter);
         match hits.iter().position(|&i| i == self.selected) {
-            Some(at) => self.selected = hits[step(at, hits.len(), delta, !self.has_more())],
-            None => self.selected = hits.first().copied().unwrap_or(self.selected),
+            Some(at) => hits[step(at, hits.len(), delta, wrap)],
+            None => hits.first().copied().unwrap_or(self.selected),
         }
     }
 
     /// Filtered, more is read only from the last match, or with none yet.
     pub fn wants_more_matching(&self, filter: &str, margin: usize) -> bool {
-        if filter.is_empty() {
-            return self.wants_more(margin);
-        }
-        let last = self.matching(filter).last().copied();
-        self.has_more() && !self.loading && last.is_none_or(|i| self.selected >= i)
+        let at_end = if filter.is_empty() {
+            self.selected + margin >= self.list.items.len()
+        } else {
+            self.matching(filter).last().is_none_or(|&i| self.selected >= i)
+        };
+        self.list.has_more() && !self.list.loading && at_end
+    }
+}
+
+impl<T: Named> Paged<T> {
+    pub fn matching(&self, filter: &str) -> Vec<usize> {
+        self.rows().matching(filter)
+    }
+
+    pub fn sorted(&self) -> Option<Sort> {
+        self.rows().sorted()
+    }
+
+    pub fn picked(&self, filter: &str) -> Option<&T> {
+        self.rows().picked(filter)
+    }
+
+    pub fn move_matching(&mut self, filter: &str, delta: i32) {
+        self.selected = self.rows().moved(filter, delta);
+    }
+
+    pub fn wants_more_matching(&self, filter: &str, margin: usize) -> bool {
+        self.rows().wants_more_matching(filter, margin)
     }
 }
 
@@ -315,7 +342,8 @@ fn set_name(state: &mut AppState, name: &str) -> Vec<Effect> {
             }
             View::Tracks => {
                 state.tracks_filter = name.to_string();
-                state.tracks.move_matching(name, 0);
+                let to = state.rows().moved(name, 0);
+                state.select_song(to);
             }
             View::Settings(_) => set_error(state, "There's nothing to filter on this page.".into()),
         },

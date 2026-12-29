@@ -22,11 +22,12 @@ pub(super) fn move_selection(state: &mut AppState, delta: i32) -> Vec<Effect> {
             Pane::Tracks => match &mut state.view {
                 View::Artist(page) => page.move_rows(delta, state.artist_cols as usize, page.fully_loaded()),
                 View::Tracks => {
-                    if !state.tracks.items.is_empty() {
+                    if !state.songs().items.is_empty() {
                         state.go_to_song = None; // the user is choosing now
                         state.pending.song = None;
                     }
-                    state.tracks.move_matching(&state.tracks_filter, delta);
+                    let to = state.rows().moved(&state.tracks_filter, delta);
+                    state.select_song(to);
                 }
                 View::Settings(page) => page.selected = step(page.selected, Row::ALL.len(), delta, true),
             },
@@ -53,7 +54,7 @@ pub(super) fn cursor(state: &AppState) -> (u8, usize) {
         },
         Pane::Tracks => match &state.view {
             View::Artist(page) => (4, page.selected),
-            View::Tracks => (5, state.tracks.selected),
+            View::Tracks => (5, state.track_cursor().selected),
             View::Settings(page) => (6, page.selected),
         },
     }
@@ -110,7 +111,7 @@ pub(super) fn page_in(state: &mut AppState) -> Vec<Effect> {
         },
         Pane::Tracks => match state.view {
             View::Artist(_) => return more_releases(state),
-            View::Tracks if state.tracks.wants_more_matching(&state.tracks_filter, LOAD_MARGIN) => {
+            View::Tracks if state.rows().wants_more_matching(&state.tracks_filter, LOAD_MARGIN) => {
                 return request_more_tracks(state);
             }
             View::Tracks | View::Settings(_) => {}

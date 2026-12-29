@@ -134,7 +134,7 @@ fn column_command(state: &mut AppState, line: &str) -> Vec<Effect> {
 fn sort_command(state: &mut AppState, line: &str) -> Vec<Effect> {
     let now = match &state.view {
         View::Artist(page) => page.sort,
-        View::Tracks => state.tracks.sort,
+        View::Tracks => state.track_cursor().sort,
         View::Settings(_) => None,
     };
     let sort = line.strip_prefix("sort:").and_then(|words| Sort::parse(words, now));
@@ -166,21 +166,21 @@ fn sortable(state: &AppState) -> bool {
 
 /// 1 call per 50 songs not on disk.
 fn sort_songs(state: &mut AppState, sort: Option<Sort>) -> Vec<Effect> {
-    if state.tracks.sort == sort {
+    if state.track_cursor().sort == sort {
         return vec![];
     }
-    state.tracks.sort = sort;
+    state.sort_songs_by(sort);
     to_top(state);
-    if sort.is_some() && (state.tracks.has_more() || state.tracks.loading) {
+    if sort.is_some() && (state.songs().has_more() || state.songs().loading) {
         set_notice(state, "\u{21bb}", "Reading the rest of the list to sort it.".into());
         return request_more_tracks(state);
     }
-    remember(state, false);
     vec![]
 }
 
 pub(super) fn to_top(state: &mut AppState) {
-    state.tracks.selected = state.tracks.matching(&state.tracks_filter).first().copied().unwrap_or(0);
+    let first = state.rows().matching(&state.tracks_filter).first().copied();
+    state.select_song(first.unwrap_or(0));
 }
 
 /// 1 call per 10 releases still missing of what the type filter shows.
@@ -210,7 +210,7 @@ pub(super) fn refresh_command(state: &mut AppState) -> Vec<Effect> {
             LibraryMode::Artists => (state.artists.loading, state.artists.failed),
             LibraryMode::Albums => (state.albums.loading, state.albums.failed),
         },
-        (Pane::Tracks, View::Tracks) => (state.tracks.loading, state.tracks.failed),
+        (Pane::Tracks, View::Tracks) => (state.songs().loading, state.songs().failed),
         (Pane::Tracks, View::Artist(page)) => (page.shown().is_some_and(|list| list.loading), !page.shown_read()),
         (Pane::Tracks, View::Settings(_)) => (false, false),
     };
@@ -247,7 +247,9 @@ pub(super) fn refresh_command(state: &mut AppState) -> Vec<Effect> {
         (Pane::Tracks, View::Artist(_)) => load_releases(state),
         (Pane::Tracks, View::Tracks) => {
             let Some(context) = state.active_context.clone() else { return vec![] };
-            state.tracks.loading = true;
+            if let Some(list) = state.songs_mut() {
+                list.loading = true;
+            }
             vec![Effect::FetchTracks { context, offset: 0 }]
         }
         (Pane::Tracks, View::Settings(_)) => vec![],

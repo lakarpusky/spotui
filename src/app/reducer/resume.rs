@@ -53,12 +53,13 @@ fn shown(state: &AppState) -> Shown {
         View::Settings(_) | View::Tracks => {}
     }
     let Some(uri) = state.active_context.clone().filter(|uri| uri != SEARCH) else { return Shown::Home };
+    let cursor = state.track_cursor();
     let (song, at) = match state.pending.song.as_ref().filter(|(list, ..)| *list == uri) {
         Some((_, song, at)) => (Some(song.clone()), *at),
-        None => (state.tracks.items.get(state.tracks.selected).map(|t| t.uri.clone()), state.tracks.selected),
+        None => (state.songs().items.get(cursor.selected).map(|t| t.uri.clone()), cursor.selected),
     };
     // A sort still reading the list is dropped, as on leaving it.
-    let sort = state.tracks.sort.filter(|_| !state.tracks.has_more());
+    let sort = cursor.sort.filter(|_| !state.songs().has_more());
     Shown::List { uri, song, at, name_filter: state.tracks_filter.clone(), sort }
 }
 
@@ -119,13 +120,12 @@ pub(super) fn restore(state: &mut AppState, saved: Session) -> Vec<Effect> {
         Shown::List { uri, song, at, name_filter, sort } => {
             if uri.starts_with("spotify:playlist:") {
                 state.active_context = Some(uri.clone());
-                state.tracks = Paged { loading: true, ..Default::default() };
+                state.store.put(&uri, Listing::awaited());
                 state.pending.list = Some(uri.clone());
             } else {
                 fx.extend(open_context(state, uri.clone()));
             }
-            state.tracks.sort = sort;
-            state.tracks.selected = at;
+            state.cursors.insert(uri.clone(), Cursor { selected: at, sort });
             state.tracks_filter = name_filter;
             state.pending.song = song.map(|song| (uri, song, at));
         }
@@ -148,14 +148,8 @@ fn restore_song(state: &mut AppState, song: Song) -> Vec<Effect> {
     state.playing_back = song.trail;
     state.search_query = song.search_query;
     let len = song.queue.len();
-    state.play_queue = Paged {
-        items: song.queue,
-        selected: song.at,
-        total: song.total,
-        skipped: song.skipped,
-        sort: song.sort,
-        ..Default::default()
-    };
+    let queue = Listing { skipped: song.skipped, ..Listing::of(song.queue, song.total) };
+    state.play_queue = Paged { list: queue, selected: song.at, sort: song.sort };
     // The file can be edited by hand: an order that doesn't fit is left out.
     let fits = |order: &[usize]| order.len() == len && order.iter().all(|&i| i < len);
     state.play_order = if fits(&song.play_order) { song.play_order } else { vec![] };
@@ -187,14 +181,15 @@ pub(super) fn waiting_list(state: &mut AppState) -> Vec<Effect> {
 /// Put the track list's cursor back on its song, once the list is as it shows.
 pub(super) fn song_back(state: &mut AppState) {
     let Some((list, song, at)) = &state.pending.song else { return };
-    let sorting = state.tracks.sort.is_some() && state.tracks.has_more();
+    let sorting = state.track_cursor().sort.is_some() && state.songs().has_more();
     if state.active_context.as_ref() != Some(list) || sorting {
         return;
     }
-    let items = &state.tracks.items;
+    let items = &state.songs().items;
     let there = items.get(*at).filter(|t| t.uri == *song).map(|_| *at);
     let found = there.or_else(|| items.iter().position(|t| t.uri == *song));
-    state.tracks.selected = found.unwrap_or_else(|| (*at).min(items.len().saturating_sub(1)));
+    let to = found.unwrap_or_else(|| (*at).min(items.len().saturating_sub(1)));
+    state.select_song(to);
     state.pending.song = None;
 }
 

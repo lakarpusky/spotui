@@ -19,11 +19,9 @@ pub(super) fn activate(state: &mut AppState) -> Vec<Effect> {
                     park_view(state);
                     state.search_query = Some(query);
                     state.back.clear();
-                    remember(state, false);
-                    state.tracks_duration = tracks.iter().map(|t| t.duration).sum();
-                    // A new list: nothing of the last one's loading state.
                     let total = tracks.len() as u32;
-                    state.tracks = Paged { items: tracks, total, selected, ..Default::default() };
+                    state.store.put("spotui:search", Listing::of(tracks, total));
+                    state.cursors.insert("spotui:search".into(), Cursor { selected, sort: None });
                     state.active_context = Some("spotui:search".into());
                     state.tracks_filter.clear();
                     state.overlay = Overlay::None;
@@ -61,7 +59,7 @@ pub(super) fn activate(state: &mut AppState) -> Vec<Effect> {
                 View::Tracks => {}
             }
             if let (Some(ctx), Some(t)) =
-                (state.active_context.clone(), state.tracks.picked(&state.tracks_filter).cloned())
+                (state.active_context.clone(), state.rows().picked(&state.tracks_filter).cloned())
             {
                 // The song playing goes on: trying would stop it for nothing.
                 if !t.playable {
@@ -106,14 +104,14 @@ pub(super) fn open_list(state: &mut AppState, uri: Uri) -> Vec<Effect> {
 /// Esc to a list `:go` left: as it was, however long ago, so the cursor is on
 /// the same song at no cost.
 pub(super) fn back_to_list(state: &mut AppState, uri: Uri) -> Vec<Effect> {
-    let Some(hit) = state.track_cache.peek(&uri).cloned() else {
+    if state.store.held(&uri).is_none() {
         return open_list(state, uri);
-    };
+    }
     park_view(state);
-    remember(state, false);
     state.tracks_filter.clear();
     state.go_to_song = None;
-    show_cached(state, hit);
+    drop_cut_sort(state, &uri);
+    state.store.show(&uri);
     let check = check_saved(state, &uri);
     state.active_context = Some(uri);
     check.into_iter().collect()
@@ -135,8 +133,6 @@ pub(super) fn go_command(state: &mut AppState, line: &str) -> Vec<Effect> {
     if page == from {
         return fail(state, &format!("You're already on “{}”.", track.album));
     }
-    // Search results too, which nothing else keeps.
-    state.track_cache.put(&from, &state.tracks, state.tracks_duration, false);
     state.back.push(from);
     if to == "artist" {
         return open_artist(state, page, false);
@@ -151,11 +147,11 @@ pub(super) fn go_command(state: &mut AppState, line: &str) -> Vec<Effect> {
 /// it's in.
 pub(super) fn find_song(state: &mut AppState) -> Vec<Effect> {
     let Some((album, song)) = &state.go_to_song else { return vec![] };
-    if state.tracks.loading || state.active_context.as_ref() != Some(album) {
+    if state.songs().loading || state.active_context.as_ref() != Some(album) {
         return vec![];
     }
-    if let Some(i) = state.tracks.items.iter().position(|t| t.uri == *song) {
-        state.tracks.selected = i;
+    if let Some(i) = state.songs().items.iter().position(|t| t.uri == *song) {
+        state.select_song(i);
         state.go_to_song = None;
         return vec![];
     }
@@ -172,11 +168,8 @@ pub(super) fn open_artist(state: &mut AppState, uri: Uri, keep_filter: bool) -> 
     let name = artist_name(state, &uri);
     park_view(state);
     // No track list behind the page, so keys that act on a track find none.
-    remember(state, false);
     state.active_context = None;
     state.tracks_filter.clear();
-    state.tracks = Paged::default();
-    state.tracks_duration = Duration::ZERO;
     let mut page = state.artist_pages.remove(&uri).unwrap_or_else(|| ArtistPage::new(uri.clone(), name));
     if !keep_filter {
         filter::reset(&mut page);
@@ -242,7 +235,7 @@ pub(super) fn artist_name(state: &AppState, uri: &str) -> String {
             items.iter().find(|a| a.uri == uri).map(|a| a.name.clone()).unwrap_or_default()
         }
         _ => {
-            let song = state.tracks.items.iter().find(|t| t.artist_uri.as_deref() == Some(uri));
+            let song = state.songs().items.iter().find(|t| t.artist_uri.as_deref() == Some(uri));
             song.and_then(|t| t.artists.first().cloned()).unwrap_or_default()
         }
     }
@@ -363,7 +356,7 @@ pub(super) fn play_artist_release(state: &mut AppState) -> Vec<Effect> {
     let Some((artist, uri, _)) = selected_release(state) else { return vec![] };
     let mut back = state.back.clone();
     back.push(artist);
-    if let Some(hit) = state.track_cache.fresh(&uri).filter(|h| !h.items.is_empty()).cloned() {
+    if let Some(hit) = state.store.fresh(&uri).map(Listing::copy) {
         return play_album(state, uri, hit.into(), back);
     }
     if state.pending_album.as_ref().is_some_and(|(u, _)| *u == uri) {
@@ -373,29 +366,29 @@ pub(super) fn play_artist_release(state: &mut AppState) -> Vec<Effect> {
     vec![Effect::FetchTracks { context: uri, offset: 0 }]
 }
 
-/// Switch the track list to `uri`: from the cache when it's fresh (instant,
+/// Switch the track list to `uri`: as held when that's fresh (instant,
 /// cursor where it was left), otherwise fetched.
 pub(super) fn open_context(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     // Already on its way: opening it again mustn't fetch it twice.
-    if state.active_context.as_deref() == Some(uri.as_str()) && state.tracks.loading && state.tracks.items.is_empty() {
+    let shown = state.songs();
+    if state.active_context.as_deref() == Some(uri.as_str()) && shown.loading && shown.items.is_empty() {
         return vec![];
     }
-    remember(state, false);
     state.active_context = Some(uri.clone());
     state.tracks_filter.clear();
     state.go_to_song = None;
     state.pending.song = None;
     let check: Vec<Effect> = check_saved(state, &uri).into_iter().collect();
     // Being updated: what's here will do until then.
-    let hit = if updating(state, &uri) { state.track_cache.peek(&uri) } else { state.track_cache.fresh(&uri) };
-    if let Some(hit) = hit.cloned() {
-        show_cached(state, hit);
+    let kept = if updating(state, &uri) { state.store.held(&uri).is_some() } else { state.store.fresh(&uri).is_some() };
+    if kept {
+        state.store.show(&uri);
         // Opened anew: Spotify's order, like the name filter.
-        state.tracks.sort = None;
+        state.sort_songs_by(None);
         return check;
     }
-    state.tracks = Paged { loading: true, ..Default::default() };
-    state.tracks_duration = Duration::ZERO;
+    state.store.put(&uri, Listing::awaited());
+    state.cursors.remove(&uri);
     // Being fetched to play (Ctrl+Enter): that reply fills the list too.
     if state.pending_album.as_ref().is_some_and(|(u, _)| *u == uri) {
         return check;

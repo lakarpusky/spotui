@@ -264,10 +264,24 @@ impl Runtime {
     /// Whether it asked for any work.
     async fn apply(&mut self, action: Action) -> bool {
         let tick = matches!(action, Action::Tick);
+        let logged = tracing::enabled!(tracing::Level::DEBUG).then(|| name(&action));
         let since = std::time::Instant::now();
         let effects = reduce(&mut self.state, action);
         self.reduces.add("reduce", since.elapsed());
         let asked = !effects.is_empty();
+        if let Some(action) = logged.filter(|_| !tick || asked) {
+            let songs = self.state.songs();
+            tracing::debug!(
+                action,
+                effects = ?effects.iter().map(name).collect::<Vec<_>>(),
+                list = self.state.active_context.as_deref().unwrap_or("-"),
+                loaded = songs.items.len(),
+                total = songs.total,
+                loading = songs.loading,
+                cursor = self.state.track_cursor().selected,
+                "state"
+            );
+        }
         // Only an idle tick is known to leave the lists as they were.
         if !tick || asked {
             self.viewports.forget_lists();
@@ -354,9 +368,9 @@ impl Runtime {
 /// Head start for what a page shows over its ✓.
 const AFTER_THE_PAGE: Duration = Duration::from_millis(50);
 
-/// The effect's variant, without its data.
-fn name(effect: &Effect) -> String {
-    format!("{effect:?}").split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().to_string()
+/// An action's or effect's variant, without its data.
+fn name(of: &impl std::fmt::Debug) -> String {
+    format!("{of:?}").split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().to_string()
 }
 
 /// Run `call` for `effect`, trying again after a short rate limit. `None` when

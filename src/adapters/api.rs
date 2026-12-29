@@ -32,7 +32,7 @@ const RELEASES_PAGE: u32 = 10;
 
 use super::auth::{parse, WebAuth};
 use super::disk_cache::Fresh;
-use super::lengths::LikedLengths;
+use super::liked::LikedSongs;
 
 // How long a cached answer counts, by what it holds. Every call costs
 // Personal Tier quota, so anything that rarely changes is kept long.
@@ -48,8 +48,8 @@ const RELEASES: Fresh = Fresh::For(Duration::from_secs(3 * 86_400));
 const SEARCH: Fresh = Fresh::For(DAY);
 /// A list's items stay valid while its tag matches, up to this long.
 const LIST_MAX: Duration = Duration::from_secs(30 * 86_400);
-/// Where `LikedLengths` is kept among the stored answers.
-const LIKED_LENGTHS: &str = "liked-lengths";
+/// Where `LikedSongs` is kept among the stored answers.
+const LIKED_SONGS: &str = "liked-songs";
 const LIST_UNTAGGED: Fresh = Fresh::For(Duration::from_secs(10 * 60));
 
 fn list_fresh(tag: &Option<String>) -> Fresh<'_> {
@@ -434,10 +434,14 @@ fn decode_cover(bytes: &[u8]) -> Option<Cover> {
     Some(Cover { side: COVER_SIDE as u16, pixels, from_disk: false })
 }
 
-/// A row as `LikedLengths` keeps it.
-fn length_row(row: &Option<SavedTrack>) -> (String, u64) {
-    let song = row.as_ref().and_then(|s| s.track.as_ref());
-    song.map_or_else(Default::default, |t| (t.uri.clone().unwrap_or_default(), t.duration_ms))
+fn liked_rows(p: Listing<SavedTrack>) -> (Vec<Option<Track>>, u32) {
+    (p.items.into_iter().map(|s| s.and_then(|s| s.track).map(to_track)).collect(), p.total)
+}
+
+fn rest_of(all: LikedSongs, offset: u32) -> Page<Track> {
+    let total = all.count();
+    let items = all.into_rows().into_iter().skip(offset as usize).collect();
+    available(Page { items, offset, total, skipped: 0 })
 }
 
 /// What tells Liked Songs changed: its count and its newest song. The count
@@ -560,33 +564,55 @@ impl LiveApi {
         }
     }
 
-    fn lengths(&self) -> LikedLengths {
-        self.auth.cached_json(LIKED_LENGTHS, &[], Fresh::For(Duration::MAX)).unwrap_or_default()
+    fn kept(&self) -> LikedSongs {
+        self.auth.cached_json(LIKED_SONGS, &[], Fresh::For(Duration::MAX)).unwrap_or_default()
     }
 
-    fn keep_lengths(&self, lengths: &LikedLengths) {
-        if let Ok(json) = serde_json::to_value(lengths) {
-            self.auth.store(LIKED_LENGTHS, &[], Fresh::For(Duration::MAX), &json);
+    fn keep(&self, songs: &LikedSongs) {
+        if let Ok(json) = serde_json::to_value(songs) {
+            self.auth.store(LIKED_SONGS, &[], Fresh::For(Duration::MAX), &json);
         }
     }
 
-    /// The kept lengths, if they match Liked Songs as last read or edited, so
-    /// an edit made here can be made to them too.
-    fn current_lengths(&self) -> Option<LikedLengths> {
+    /// The kept list, if it matches Liked Songs as last read or edited, so an
+    /// edit made here can be made to it too.
+    fn current_kept(&self) -> Option<LikedSongs> {
         let tag = self.liked.lock().ok()?.as_ref()?.tag();
-        Some(self.lengths()).filter(|kept| kept.tag() == tag)
+        Some(self.kept()).filter(|kept| kept.tag() == tag)
+    }
+
+    /// Liked Songs from `offset`: all the rest of it once that's known, else
+    /// the stored pages or one more. At most one call.
+    async fn liked_tracks(&self, offset: u32, limit: u32) -> PortResult<Page<Track>> {
+        let tag = self.list_tag(LIKED_URI).await;
+        let kept = self.kept();
+        if tag.as_deref() == Some(kept.tag().as_str()) {
+            return Ok(rest_of(kept, offset));
+        }
+        let query = |o: u32| page_query(o, limit);
+        let (items, total) = liked_rows(self.auth.get_json("/me/tracks", &query(offset), list_fresh(&tag)).await?);
+        let stored = |o: usize| self.auth.cached_json("/me/tracks", &query(o as u32), list_fresh(&tag)).map(liked_rows);
+        let Some(top) = assemble_pages(stored(0), |have| stored(have.len())) else {
+            return Ok(available(Page { items, offset, total, skipped: 0 }));
+        };
+        let whole = || (top.items.len() >= total as usize).then(|| LikedSongs::from(top.items.clone()));
+        if let Some(all) = kept.completed(&top.items, total as usize).or_else(whole) {
+            self.keep(&all);
+            return Ok(rest_of(all, offset));
+        }
+        Ok(available(if offset == 0 { top } else { Page { items, offset, total, skipped: 0 } }))
     }
 
     /// Liked Songs' whole length: what's kept, after reading from the top only
     /// until the rest is known. Pages after the first go slowly.
     async fn liked_length(&self) -> PortResult<LengthPage> {
         let tag = self.list_tag(LIKED_URI).await;
-        let kept = self.lengths();
-        let whole = |all: &LikedLengths| LengthPage { total: all.count(), fetched: all.count(), length: all.total() };
+        let kept = self.kept();
+        let whole = |all: &LikedSongs| LengthPage { total: all.count(), fetched: all.count(), length: all.total() };
         if tag.as_deref() == Some(kept.tag().as_str()) {
             return Ok(whole(&kept));
         }
-        let mut read: Vec<(String, u64)> = Vec::new();
+        let mut read: Vec<Option<Track>> = Vec::new();
         loop {
             let query = page_query(read.len() as u32, PAGE);
             let page = self.auth.get_json::<Listing<SavedTrack>>("/me/tracks", &query, list_fresh(&tag));
@@ -595,11 +621,11 @@ impl LiveApi {
             if total > LENGTH_MAX_TRACKS {
                 return Ok(LengthPage { total, fetched: got, length: Duration::ZERO });
             }
-            read.extend(page.items.iter().map(length_row));
+            read.extend(liked_rows(page).0);
             let all = kept.completed(&read, total as usize);
             let all = all.or_else(|| (got == 0 || read.len() >= total as usize).then(|| read.clone().into()));
             if let Some(all) = all {
-                self.keep_lengths(&all);
+                self.keep(&all);
                 return Ok(whole(&all));
             }
         }
@@ -739,13 +765,12 @@ impl SpotifyApi for LiveApi {
         }
 
         let total = page.total;
-        let read: Vec<(String, u64)> = page.items.iter().map(length_row).collect();
-        let all = self.lengths().completed(&read, total as usize);
-        let all = all.or_else(|| (read.len() >= total as usize).then(|| read.into()));
+        let (items, _) = liked_rows(page);
+        let all = self.kept().completed(&items, total as usize);
+        let all = all.or_else(|| (items.len() >= total as usize).then(|| items.clone().into()));
         if let Some(all) = &all {
-            self.keep_lengths(all);
+            self.keep(all);
         }
-        let items = page.items.into_iter().map(|s| s.and_then(|s| s.track).map(to_track)).collect();
         Ok(LikedNow {
             row: self.keep_liked(liked),
             page: available(Page { items, offset: 0, total, skipped: 0 }),
@@ -792,24 +817,10 @@ impl SpotifyApi for LiveApi {
         if context == "spotui:search" {
             return Ok(Page { items: vec![], offset, total: 0, skipped: 0 });
         }
-        // A reopen gets every stored page at once (0 calls), so playing it
+        // A reopen gets all that's kept at once (0 calls), so playing it
         // queues, and shuffles, the whole list.
         if context == LIKED_URI {
-            let tag = self.list_tag(context).await;
-            let read = |p: Listing<SavedTrack>| {
-                (p.items.into_iter().map(|s| s.and_then(|s| s.track).map(to_track)).collect::<Vec<_>>(), p.total)
-            };
-            if offset == 0 {
-                let stored = |o: usize| {
-                    self.auth.cached_json("/me/tracks", &page_query(o as u32, limit), list_fresh(&tag)).map(read)
-                };
-                if let Some(page) = assemble_pages(stored(0), |have| stored(have.len())) {
-                    return Ok(available(page));
-                }
-            }
-            let (items, total) =
-                read(self.auth.get_json("/me/tracks", &page_query(offset, limit), list_fresh(&tag)).await?);
-            return Ok(available(Page { items, offset, total, skipped: 0 }));
+            return self.liked_tracks(offset, limit).await;
         }
         if let Some(id) = context.strip_prefix("spotify:album:") {
             let (album_path, tracks_path) = (format!("/albums/{id}"), format!("/albums/{id}/tracks"));
@@ -1071,22 +1082,22 @@ impl SpotifyApi for LiveApi {
     }
 
     async fn like(&self, track: &Track) -> PortResult<()> {
-        let kept = self.current_lengths();
+        let kept = self.current_kept();
         self.save_to_library(&track.uri).await?;
         if let Some(mut kept) = kept {
-            kept.liked(&track.uri, track.duration.as_millis() as u64);
-            self.keep_lengths(&kept);
+            kept.liked(track.clone());
+            self.keep(&kept);
         }
         Ok(())
     }
 
     async fn remove_from_library(&self, uri: &Uri) -> PortResult<()> {
-        let kept = self.current_lengths().filter(|_| uri.starts_with("spotify:track:"));
+        let kept = self.current_kept().filter(|_| uri.starts_with("spotify:track:"));
         self.auth.send(Method::DELETE, "/me/library", &[("uris", uri.clone())], None).await?;
         self.library_edited(uri, false);
         if let Some(mut kept) = kept {
             kept.unliked(uri);
-            self.keep_lengths(&kept);
+            self.keep(&kept);
         }
         Ok(())
     }

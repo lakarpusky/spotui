@@ -11,13 +11,14 @@ pub(super) fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Track>) -> V
     }
     // A page joins a list only if it continues it, so a stale page
     // (the user switched lists meanwhile) or a repeated one is dropped.
-    let continues = |list: &Paged<Track>| p.offset == list.next_offset();
-    let for_view = state.active_context.as_deref() == Some(ctx.as_str()) && continues(&state.tracks);
-    let for_queue = state.playing_context.as_deref() == Some(ctx.as_str()) && continues(&state.play_queue);
+    let continues = state.store.get(&ctx).is_some_and(|list| p.offset == list.next_offset());
+    let for_view = continues && state.active_context.as_deref() == Some(ctx.as_str());
+    let for_queue =
+        state.playing_context.as_deref() == Some(ctx.as_str()) && p.offset == state.play_queue.next_offset();
     if !for_view && !for_queue {
+        no_longer_coming(state, &ctx, p.offset);
         return vec![];
     }
-    let first_page = p.offset == 0;
     if for_queue {
         let before = state.play_queue.items.len();
         state.play_queue.absorb(p.clone());
@@ -25,31 +26,27 @@ pub(super) fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Track>) -> V
             extend_shuffle_order(state, before);
         }
         state.queue = upcoming(state, 10);
-        // `g` goes back to the copy in memory, so it reads on too.
-        if let Some(kept) = state.track_cache.peek(&ctx).filter(|_| !for_view).cloned() {
-            let mut kept = Paged::from(kept);
-            if continues(&kept) {
-                kept.absorb(p.clone());
-                let duration = kept.items.iter().map(|t| t.duration).sum();
-                state.track_cache.put(&ctx, &kept, duration, false);
-            }
-        }
     }
     let brought = p.items.len() + p.skipped as usize > 0;
+    // The list held takes it too when only the queue asked, so `g` reads on.
+    if continues {
+        state.store.absorb(&ctx, p);
+    } else {
+        no_longer_coming(state, &ctx, p.offset);
+    }
     if for_view {
-        state.tracks.absorb(p);
-        tracks_changed(state, &ctx, first_page);
+        tracks_changed(state, &ctx);
         state.last_error = None;
     }
     let mut fx = if for_view { find_song(state) } else { vec![] };
     // A sort needs the whole list: read on, unless a page brought nothing.
-    if for_view && state.tracks.sort.is_some() {
-        if !state.tracks.has_more() {
+    if for_view && state.track_cursor().sort.is_some() {
+        if !state.songs().has_more() {
             to_top(state); // sorted now that all of it is here
         } else if brought {
             fx.extend(request_more_tracks(state));
         } else {
-            state.tracks.sort = None;
+            state.sort_songs_by(None);
         }
     }
     if for_view {
@@ -62,17 +59,25 @@ pub(super) fn tracks_loaded(state: &mut AppState, ctx: Uri, p: Page<Track>) -> V
     fx
 }
 
-/// The songs on screen grew or were replaced: what's derived from them follows.
-pub(super) fn tracks_changed(state: &mut AppState, ctx: &Uri, first_page: bool) {
-    state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
-    remember(state, first_page);
-    // An emptied list isn't remembered, so its old copy has to go.
-    if state.tracks.items.is_empty() {
-        state.track_cache.remove(ctx);
+/// The page at `offset` won't join this list.
+fn no_longer_coming(state: &mut AppState, ctx: &str, offset: u32) {
+    let off_screen = state.active_context.as_deref() != Some(ctx);
+    let Some(list) = state.store.get_mut(ctx) else { return };
+    if list.outdated == Some(offset) || list.next_offset() == offset {
+        (list.loading, list.outdated) = (false, None);
+        // Never read, so it mustn't pass for an empty list.
+        if off_screen && list.items.is_empty() {
+            state.store.remove(ctx);
+        }
     }
+}
+
+/// The songs on screen grew or were replaced: what's derived from them follows.
+pub(super) fn tracks_changed(state: &mut AppState, ctx: &Uri) {
     clamp_artist_cursor(state);
-    if !state.tracks.has_more() {
-        read_whole(state, ctx, state.tracks.items.len(), state.tracks_duration);
+    let songs = state.songs();
+    if !songs.has_more() {
+        read_whole(state, ctx, songs.items.len(), songs.length());
     }
 }
 
@@ -89,7 +94,7 @@ pub(super) fn read_whole(state: &mut AppState, uri: &Uri, songs: usize, length: 
 pub(super) fn start_update(state: &mut AppState, uri: Uri) -> Vec<Effect> {
     match state.updates.iter_mut().find(|u| u.uri == uri) {
         Some(update) => update.restart(),
-        None => state.updates.push_back(Update { uri, new: Paged::default(), quiet: false }),
+        None => state.updates.push_back(Update { uri, new: Listing::empty(), quiet: false }),
     }
     set_notice(state, "↻", "There are new changes. Updating in the background.".into());
     next_update(state)
@@ -113,11 +118,7 @@ pub(super) fn next_update(state: &mut AppState) -> Vec<Effect> {
 /// were loaded, the one under the cursor included.
 pub(super) fn updated_page(state: &mut AppState, uri: Uri, p: Page<Track>) -> Vec<Effect> {
     let on_screen = state.active_context.as_ref() == Some(&uri);
-    let old = if on_screen {
-        Some(state.tracks.songs_at(state.tracks.selected))
-    } else {
-        state.track_cache.peek(&uri).cloned().map(Paged::from)
-    };
+    let old = if on_screen { state.store.get(&uri) } else { state.store.held(&uri) }.map(Listing::copy);
     let Some(Update { new, quiet, .. }) = state.updates.front_mut().filter(|u| u.uri == uri && u.new.loading) else {
         return vec![];
     };
@@ -137,7 +138,8 @@ pub(super) fn updated_page(state: &mut AppState, uri: Uri, p: Page<Track>) -> Ve
     if let Some(at) = known {
         new.items.extend_from_slice(&old.items[at..]);
     }
-    let row = old.selected;
+    let cursor = state.cursors.get(&uri).copied().unwrap_or_default();
+    let row = cursor.selected;
     let on = old.items.get(row).map(|t| &t.uri);
     // A list can hold a song twice: stay on the same copy.
     let copy = old.items.iter().take(row).filter(|t| Some(&t.uri) == on).count();
@@ -152,25 +154,27 @@ pub(super) fn updated_page(state: &mut AppState, uri: Uri, p: Page<Track>) -> Ve
     let same = new.items.iter().map(|t| &t.uri).eq(old.items.iter().map(|t| &t.uri));
     let same = same && (known.is_some() || !new.has_more());
     let selected = copies.get(copy).or(copies.last()).copied().unwrap_or(row);
-    let mut list = Paged { selected, sort: old.sort, ..std::mem::take(new) };
+    let mut list = Paged { list: std::mem::take(new), selected, sort: cursor.sort };
     state.updates.pop_front();
     if on_screen {
         // A page the cursor asked for may be on its way: it counts if it still fits.
-        if state.tracks.loading && state.tracks.next_offset() == list.next_offset() {
-            list.loading = true;
-            list.outdated = state.tracks.outdated;
+        let shown = state.songs();
+        if shown.loading && shown.next_offset() == list.next_offset() {
+            (list.loading, list.outdated) = (true, shown.outdated);
         }
         onto_shown(&mut list, &state.tracks_filter);
-        state.tracks = list;
-        tracks_changed(state, &uri, true);
-    } else if list.items.is_empty() {
-        state.track_cache.remove(&uri);
     } else {
         onto_shown(&mut list, "");
-        let length = list.items.iter().map(|t| t.duration).sum();
-        state.track_cache.put(&uri, &list, length, true);
-        if !list.has_more() {
-            read_whole(state, &uri, list.items.len(), length);
+    }
+    if !on_screen && list.items.is_empty() {
+        state.store.remove(&uri);
+    } else {
+        state.cursors.insert(uri.clone(), Cursor { selected: list.selected, sort: list.sort });
+        state.store.put(&uri, list.list);
+        if on_screen {
+            tracks_changed(state, &uri);
+        } else if let Some(list) = state.store.get(&uri).filter(|l| !l.has_more()) {
+            read_whole(state, &uri, list.items.len(), list.length());
         }
     }
     if same && !quiet {
@@ -210,9 +214,6 @@ pub(super) fn liked_now(state: &mut AppState, now: LikedNow) -> Vec<Effect> {
         return read_liked(state);
     }
     let uri: Uri = model::LIKED_URI.into();
-    if state.active_context.as_ref() == Some(&uri) {
-        remember(state, false);
-    }
     update_playlist(state, now.row);
     match now.length {
         Some(length) => state.playlist_lengths.put(&uri, Some(length)),
@@ -221,13 +222,13 @@ pub(super) fn liked_now(state: &mut AppState, now: LikedNow) -> Vec<Effect> {
         None => {}
     }
     let mut fx = vec![];
-    if state.track_cache.peek(&uri).is_some() {
-        state.track_cache.outdate(&uri);
+    if state.store.held(&uri).is_some() {
+        state.store.outdate(&uri);
         let idle = state.updates.is_empty();
         match state.updates.iter_mut().find(|u| u.uri == uri) {
             Some(update) => update.restart(),
             None => {
-                let new = Paged { loading: idle, ..Default::default() };
+                let new = Listing { loading: idle, ..Listing::empty() };
                 state.updates.push_back(Update { uri: uri.clone(), new, quiet: true });
             }
         }
@@ -240,7 +241,7 @@ pub(super) fn liked_now(state: &mut AppState, now: LikedNow) -> Vec<Effect> {
 /// Where the rest of Liked Songs starts in the `old` list, once that's known to
 /// be right. New songs only go on top, so with as many left after the last one
 /// read as there were, they're the same ones: no need to read them.
-pub(super) fn known_rest(old: &Paged<Track>, new: &Paged<Track>) -> Option<usize> {
+pub(super) fn known_rest(old: &Listing<Track>, new: &Listing<Track>) -> Option<usize> {
     if old.skipped != 0 || new.skipped != 0 {
         return None; // where the songs left out were isn't known
     }
@@ -253,9 +254,17 @@ pub(super) fn known_rest(old: &Paged<Track>, new: &Paged<Track>) -> Option<usize
 /// where it starts now. One call when both lists wait for the same page.
 pub(super) fn read_again(state: &mut AppState, ctx: &Uri, offset: u32) -> Vec<Effect> {
     let mut starts = Vec::new();
-    for (list, of) in [(&mut state.tracks, &state.active_context), (&mut state.play_queue, &state.playing_context)] {
-        if of.as_ref() == Some(ctx) && list.outdated.take_if(|at| *at == offset).is_some() {
+    let on_screen = state.active_context.as_ref() == Some(ctx);
+    if let Some(list) = state.store.get_mut(ctx).filter(|_| on_screen) {
+        if list.outdated.take_if(|at| *at == offset).is_some() {
             starts.push(list.next_offset());
+        }
+    }
+    let queued = state.playing_context.as_ref() == Some(ctx);
+    if queued && state.play_queue.outdated.take_if(|at| *at == offset).is_some() {
+        starts.push(state.play_queue.next_offset());
+        if !on_screen {
+            no_longer_coming(state, ctx, offset);
         }
     }
     starts.dedup();
@@ -286,7 +295,6 @@ pub(super) fn rechecked(state: &mut AppState, page: Page<model::Playlist>) -> Ve
     if !recheck_holds(state) {
         return vec![];
     }
-    remember(state, false);
     let changed = update_playlists(state, page);
     recheck_done(state, changed);
     vec![]
@@ -303,12 +311,9 @@ pub(super) fn rechecked_list(state: &mut AppState, uri: Uri, now: Option<model::
     }
     let Some(now) = now else { return fail(state, "This playlist isn't in your library any more.") };
     let on_screen = state.active_context.as_ref() == Some(&uri);
-    if on_screen {
-        remember(state, false);
-    }
     let now = update_playlist(state, now);
     // Also when it changed before and couldn't be read then.
-    if !state.track_cache.is_outdated(&uri) && !(on_screen && state.tracks.items.is_empty() && now.track_count > 0) {
+    if !state.store.is_outdated(&uri) && !(on_screen && state.songs().items.is_empty() && now.track_count > 0) {
         recheck_done(state, false);
         return vec![];
     }
@@ -320,7 +325,7 @@ pub(super) fn update_playlist(state: &mut AppState, mut new: model::Playlist) ->
     /// Beyond this a new length costs too many calls for the few minutes it's off.
     const LENGTH_AGAIN_MAX: u32 = 100;
     let Some(row) = state.playlists.items.iter_mut().find(|p| p.uri == new.uri) else {
-        state.track_cache.outdate(&new.uri); // nothing to compare it with
+        state.store.outdate(&new.uri); // nothing to compare it with
         return new;
     };
     let same = new.version.is_some() && row.version == new.version;
@@ -330,7 +335,7 @@ pub(super) fn update_playlist(state: &mut AppState, mut new: model::Playlist) ->
     }
     let old = std::mem::replace(row, new.clone());
     if !same {
-        state.track_cache.outdate(&new.uri);
+        state.store.outdate(&new.uri);
         // It changed again: what was read of it is old too.
         state.updates.iter_mut().filter(|u| u.uri == new.uri).for_each(Update::restart);
         // An edit made here moved the count and the length already.
@@ -354,12 +359,12 @@ pub(super) fn update_playlists(state: &mut AppState, page: Page<model::Playlist>
     changed
 }
 
-pub(super) fn show_cached(state: &mut AppState, hit: CachedTracks) {
-    state.tracks_duration = hit.duration;
-    state.tracks = hit.into();
-    // A sort cut short by leaving is dropped, not taken up again unasked.
-    if state.tracks.has_more() {
-        state.tracks.sort = None;
+/// A sort cut short by leaving is dropped, not taken up again unasked.
+pub(super) fn drop_cut_sort(state: &mut AppState, uri: &str) {
+    if state.store.get(uri).is_some_and(Listing::has_more) {
+        if let Some(cursor) = state.cursors.get_mut(uri) {
+            cursor.sort = None;
+        }
     }
 }
 
@@ -373,22 +378,9 @@ pub(super) fn check_saved(state: &mut AppState, uri: &str) -> Option<Effect> {
         .then(|| Effect::CheckSaved { uri: uri.to_string() })
 }
 
-/// Save the current track list (and its cursor) to the cache. Search results
-/// are a throwaway context and aren't kept, except by `:go`.
-pub(super) fn remember(state: &mut AppState, fetched_now: bool) {
-    let Some(uri) = state.active_context.as_deref() else { return };
-    if uri.starts_with("spotui:") && uri != model::LIKED_URI || state.tracks.items.is_empty() {
-        return;
-    }
-    state.track_cache.put(uri, &state.tracks, state.tracks_duration, fetched_now);
-}
-
 pub(super) fn request_more_tracks(state: &mut AppState) -> Vec<Effect> {
-    if state.tracks.has_more() && !state.tracks.loading {
-        if let Some(ctx) = state.active_context.clone() {
-            state.tracks.loading = true;
-            return vec![Effect::FetchTracks { context: ctx, offset: state.tracks.next_offset() }];
-        }
-    }
-    vec![]
+    let Some(context) = state.active_context.clone() else { return vec![] };
+    let Some(list) = state.store.get_mut(&context).filter(|l| l.has_more() && !l.loading) else { return vec![] };
+    list.loading = true;
+    vec![Effect::FetchTracks { offset: list.next_offset(), context }]
 }

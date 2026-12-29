@@ -17,6 +17,7 @@ use super::model::{
 use super::ports::Page;
 use super::session::Pending;
 use super::settings::{fit_width, CoverEra, Settings, SettingsPage, ViewMode};
+use super::store::{Cursor, Listing, Paged, Rows, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
@@ -100,85 +101,6 @@ pub enum Overlay {
     Command {
         input: String,
     },
-}
-
-/// A lazily-paged list: what's loaded, where the cursor is, how much remains.
-pub struct Paged<T> {
-    pub items: Vec<T>,
-    pub selected: usize,
-    /// Without the `skipped` rows.
-    pub total: u32,
-    /// Rows Spotify counts so far that aren't in `items` (`Page::skipped`), less
-    /// those only here: the play queue keeps a song removed since.
-    pub skipped: i32,
-    pub loading: bool,
-    /// Its first page couldn't be read: empty, but not known to be.
-    pub failed: bool,
-    /// The offset of a page on its way when the list was edited: it may be from
-    /// before or after, so it's read again.
-    pub outdated: Option<u32>,
-    /// `:sort`, on a track list: see `Paged::matching`.
-    pub sort: Option<Sort>,
-}
-
-impl<T> Default for Paged<T> {
-    fn default() -> Self {
-        Self {
-            items: Vec::new(),
-            selected: 0,
-            total: 0,
-            skipped: 0,
-            loading: false,
-            failed: false,
-            outdated: None,
-            sort: None,
-        }
-    }
-}
-
-impl<T> Paged<T> {
-    pub fn absorb(&mut self, page: Page<T>) {
-        self.items.extend(page.items);
-        self.skipped += page.skipped as i32;
-        self.total = page.total.saturating_add_signed(-self.skipped);
-        self.loading = false;
-        self.failed = false;
-        self.outdated = None;
-    }
-
-    /// Call it before the edit moves where the next page starts.
-    pub fn about_to_change(&mut self) {
-        if self.loading {
-            self.outdated.get_or_insert(self.next_offset());
-        }
-    }
-
-    pub fn load_failed(&mut self) {
-        self.loading = false;
-        self.failed = self.items.is_empty();
-        self.outdated = None;
-    }
-
-    /// Where the next page starts, as Spotify counts.
-    pub fn next_offset(&self) -> u32 {
-        (self.items.len() as u32).saturating_add_signed(self.skipped)
-    }
-
-    pub fn has_more(&self) -> bool {
-        (self.items.len() as u32) < self.total
-    }
-
-    pub fn near_end(&self, margin: usize) -> bool {
-        self.selected + margin >= self.items.len()
-    }
-
-    pub fn move_by(&mut self, delta: i32) {
-        self.selected = step(self.selected, self.items.len(), delta, !self.has_more());
-    }
-
-    pub fn wants_more(&self, margin: usize) -> bool {
-        self.has_more() && !self.loading && self.near_end(margin)
-    }
 }
 
 #[derive(Default)]
@@ -311,7 +233,7 @@ impl ArtistPage {
     /// failed call doesn't look complete.
     pub fn seed_group(&mut self, kind: ReleaseKind) {
         let items: Vec<Release> = self.releases.items.iter().filter(|r| r.kind == kind).cloned().collect();
-        let list = Paged { items, total: self.releases.total, ..Default::default() };
+        let list = Paged::from(Listing::of(items, self.releases.total));
         self.groups.insert(kind, (list, self.releases_at));
         self.seeded.insert(kind);
     }
@@ -491,158 +413,6 @@ pub enum Background {
     PlaylistLength { uri: Uri, offset: u32, sum: Duration },
 }
 
-/// A track list as it was last seen, kept so re-opening it is instant.
-#[derive(Clone)]
-pub struct CachedTracks {
-    pub items: Vec<Track>,
-    pub total: u32,
-    pub skipped: i32,
-    pub selected: usize,
-    pub duration: Duration,
-    /// For Esc and `g`; opening the list anew drops it.
-    pub sort: Option<Sort>,
-    /// When its first page was fetched; freshness is measured from here.
-    stored: Instant,
-    /// Changed in another app since: `g` and Esc still show it, opening it reads it again.
-    outdated: bool,
-}
-
-impl CachedTracks {
-    pub fn next_offset(&self) -> u32 {
-        (self.items.len() as u32).saturating_add_signed(self.skipped)
-    }
-}
-
-impl From<CachedTracks> for Paged<Track> {
-    fn from(c: CachedTracks) -> Self {
-        Self {
-            items: c.items,
-            total: c.total,
-            skipped: c.skipped,
-            selected: c.selected,
-            sort: c.sort,
-            ..Default::default()
-        }
-    }
-}
-
-impl Paged<Track> {
-    /// The same songs as a list of their own, cursor on the first.
-    pub fn songs(&self) -> Self {
-        self.songs_at(0)
-    }
-
-    pub fn songs_at(&self, selected: usize) -> Self {
-        Self {
-            items: self.items.clone(),
-            total: self.total,
-            skipped: self.skipped,
-            selected,
-            sort: self.sort,
-            ..Default::default()
-        }
-    }
-}
-
-/// In-memory cache of opened track lists, keyed by context uri, least
-/// recently used first out. How long an entry stays fresh depends on what
-/// it is (`ttl`).
-pub struct TrackCache {
-    entries: LruCache<Uri, CachedTracks>,
-}
-
-impl Default for TrackCache {
-    fn default() -> Self {
-        Self { entries: LruCache::new(NonZeroUsize::MIN.saturating_add(31)) }
-    }
-}
-
-impl TrackCache {
-    /// Catalog albums never change. Playlists and Liked Songs can be edited
-    /// in other apps, so they go stale quickly.
-    fn ttl(uri: &str) -> Option<Duration> {
-        if uri.starts_with("spotify:album:") {
-            None
-        } else {
-            Some(Duration::from_secs(10 * 60))
-        }
-    }
-
-    pub fn fresh(&mut self, uri: &str) -> Option<&CachedTracks> {
-        let entry = self.entries.peek(uri)?;
-        if entry.outdated || Self::ttl(uri).is_some_and(|ttl| entry.stored.elapsed() >= ttl) {
-            self.remove(uri);
-            return None;
-        }
-        self.entries.get(uri)
-    }
-
-    /// Store the list's current state. `fetched_now` restarts its freshness
-    /// (a first page just arrived); otherwise the original fetch time is kept.
-    pub fn put(&mut self, uri: &str, tracks: &Paged<Track>, duration: Duration, fetched_now: bool) {
-        let (stored, outdated) = match self.entries.peek(uri) {
-            Some(old) if !fetched_now => (old.stored, old.outdated),
-            _ => (Instant::now(), false),
-        };
-        let entry = CachedTracks {
-            items: tracks.items.clone(),
-            total: tracks.total,
-            skipped: tracks.skipped,
-            selected: tracks.selected,
-            duration,
-            sort: tracks.sort,
-            stored,
-            outdated,
-        };
-        self.entries.put(uri.to_string(), entry);
-    }
-
-    pub fn is_outdated(&self, uri: &str) -> bool {
-        self.entries.peek(uri).is_some_and(|e| e.outdated)
-    }
-
-    pub fn outdate(&mut self, uri: &str) {
-        if let Some(entry) = self.entries.peek_mut(uri) {
-            entry.outdated = true;
-        }
-    }
-
-    /// Read without touching LRU order or freshness: for showing what's known.
-    pub fn peek(&self, uri: &str) -> Option<&CachedTracks> {
-        self.entries.peek(uri)
-    }
-
-    pub fn remove(&mut self, uri: &str) {
-        self.entries.pop(uri);
-    }
-
-    #[cfg(test)]
-    pub fn age(&mut self, uri: &str, by: Duration) {
-        if let Some(e) = self.entries.peek_mut(uri) {
-            e.stored -= by;
-        }
-    }
-
-    #[cfg(test)]
-    pub fn contains(&self, uri: &str) -> bool {
-        self.entries.contains(uri)
-    }
-}
-
-/// Move a list cursor by `delta`. Wrapping past either end is allowed only once
-/// the whole list is loaded (`wrap`); until then both ends are hard stops.
-pub fn step(selected: usize, len: usize, delta: i32, wrap: bool) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    let target = selected as i64 + i64::from(delta);
-    if wrap {
-        target.rem_euclid(len as i64) as usize
-    } else {
-        target.clamp(0, len as i64 - 1) as usize
-    }
-}
-
 impl AppState {
     pub fn lib_filter(&self) -> &str {
         &self.lib_filters[self.lib_mode.index()]
@@ -658,7 +428,7 @@ pub struct Recheck {
 /// A list that changed in another app, read again page by page.
 pub struct Update {
     pub uri: Uri,
-    pub new: Paged<Track>,
+    pub new: Listing<Track>,
     /// Not asked for with `:refresh`, so nothing is said.
     pub quiet: bool,
 }
@@ -674,7 +444,7 @@ impl Update {
     /// From the first page, once the one on its way is in.
     pub fn restart(&mut self) {
         let loading = self.new.loading;
-        self.new = Paged { loading, outdated: loading.then_some(0), ..Default::default() };
+        self.new = Listing { loading, outdated: loading.then_some(0), ..Listing::empty() };
     }
 }
 
@@ -757,11 +527,12 @@ pub struct AppState {
     /// When the resting cursor's next page is asked for, and for which list
     /// (`rest_then_page`).
     pub page_due: Option<(Instant, u8)>,
-    pub tracks: Paged<Track>,
+    /// Every track list seen (`songs()` is the one on screen).
+    pub store: Store,
+    /// Where each track list's cursor is, and its order.
+    pub cursors: HashMap<Uri, Cursor>,
     /// Name filter (`:/text`) on the track list shown; cleared when another opens.
     pub tracks_filter: String,
-    pub tracks_duration: std::time::Duration,
-    pub track_cache: TrackCache,
     /// What plays next: the list playback was started from, kept apart from
     /// the list on screen so browsing never changes it.
     pub playing_context: Option<Uri>,
@@ -902,10 +673,9 @@ impl AppState {
             search_query: None,
             search_due: None,
             page_due: None,
-            tracks: Paged::default(),
+            store: Store::default(),
+            cursors: HashMap::new(),
             tracks_filter: String::new(),
-            tracks_duration: std::time::Duration::ZERO,
-            track_cache: TrackCache::default(),
             playing_context: None,
             play_queue: Paged::default(),
             failed_in_row: 0,
@@ -984,18 +754,69 @@ impl AppState {
         }
     }
 
+    /// The track list on screen; empty when none is.
+    pub fn songs(&self) -> &Listing<Track> {
+        static NONE: Listing<Track> = Listing::empty();
+        self.active_context.as_deref().and_then(|uri| self.store.get(uri)).unwrap_or(&NONE)
+    }
+
+    pub fn songs_mut(&mut self) -> Option<&mut Listing<Track>> {
+        self.store.get_mut(self.active_context.as_deref()?)
+    }
+
+    pub fn track_cursor(&self) -> Cursor {
+        self.active_context.as_ref().and_then(|uri| self.cursors.get(uri)).copied().unwrap_or_default()
+    }
+
+    fn track_cursor_mut(&mut self) -> Option<&mut Cursor> {
+        Some(self.cursors.entry(self.active_context.clone()?).or_default())
+    }
+
+    pub fn select_song(&mut self, at: usize) {
+        if let Some(cursor) = self.track_cursor_mut() {
+            cursor.selected = at;
+        }
+    }
+
+    pub fn sort_songs_by(&mut self, sort: Option<Sort>) {
+        if let Some(cursor) = self.track_cursor_mut() {
+            cursor.sort = sort;
+        }
+    }
+
+    /// A list on screen without a reply; under a stand-in address when none is open.
+    #[cfg(test)]
+    pub fn show_songs(&mut self, page: Page<Track>) {
+        let uri = self.active_context.get_or_insert_with(|| "spotify:playlist:shown".into()).clone();
+        if self.store.get(&uri).is_none() {
+            self.store.put(&uri, Listing::empty());
+        }
+        self.store.absorb(&uri, page);
+    }
+
+    /// The list on screen as it shows.
+    pub fn rows(&self) -> Rows<'_, Track> {
+        let Cursor { selected, sort } = self.track_cursor();
+        Rows { list: self.songs(), selected, sort }
+    }
+
+    /// Change a list held and where its cursor is, together.
+    pub fn edit_rows<R>(&mut self, uri: &str, change: impl FnOnce(&mut Paged<Track>) -> R) -> Option<R> {
+        let list = self.store.get_mut(uri)?;
+        let cursor = self.cursors.entry(uri.to_string()).or_default();
+        let mut rows = Paged { list: std::mem::take(list), selected: cursor.selected, sort: cursor.sort };
+        let result = change(&mut rows);
+        (*list, cursor.selected) = (rows.list, rows.selected);
+        Some(result)
+    }
+
     /// What an opened list told us: its song count, and its length once every
-    /// song is loaded. From the list on screen or the track cache: 0 calls.
+    /// song is loaded. 0 calls.
     pub fn opened_list_info(&self, uri: &str) -> Option<(u32, Option<Duration>)> {
         let on_screen = self.active_context.as_deref() == Some(uri);
-        let (total, loaded, length) = if on_screen {
-            (self.tracks.total, self.tracks.items.len(), self.tracks_duration)
-        } else {
-            let c = self.track_cache.peek(uri)?;
-            (c.total, c.items.len(), c.duration)
-        };
-        let complete = total > 0 && loaded as u32 >= total;
-        Some((total, complete.then_some(length)))
+        let list = if on_screen { self.songs() } else { self.store.held(uri)? };
+        let complete = list.total > 0 && list.items.len() as u32 >= list.total;
+        Some((list.total, complete.then(|| list.length())))
     }
 
     /// An album saved or an artist followed, as far as anything here says.
@@ -1063,7 +884,7 @@ impl AppState {
             }
         }
         if uri.starts_with("spotify:album:") && self.active_context.as_deref() == Some(uri) {
-            return self.tracks.items.first().map(|t| t.album.clone()).filter(|a| !a.is_empty());
+            return self.songs().items.first().map(|t| t.album.clone()).filter(|a| !a.is_empty());
         }
         None
     }

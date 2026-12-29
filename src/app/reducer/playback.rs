@@ -79,18 +79,17 @@ pub(super) fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     let on_screen = matches!(state.view, View::Tracks) && state.active_context.as_deref() == Some(ctx.as_str());
     if !on_screen {
         park_view(state);
-        remember(state, false);
-        // The copy in memory follows edits, the queue doesn't. Read as far as the
+        // The list held follows edits, the queue doesn't. Read as far as the
         // queue, it's right even without the playing song: that one was removed.
-        // A search kept there may be another one.
+        // A search held may be another one.
         let read = state.play_queue.next_offset();
-        let right = |c: &CachedTracks| c.next_offset() >= read || c.items.iter().any(is_playing);
-        let kept = state.track_cache.peek(&ctx).filter(|c| ctx != "spotui:search" && right(c));
-        if let Some(kept) = kept.cloned() {
-            show_cached(state, kept);
+        let right = |l: &Listing<Track>| l.next_offset() >= read || l.items.iter().any(is_playing);
+        if ctx != "spotui:search" && state.store.held(&ctx).is_some_and(right) {
+            drop_cut_sort(state, &ctx);
+            state.store.show(&ctx);
         } else {
-            state.tracks = state.play_queue.songs();
-            state.tracks_duration = state.tracks.items.iter().map(|t| t.duration).sum();
+            state.store.put(&ctx, state.play_queue.copy());
+            state.cursors.insert(ctx.clone(), Cursor { selected: 0, sort: state.play_queue.sort });
         }
         state.active_context = Some(ctx);
     }
@@ -101,13 +100,13 @@ pub(super) fn go_to_playing(state: &mut AppState) -> Vec<Effect> {
     state.go_to_song = None;
     // The list on screen may have changed since: then the first copy will do.
     let at = state.play_queue.selected;
-    let found = if state.tracks.items.get(at).is_some_and(is_playing) {
+    let found = if state.songs().items.get(at).is_some_and(is_playing) {
         Some(at)
     } else {
-        state.tracks.items.iter().position(is_playing)
+        state.songs().items.iter().position(is_playing)
     };
     if let Some(i) = found {
-        state.tracks.selected = i;
+        state.select_song(i);
     }
     let ctx = state.active_context.clone().unwrap_or_default();
     check_saved(state, &ctx).into_iter().collect()
@@ -138,18 +137,22 @@ pub(super) fn unavailable(t: &Track) -> String {
 /// Play the list on screen from its cursor: it becomes the play queue.
 pub(super) fn play_from_view(state: &mut AppState, context: Uri) -> Vec<Effect> {
     // Only an order on screen is played: not one still waiting for the list.
-    let list = Paged { selected: state.tracks.selected, sort: state.tracks.sorted(), ..state.tracks.songs() };
+    let rows = state.rows();
+    let list = Paged { list: rows.list.copy(), selected: rows.selected, sort: rows.sorted() };
     let back = state.back.clone();
     play_list(state, context, list, back)
 }
 
 /// An album from an artist page, from track 1, with it as the queue. Kept in
-/// the track cache, so playing it again costs nothing.
+/// the store, so playing it again costs nothing.
 pub(super) fn play_album(state: &mut AppState, album: Uri, list: Paged<Track>, back: Vec<Uri>) -> Vec<Effect> {
     // From track 1, whatever order it was last seen in.
     let list = Paged { selected: 0, sort: None, ..list };
-    let duration = list.items.iter().map(|t| t.duration).sum();
-    state.track_cache.put(&album, &list, duration, true);
+    // Its cursor stays if it's the one on screen.
+    if state.active_context.as_ref() != Some(&album) {
+        state.cursors.remove(&album);
+    }
+    state.store.put(&album, list.copy());
     play_list(state, album, list, back)
 }
 

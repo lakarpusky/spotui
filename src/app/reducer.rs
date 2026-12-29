@@ -22,9 +22,10 @@ use super::ports::{LengthPage, LikedNow, Page, LENGTH_MAX_TRACKS};
 use super::session::Session;
 use super::settings::{Row, SettingsPage, ViewMode};
 use super::state::{
-    step, AppState, ArtistPage, Background, CachedTracks, Deck, LibraryMode, LikedReading, Overlay, Paged, Pane,
-    Recheck, Typing, Update, View, WebLogin,
+    AppState, ArtistPage, Background, Deck, LibraryMode, LikedReading, Overlay, Pane, Recheck, Typing, Update, View,
+    WebLogin,
 };
+use super::store::{step, Cursor, Listing, Paged};
 use background::*;
 use commands::*;
 use covers::*;
@@ -365,7 +366,7 @@ fn apply_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             let picked = state
                 .pending_album
                 .take_if(|(uri, _)| p.offset == 0 && *uri == ctx)
-                .map(|(_, back)| (Paged { items: p.items.clone(), total: p.total, ..Default::default() }, back));
+                .map(|(_, back)| (Paged::from(Listing::of(p.items.clone(), p.total)), back));
             let mut fx = tracks_loaded(state, ctx.clone(), p);
             if let Some((list, back)) = picked {
                 fx.extend(play_album(state, ctx, list, back));
@@ -691,12 +692,16 @@ fn request_failed(state: &mut AppState, effect: &Effect) {
         Effect::FetchTracks { context, offset } => {
             state.fetching.remove(&(context.clone(), *offset));
             if state.active_context.as_ref() == Some(context) {
-                state.tracks.load_failed();
+                if let Some(list) = state.songs_mut() {
+                    list.load_failed();
+                }
                 // Read for a sort: don't go on asking.
-                if state.tracks.has_more() {
-                    state.tracks.sort = None;
+                if state.songs().has_more() {
+                    state.sort_songs_by(None);
                 }
                 state.go_to_song = None;
+            } else if let Some(list) = state.store.get_mut(context).filter(|l| l.next_offset() == *offset) {
+                list.load_failed();
             }
             if state.playing_context.as_ref() == Some(context) {
                 state.play_queue.load_failed();

@@ -80,21 +80,18 @@ pub(super) fn song_list(state: &AppState, name: Option<&str>) -> Result<model::P
 /// Find something added by name: in the list loaded here if all of it is, else
 /// the effect reads it from disk or Spotify.
 pub(super) fn look_up(state: &mut AppState, among: Added, name: &str) -> Vec<Effect> {
-    fn whole<T>(list: &Paged<T>) -> bool {
+    fn whole<T>(list: &Listing<T>) -> bool {
         settled(list) && !list.has_more()
     }
     let lookup = Lookup { among, name: name.to_string() };
     let found = match &lookup.among {
         Added::Albums => whole(&state.albums).then(|| lookup.albums(&state.albums.items)),
         Added::Artists => whole(&state.artists).then(|| lookup.artists(&state.artists.items)),
-        Added::Songs(list) if state.active_context.as_deref() == Some(list.uri.as_str()) => {
-            whole(&state.tracks).then(|| lookup.songs(&state.tracks.items, list))
+        Added::Songs(list) => {
+            let open = state.active_context.as_deref() == Some(list.uri.as_str());
+            let songs = if open { Some(state.songs()) } else { state.store.fresh(&list.uri) };
+            songs.filter(|l| whole(l)).map(|l| lookup.songs(&l.items, list))
         }
-        Added::Songs(list) => state
-            .track_cache
-            .fresh(&list.uri)
-            .filter(|c| c.items.len() as u32 >= c.total)
-            .map(|c| lookup.songs(&c.items, list)),
     };
     if let Some(found) = found {
         return remove_found(state, &lookup, found);
@@ -122,21 +119,24 @@ pub(super) fn keep_list(state: &mut AppState, lookup: &Lookup, all: Listed) -> V
         }
         Listed::Songs(all) => {
             let Added::Songs(list) = &lookup.among else { return vec![] };
-            let duration = all.iter().map(|t| t.duration).sum();
-            let mut songs = Paged::default();
-            songs.absorb(page(all));
-            let last = songs.items.len().saturating_sub(1);
-            if state.active_context.as_deref() != Some(list.uri.as_str()) {
-                songs.selected = state.track_cache.peek(&list.uri).map_or(0, |c| c.selected).min(last);
-                songs.sort = state.track_cache.peek(&list.uri).and_then(|c| c.sort);
-                state.track_cache.put(&list.uri, &songs, duration, true);
-            } else if settled(&state.tracks) {
-                songs.selected = state.tracks.selected.min(last);
-                songs.sort = state.tracks.sort;
-                state.tracks = songs;
-                state.tracks_duration = duration;
-                remember(state, true);
+            let open = state.active_context.as_deref() == Some(list.uri.as_str());
+            // Not over a page on its way.
+            if open && !settled(state.songs()) {
+                return vec![];
             }
+            if !open && state.store.held(&list.uri).is_none() {
+                state.cursors.remove(&list.uri);
+            }
+            let mut songs = Listing::empty();
+            songs.absorb(page(all));
+            if let Some(cursor) = state.cursors.get_mut(&list.uri) {
+                cursor.selected = cursor.selected.min(songs.items.len().saturating_sub(1));
+            }
+            // A list taken in off screen mustn't push out the one on screen.
+            if let Some(shown) = state.active_context.as_deref() {
+                state.store.show(shown);
+            }
+            state.store.put(&list.uri, songs);
             vec![]
         }
         _ => vec![],
@@ -171,7 +171,8 @@ pub(super) fn under_cursor(state: &AppState) -> Result<Edit, String> {
             Some(open) if open.starts_with("spotify:album:") => album_target(state).map(Edit::Unsave),
             Some(open) => {
                 // Still loading or failed isn't empty.
-                let empty = state.tracks.items.is_empty() && !state.tracks.loading && !state.tracks.failed;
+                let songs = state.songs();
+                let empty = songs.items.is_empty() && !songs.loading && !songs.failed;
                 match state.playlists.items.iter().find(|p| empty && p.uri == open) {
                     Some(p) => Some(Edit::Remove(p.clone())),
                     None => Some(song_out_of(state, open)?),
@@ -242,14 +243,9 @@ pub(super) fn liked_says(state: &AppState, uri: &str) -> Option<bool> {
     if let Some(liked) = state.saved.get(uri) {
         return Some(*liked);
     }
-    let (songs, whole) = if state.active_context.as_deref() == Some(model::LIKED_URI) {
-        let l = &state.tracks;
-        (&l.items, !l.loading && !l.failed && !l.has_more() && l.skipped == 0)
-    } else {
-        let kept = state.track_cache.peek(model::LIKED_URI)?;
-        (&kept.items, kept.items.len() as u32 >= kept.total && kept.skipped == 0)
-    };
-    if songs.iter().any(|t| t.uri == uri) {
+    let songs = state.store.get(model::LIKED_URI)?;
+    let whole = !songs.loading && !songs.failed && !songs.has_more() && songs.skipped == 0;
+    if songs.items.iter().any(|t| t.uri == uri) {
         Some(true)
     } else {
         whole.then_some(false)
@@ -348,7 +344,7 @@ pub(super) fn song_target(state: &AppState) -> Option<Track> {
 /// The song under the cursor, with `[2]` focused on a track list.
 pub(super) fn picked_song(state: &AppState) -> Option<Track> {
     (state.focus == Pane::Tracks && matches!(state.view, View::Tracks))
-        .then(|| state.tracks.picked(&state.tracks_filter).cloned())
+        .then(|| state.rows().picked(&state.tracks_filter).cloned())
         .flatten()
 }
 
@@ -367,12 +363,12 @@ pub(super) fn album_target(state: &AppState) -> Option<model::Album> {
         }
         View::Tracks => {
             let uri = state.active_context.clone().filter(|c| c.starts_with("spotify:album:"))?;
-            let first = state.tracks.items.first();
+            let first = state.songs().items.first();
             Some(model::Album {
                 name: state.context_name(&uri).or_else(|| first.map(|t| t.album.clone())).unwrap_or_default(),
                 artist: first.map(|t| t.artist_line()).unwrap_or_default(),
                 cover_url: first.and_then(|t| t.cover_url.clone()),
-                track_count: Some(state.tracks.total),
+                track_count: Some(state.songs().total),
                 uri,
             })
         }
@@ -384,12 +380,9 @@ pub(super) fn album_target(state: &AppState) -> Option<model::Album> {
 /// start from something that's there.
 pub(super) fn already_done(state: &AppState, edit: &Edit) -> Option<String> {
     let holds = |list: &str, track: &Track| {
-        let loaded = if state.active_context.as_deref() == Some(list) {
-            Some(&state.tracks.items)
-        } else {
-            state.track_cache.peek(list).map(|c| &c.items)
-        };
-        loaded.is_some_and(|items| items.iter().any(|i| i.uri == track.uri))
+        let open = state.active_context.as_deref() == Some(list);
+        let loaded = if open { Some(state.songs()) } else { state.store.held(list) };
+        loaded.is_some_and(|l| l.items.iter().any(|i| i.uri == track.uri))
     };
     match edit {
         Edit::Like(t) => {
@@ -468,7 +461,8 @@ pub(super) fn edited(state: &mut AppState, edit: Edit) -> Vec<Effect> {
             // Esc can't lead back to it.
             state.back.retain(|u| *u != p.uri);
             state.playing_back.retain(|u| *u != p.uri);
-            state.track_cache.remove(&p.uri);
+            state.store.remove(&p.uri);
+            state.cursors.remove(&p.uri);
             state.updates.retain(|u| u.uri != p.uri);
             state.playlist_lengths.remove(&p.uri);
             format!("Removed “{}”", p.name)
@@ -533,9 +527,9 @@ pub(super) fn shift_queue(state: &mut AppState, edit: &Edit) {
         Some(uri) => {
             // The list as edited here has Spotify's order; the queue may be older.
             let now = if state.active_context.as_deref() == Some(list) {
-                &state.tracks.items
+                &state.songs().items
             } else {
-                state.track_cache.peek(list).map_or(&state.play_queue.items, |c| &c.items)
+                state.store.held(list).map_or(&state.play_queue.items, |l| &l.items)
             };
             let read = state.play_queue.next_offset() as usize;
             -(now.iter().take(read).filter(|t| t.uri == *uri).count() as i32)
@@ -544,9 +538,9 @@ pub(super) fn shift_queue(state: &mut AppState, edit: &Edit) {
     state.play_queue.skipped += by;
 }
 
-/// Edit a track list in place: on screen, or its cached copy. `change` says by
-/// how many songs the list grew; `unseen` stands in when none was edited, and
-/// a copy that didn't hold the song is dropped (the next open reads it again).
+/// Edit a track list in place. `change` says by how many songs the list grew;
+/// `unseen` stands in when none was edited, and a list off screen that didn't
+/// hold the song is dropped (the next open reads it again).
 pub(super) fn edit_list(
     state: &mut AppState,
     uri: &str,
@@ -554,43 +548,27 @@ pub(super) fn edit_list(
     unseen: i32,
     change: impl Fn(&mut Paged<Track>, &str) -> i32,
 ) {
-    let length = |list: &Paged<Track>| list.items.iter().map(|t| t.duration).sum::<Duration>();
     let open = state.active_context.as_deref() == Some(uri);
-    if open {
-        state.tracks.about_to_change();
+    // Off screen too: a page on its way must still be told apart once it lands.
+    if let Some(list) = state.store.get_mut(uri) {
+        list.about_to_change();
     }
     if let Some(Update { new, .. }) = state.updates.iter_mut().find(|u| u.uri == uri) {
         new.about_to_change();
         if !new.items.is_empty() {
-            change(new, "");
+            let mut list = Paged::from(std::mem::take(new));
+            change(&mut list, "");
+            *new = list.list;
         }
     }
-    let seen = if open && !state.tracks.items.is_empty() {
-        let delta = change(&mut state.tracks, &state.tracks_filter);
-        state.tracks_duration = length(&state.tracks);
-        remember(state, false);
-        // An emptied list isn't remembered, so its old copy has to go.
-        if state.tracks.items.is_empty() {
-            state.track_cache.remove(uri);
-        }
-        Some(delta)
-    } else {
-        let kept = state.track_cache.peek(uri).filter(|_| !open).cloned();
-        let edited = kept.map(|c| {
-            let mut list = Paged::from(c);
-            (change(&mut list, ""), list)
-        });
-        match edited {
-            Some((delta, list)) if delta != 0 => {
-                state.track_cache.put(uri, &list, length(&list), false);
-                Some(delta)
-            }
-            _ => {
-                state.track_cache.remove(uri);
-                None
-            }
-        }
-    };
+    // Off screen, a list read and found empty follows too.
+    let held = state.store.get(uri).is_some_and(|l| !l.items.is_empty() || (!open && !l.loading && !l.failed));
+    let filter = if open { state.tracks_filter.clone() } else { String::new() };
+    let delta = held.then(|| state.edit_rows(uri, |list| change(list, &filter))).flatten();
+    let seen = delta.filter(|&d| open || d != 0);
+    if !open && seen.is_none() {
+        state.store.remove(uri);
+    }
     let delta = seen.unwrap_or(unseen);
     if let Some(row) = state.playlists.items.iter_mut().find(|p| p.uri == uri) {
         row.track_count = row.track_count.saturating_add_signed(delta);
@@ -628,7 +606,7 @@ pub(super) fn takes_new<T>(list: &Paged<T>, on_screen: bool) -> bool {
 
 /// Loaded and no page on its way: an edit in place can't clash with one
 /// arriving at the old offset.
-pub(super) fn settled<T>(list: &Paged<T>) -> bool {
+pub(super) fn settled<T>(list: &Listing<T>) -> bool {
     !list.items.is_empty() && !list.loading
 }
 
