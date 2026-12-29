@@ -112,15 +112,12 @@ impl Runtime {
         }
 
         quit_on_signals(&self.tx)?;
-        // Before the events: both read the terminal's answers themselves.
+        // Before the events: it reads the terminal's answer itself.
         {
             let _t = timing::start("terminal background query");
             theme::use_light(theme::terminal_is_light());
         }
-        {
-            let _t = timing::start("terminal image support query");
-            self.viewports.covers = Covers::query();
-        }
+        self.viewports.covers = Covers::detect();
         let mut events = EventStream::new();
         let mut tick = time::interval(TICK);
 

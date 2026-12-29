@@ -1,9 +1,10 @@
-//! Cover art as rows of spans: a real image where the terminal takes Kitty's
-//! graphics protocol, else half-blocks.
+//! Cover art as rows of spans: a real image in the terminals that draw Kitty's
+//! (Kitty, Ghostty, Rex), else half-blocks.
 
 use std::collections::HashMap;
 use std::io::Write;
 
+use crossterm::terminal::window_size;
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, Rgb, RgbImage, RgbaImage};
 use ratatui::buffer::Buffer;
@@ -41,14 +42,26 @@ struct Graphics {
 }
 
 impl Covers {
-    /// Ask the terminal what it can draw. Call on the alternate screen, before
-    /// any event is read.
-    pub fn query() -> Self {
-        let picker = Picker::from_query_stdio().ok().filter(|p| p.protocol_type() == ProtocolType::Kitty);
-        let tmux = std::env::var("TERM").is_ok_and(|term| term.starts_with("tmux"))
-            || std::env::var("TERM_PROGRAM").is_ok_and(|term| term == "tmux");
-        let graphics = picker.map(|p| Graphics {
-            cell: p.font_size(),
+    /// What the terminal can draw, told by its name and size. It isn't asked: the
+    /// answer comes on stdin, where reading it can take key presses.
+    pub fn detect() -> Self {
+        let var = |name| std::env::var(name).unwrap_or_default();
+        let tmux = var("TERM").starts_with("tmux") || var("TERM_PROGRAM") == "tmux";
+        let cell = window_size().ok().and_then(|size| {
+            let cell = (size.width.checked_div(size.columns)?, size.height.checked_div(size.rows)?);
+            (cell.0 > 0 && cell.1 > 0).then_some(cell)
+        });
+        let draws = |&cell: &(u16, u16)| {
+            if tmux {
+                // The library tells the outer terminal from the environment, and
+                // turns tmux's passthrough on.
+                Picker::from_fontsize(cell).protocol_type() == ProtocolType::Kitty
+            } else {
+                draws_images(&var("TERM")) || draws_images(&var("TERM_PROGRAM"))
+            }
+        };
+        let graphics = cell.filter(draws).map(|cell| Graphics {
+            cell,
             tmux,
             // An id travels as a cell colour, so 24 bits. Starting from the
             // process's own, two programs in one terminal rarely meet.
@@ -86,6 +99,11 @@ impl Covers {
             None => half_blocks(cover, cols, rows),
         }
     }
+}
+
+/// By the names Kitty, Ghostty and Rex give in `TERM` or `TERM_PROGRAM`.
+fn draws_images(name: &str) -> bool {
+    matches!(name, "xterm-kitty" | "xterm-ghostty" | "ghostty" | "rex")
 }
 
 impl Graphics {

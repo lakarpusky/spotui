@@ -184,7 +184,7 @@ list sorts what's loaded so far; the rest joins the order as you scroll.
 |---|---|
 | `:go:artist` `:go:album` | open the song's artist or album |
 | `:refresh` | retry a failed load, or get changes made in other apps (once every 30 s) |
-| `:settings` | shuffle, repeat, layout, columns, cover style (styles beyond the default need Kitty graphics: Kitty, Ghostty, Rex) |
+| `:settings` | shuffle, repeat, layout, columns, cover style (styles beyond the default need Kitty graphics: Kitty, Ghostty, Rex; inside tmux, Kitty only) |
 | `:vol <0-100>` | set volume |
 | `:play` `:pause` `:shuffle` `:repeat` | same as `Space`, `s` and `r` |
 | `:logout` | delete saved logins and quit |
