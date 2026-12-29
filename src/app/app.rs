@@ -140,17 +140,29 @@ impl App {
             album_column,
             time_column,
             cover_era,
+            theme,
         } = settings;
         let mut state = Self::new();
         (state.player.volume, state.player.shuffle, state.player.repeat) = (volume, shuffle, repeat);
-        state.settings = Prefs { lib_width, track_view, artist_view, album_column, time_column, cover_era };
+        state.settings = Prefs { lib_width, track_view, artist_view, album_column, time_column, cover_era, theme };
         state
     }
 
     pub fn settings(&self) -> Settings {
-        let Prefs { lib_width, track_view, artist_view, album_column, time_column, cover_era } = self.settings;
+        let Prefs { lib_width, track_view, artist_view, album_column, time_column, cover_era, theme } = self.settings;
         let Player { volume, shuffle, repeat, .. } = self.player;
-        Settings { volume, shuffle, repeat, lib_width, track_view, artist_view, album_column, time_column, cover_era }
+        Settings {
+            volume,
+            shuffle,
+            repeat,
+            lib_width,
+            track_view,
+            artist_view,
+            album_column,
+            time_column,
+            cover_era,
+            theme,
+        }
     }
 
     /// R can help: the Web API login was refused, or the stream needs it.

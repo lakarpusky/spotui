@@ -2,7 +2,7 @@
 
 use crate::app::model::RepeatMode;
 use crate::app::nav::{Pane, Screen};
-use crate::app::settings::{CoverEra, Row, ViewMode};
+use crate::app::settings::{CoverEra, Row, Theme, ViewMode};
 use crate::app::App;
 use crate::ui::theme;
 use crate::ui::view::*;
@@ -225,6 +225,11 @@ pub(in crate::ui) fn settings_page(f: &mut Frame, area: Rect, state: &App, picke
                 let views = vec![choice("grid", is(ViewMode::Grid)), dot(), choice("list", is(ViewMode::List))];
                 ("Releases", views)
             }
+            Row::Theme => {
+                let is = |theme| state.settings.theme == theme;
+                let themes = vec![choice("dark", is(Theme::Dark)), dot(), choice("light", is(Theme::Light))];
+                ("Theme", themes)
+            }
             Row::AlbumColumn => ("Album", switch(state.settings.album_column)),
             Row::TimeColumn => ("Time", switch(state.settings.time_column)),
             Row::CoverEra => {
@@ -263,6 +268,7 @@ pub(in crate::ui) fn settings_page(f: &mut Frame, area: Rect, state: &App, picke
         Row::LibraryWidth => "How wide the left panel is",
         Row::TrackView => "How songs are laid out in track lists",
         Row::ArtistView => "How an artist's albums are laid out",
+        Row::Theme => "The colors of spotui, its background included",
         Row::AlbumColumn => "Each song's album name, in wide windows",
         Row::TimeColumn => "How long each song is",
         Row::CoverEra if !images => "This terminal can't show images, only blocks",

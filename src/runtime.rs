@@ -26,7 +26,7 @@ use crate::app::settings::Settings;
 use crate::app::{bootstrap_effects, snapshot, update, Action, App, Effect, Intent};
 use crate::timing::{self, Tally, Timer};
 use crate::ui::covers::Covers;
-use crate::ui::{keymap, theme, view};
+use crate::ui::{keymap, view};
 
 #[cfg(test)]
 mod tests;
@@ -112,11 +112,6 @@ impl Runtime {
         }
 
         quit_on_signals(&self.tx)?;
-        // Before the events: it reads the terminal's answer itself.
-        {
-            let _t = timing::start("terminal background query");
-            theme::use_light(theme::terminal_is_light());
-        }
         self.viewports.covers = Covers::detect();
         let mut events = EventStream::new();
         let mut tick = time::interval(TICK);

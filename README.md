@@ -1,8 +1,8 @@
 # spotui
 
 A Spotify player for the terminal, driven from the keyboard. It plays the audio
-itself, so the Spotify app doesn't need to be open, and follows your terminal's
-light or dark background. Written in Rust with ratatui and librespot.
+itself, so the Spotify app doesn't need to be open, and has a dark and a light
+theme. Written in Rust with ratatui and librespot.
 
 > I made spotui for my own use and liking.
 
@@ -184,7 +184,7 @@ list sorts what's loaded so far; the rest joins the order as you scroll.
 |---|---|
 | `:go:artist` `:go:album` | open the song's artist or album |
 | `:refresh` | retry a failed load, or get changes made in other apps (once every 30 s) |
-| `:settings` | shuffle, repeat, layout, columns, cover style (styles beyond the default need Kitty graphics: Kitty, Ghostty, Rex; inside tmux, Kitty only) |
+| `:settings` | shuffle, repeat, layout, theme (dark or light), columns, cover style (styles beyond the default need Kitty graphics: Kitty, Ghostty, Rex; inside tmux, Kitty only) |
 | `:vol <0-100>` | set volume |
 | `:play` `:pause` `:shuffle` `:repeat` | same as `Space`, `s` and `r` |
 | `:logout` | delete saved logins and quit |

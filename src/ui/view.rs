@@ -8,19 +8,22 @@ use crate::app::nav::ArtistShown;
 use crate::app::nav::{Overlay, Pane};
 use crate::app::player::Player;
 use crate::app::ports::PortError;
-use crate::app::settings::{fit_width, library_max, TWO_PANES};
+use crate::app::settings::{fit_width, library_max, Theme, TWO_PANES};
 use crate::app::App;
 use crate::ui::covers::Covers;
 use crate::ui::theme;
 use crate::ui::widgets::*;
 use crate::util::{fmt_length, plural, truncate};
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::Color;
 use ratatui::text::Span;
 use ratatui::Frame;
 use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
 
 pub fn draw(f: &mut Frame, state: &App, view: &mut Viewports) {
+    theme::use_light(state.settings.theme == Theme::Light);
     let area = f.area();
     let list_area = panes(f, area, state, view);
 
@@ -45,6 +48,21 @@ pub fn draw(f: &mut Frame, state: &App, view: &mut Viewports) {
         toast(f, list_area, icon, msg, theme::green());
     } else if let Some((_, msg)) = state.retrying.last() {
         toast(f, list_area, "⚠", msg, theme::amber());
+    }
+    paint_theme(f.buffer_mut());
+}
+
+/// The theme's ground, and its body color for text given none: the terminal's own
+/// colors may be the other theme's. Last, since `Clear` resets cells.
+fn paint_theme(screen: &mut Buffer) {
+    let colors = theme::colors();
+    for cell in &mut screen.content {
+        if cell.bg == Color::Reset {
+            cell.bg = colors.ground;
+        }
+        if cell.fg == Color::Reset {
+            cell.fg = colors.white;
+        }
     }
 }
 

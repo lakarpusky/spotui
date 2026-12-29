@@ -16,7 +16,7 @@ use crate::app::playback::{connection_changed, skip, start_track};
 use crate::app::player::Transport;
 use crate::app::ports::Page;
 use crate::app::search::{close_overlay, open_search, search_edit, set_category, type_query};
-use crate::app::settings::{Row, ViewMode};
+use crate::app::settings::{Row, Theme, ViewMode};
 use crate::app::store::{step, Listing};
 use crate::app::sync::{ask_recheck, check_saved};
 use crate::app::{filter, model, sync, Action, App, Effect};
@@ -888,6 +888,9 @@ pub(in crate::app) fn change_setting(state: &mut App, row: Row, delta: i32) -> V
         Row::ArtistView => {
             state.settings.artist_view =
                 if state.settings.artist_view == ViewMode::Grid { ViewMode::List } else { ViewMode::Grid };
+        }
+        Row::Theme => {
+            state.settings.theme = if state.settings.theme == Theme::Dark { Theme::Light } else { Theme::Dark };
         }
         Row::AlbumColumn => state.settings.album_column = !state.settings.album_column,
         Row::TimeColumn => state.settings.time_column = !state.settings.time_column,

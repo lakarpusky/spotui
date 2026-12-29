@@ -34,6 +34,15 @@ impl CoverEra {
     }
 }
 
+/// The palette drawn with, background included.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
+
 /// How things look, as the user set it. What plays (volume, shuffle, repeat) is
 /// the player's.
 #[derive(Clone, Copy, Debug)]
@@ -44,13 +53,14 @@ pub struct Prefs {
     pub album_column: bool,
     pub time_column: bool,
     pub cover_era: CoverEra,
+    pub theme: Theme,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        let Settings { lib_width, track_view, artist_view, album_column, time_column, cover_era, .. } =
+        let Settings { lib_width, track_view, artist_view, album_column, time_column, cover_era, theme, .. } =
             Settings::default();
-        Self { lib_width, track_view, artist_view, album_column, time_column, cover_era }
+        Self { lib_width, track_view, artist_view, album_column, time_column, cover_era, theme }
     }
 }
 
@@ -68,6 +78,7 @@ pub struct Settings {
     pub album_column: bool,
     pub time_column: bool,
     pub cover_era: CoverEra,
+    pub theme: Theme,
 }
 
 impl Default for Settings {
@@ -82,6 +93,7 @@ impl Default for Settings {
             album_column: true,
             time_column: true,
             cover_era: CoverEra::default(),
+            theme: Theme::default(),
         }
     }
 }
@@ -126,18 +138,20 @@ pub enum Row {
     LibraryWidth,
     TrackView,
     ArtistView,
+    Theme,
     AlbumColumn,
     TimeColumn,
     CoverEra,
 }
 
 impl Row {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Shuffle,
         Self::Repeat,
         Self::LibraryWidth,
         Self::TrackView,
         Self::ArtistView,
+        Self::Theme,
         Self::AlbumColumn,
         Self::TimeColumn,
         Self::CoverEra,
