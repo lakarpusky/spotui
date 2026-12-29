@@ -5,13 +5,12 @@ use crate::ui::covers::Covers;
 use crate::ui::theme;
 use crate::ui::view::*;
 use crate::ui::widgets::*;
-use crate::util::{fmt_duration, truncate};
+use crate::util::{drawn, fmt_duration, truncate};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
-use unicode_width::UnicodeWidthStr;
 
 pub(in crate::ui) fn now_playing_bar(f: &mut Frame, area: Rect, state: &App, covers: &mut Covers) {
     let block = Block::default().borders(Borders::TOP).border_style(theme::border(false));
@@ -33,7 +32,7 @@ pub(in crate::ui) fn now_playing_bar(f: &mut Frame, area: Rect, state: &App, cov
         (COVER_COLS + 1 + 40).min(inner.width.saturating_sub(TIMES_W)).max(inner.width / 2)
     } else {
         let text = match track {
-            Some(_) => song.iter().map(|(line, _)| line.width()).max().unwrap_or(0),
+            Some(_) => song.iter().map(|(line, _)| drawn(line)).max().unwrap_or(0),
             None => NO_SONG_W,
         };
         let need = usize::from(COVER_COLS + 1 + SONG_GAP).saturating_add(text);
@@ -63,7 +62,7 @@ pub(in crate::ui) fn now_playing_bar(f: &mut Frame, area: Rect, state: &App, cov
     // the edge, over the total time, with room for "100%" and a gap, so they
     // never move or crowd each other. Narrow: "up next" goes first, then the
     // volume, rather than either being cut.
-    let width = |spans: &[Span]| spans.iter().map(|s| s.content.width()).sum::<usize>();
+    let width = |spans: &[Span]| spans.iter().map(|s| drawn(&s.content)).sum::<usize>();
     let level = format!("{}%", state.player.volume);
     let tail = (total_s.len() + 1).max(VOLUME_W);
     let gap = tail.saturating_sub(level.len());
@@ -120,7 +119,7 @@ pub(in crate::ui) const UP_NEXT_MIN: usize = 16;
 /// The list is named only when both fit whole.
 pub(in crate::ui) fn up_next(from: Option<&str>, next: &str, budget: usize) -> Vec<Span<'static>> {
     const SEP: &str = " ▸ ";
-    let Some(from) = from.filter(|from| from.width() + SEP.width() + next.width() <= budget) else {
+    let Some(from) = from.filter(|from| drawn(from) + drawn(SEP) + drawn(next) <= budget) else {
         return vec![
             Span::styled("▸ ", theme::dim()),
             Span::styled(truncate(next, budget.saturating_sub(2)), theme::dim()),

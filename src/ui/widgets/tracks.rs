@@ -7,13 +7,12 @@ use crate::app::App;
 use crate::ui::theme;
 use crate::ui::view::*;
 use crate::ui::widgets::*;
-use crate::util::{cell, column, fmt_duration, or_placeholder, rcell, scroll, truncate};
+use crate::util::{cell, column, drawn, fmt_duration, or_placeholder, rcell, scroll, truncate};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Padding, Paragraph};
 use ratatui::Frame;
-use unicode_width::UnicodeWidthStr;
 
 /// A pane's inside: what it lists, and the now-playing bar fixed at the bottom.
 /// The list stops at the panel.
@@ -51,8 +50,8 @@ pub(in crate::ui) fn tracks_pane(f: &mut Frame, area: Rect, state: &App, view: &
             let name = format!("[2] {}", list_name(state));
             let counted = format!("{name} · {total} tracks");
             let timed = format!("{counted} · {dur}{suffix}");
-            let room = usize::from(area.width.saturating_sub(4)).saturating_sub(filter.width() + loading.width());
-            let shown = [timed, counted].into_iter().find(|title| spare && title.width() <= room).unwrap_or(name);
+            let room = usize::from(area.width.saturating_sub(4)).saturating_sub(drawn(&filter) + drawn(loading));
+            let shown = [timed, counted].into_iter().find(|title| spare && drawn(title) <= room).unwrap_or(name);
             format!("{shown}{filter}{loading}")
         }
     };

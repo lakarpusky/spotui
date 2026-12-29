@@ -7,7 +7,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 /// Columns `s` takes once drawn: ratatui lays text out a grapheme at a time.
-fn drawn(s: &str) -> usize {
+pub fn drawn(s: &str) -> usize {
     s.graphemes(true).map(UnicodeWidthStr::width).sum()
 }
 
