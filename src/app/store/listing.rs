@@ -1,11 +1,11 @@
 //! A list read a page at a time, and where a view is in it.
 
+use crate::app::filter::Sort;
+use crate::app::filter::{shows, Named};
+use crate::app::model::Track;
+use crate::app::ports::Page;
 use std::ops::{Deref, DerefMut};
 use std::time::Duration;
-
-use crate::app::model::Track;
-use crate::app::nav::filter::Sort;
-use crate::app::ports::Page;
 
 /// What Spotify's pages of one list have brought.
 #[derive(Debug)]
@@ -169,5 +169,65 @@ pub fn step(selected: usize, len: usize, delta: i32, wrap: bool) -> usize {
         target.rem_euclid(len as i64) as usize
     } else {
         target.clamp(0, len as i64 - 1) as usize
+    }
+}
+
+impl<'a, T: Named> Rows<'a, T> {
+    /// Indexes of the items whose name holds `filter`, any case (all when
+    /// empty), in the order shown.
+    pub fn matching(&self, filter: &str) -> Vec<usize> {
+        let items = &self.list.items;
+        let mut hits: Vec<usize> = (0..items.len()).filter(|&i| shows(&items[i], filter)).collect();
+        if let Some(sort) = self.sorted() {
+            hits.sort_by(|&a, &b| sort.order(&items[a], &items[b]));
+        }
+        hits
+    }
+
+    /// The order in force: a list is sorted only once all of it is here.
+    pub fn sorted(&self) -> Option<Sort> {
+        self.sort.filter(|_| !self.list.has_more())
+    }
+
+    /// The item under the cursor, if the filter shows it.
+    pub fn picked(&self, filter: &str) -> Option<&'a T> {
+        self.list.items.get(self.selected).filter(|it| shows(*it, filter))
+    }
+
+    /// Where the cursor goes, moved by `delta` among what shows.
+    pub fn moved(&self, filter: &str, delta: i32) -> usize {
+        let wrap = !self.list.has_more();
+        if filter.is_empty() && self.sorted().is_none() {
+            return step(self.selected, self.list.items.len(), delta, wrap);
+        }
+        let hits = self.matching(filter);
+        match hits.iter().position(|&i| i == self.selected) {
+            Some(at) => hits[step(at, hits.len(), delta, wrap)],
+            None => hits.first().copied().unwrap_or(self.selected),
+        }
+    }
+
+    /// Filtered, more is read only from the last match, or with none yet.
+    pub fn wants_more_matching(&self, filter: &str, margin: usize) -> bool {
+        let at_end = if filter.is_empty() {
+            self.selected + margin >= self.list.items.len()
+        } else {
+            self.matching(filter).last().is_none_or(|&i| self.selected >= i)
+        };
+        self.list.has_more() && !self.list.loading && at_end
+    }
+}
+
+impl<T: Named> Paged<T> {
+    pub fn matching(&self, filter: &str) -> Vec<usize> {
+        self.rows().matching(filter)
+    }
+
+    pub fn sorted(&self) -> Option<Sort> {
+        self.rows().sorted()
+    }
+
+    pub fn picked(&self, filter: &str) -> Option<&T> {
+        self.rows().picked(filter)
     }
 }

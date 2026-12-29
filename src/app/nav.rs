@@ -1,56 +1,18 @@
 //! Only what the user chose: the screen and the way back from it, panes,
 //! overlays, cursors, filters and sort. Spotify's data is in the store.
 
-use crate::app::model::{Loadable, Release, ReleaseKind, SearchCategory, Uri};
-use crate::app::nav::filter::{shows, ReleaseFilter, Sort};
-use crate::app::settings::Row;
-use crate::app::store::{step, Cursor};
+use crate::app::filter::{shows, ReleaseFilter, Sort};
+use crate::app::model::{LibraryMode, Release, ReleaseKind, SearchCategory, Uri};
+use crate::app::store::Cursor;
 use crate::app::store::{Discography, Listing};
-use crate::app::sync::rest_then_page;
-use crate::app::{App, Effect};
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::time::Duration;
-
-pub mod filter;
-pub mod open;
-pub mod search;
-pub mod shown;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
     Library,
     Tracks,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum LibraryMode {
-    #[default]
-    Playlists,
-    Artists,
-    Albums,
-}
-
-impl LibraryMode {
-    const ORDER: [Self; 3] = [Self::Playlists, Self::Artists, Self::Albums];
-
-    /// The list `dir` steps away, wrapping: what `[` and `]` switch to.
-    pub fn step(self, dir: i32) -> Self {
-        let i = Self::ORDER.iter().position(|m| *m == self).unwrap_or(0) as i32;
-        Self::ORDER[(i + dir).rem_euclid(Self::ORDER.len() as i32) as usize]
-    }
-
-    pub fn index(self) -> usize {
-        Self::ORDER.iter().position(|m| *m == self).unwrap_or(0)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Playlists => "Playlists",
-            Self::Artists => "Artists",
-            Self::Albums => "Albums",
-        }
-    }
 }
 
 impl Pane {
@@ -230,72 +192,6 @@ impl Typing {
     }
 }
 
-pub(in crate::app) fn move_selection(state: &mut App, delta: i32) -> Vec<Effect> {
-    let before = cursor(state);
-    if let Overlay::Search { selected, .. } = &mut state.nav.overlay {
-        let search = &state.store.search;
-        let Loadable::Loaded(res) = &search.results else { return vec![] };
-        *selected = step(*selected, res.len(), delta, search.fetched >= search.total);
-    } else {
-        match state.nav.focus {
-            Pane::Library => {
-                move_library(state, delta);
-                state.pending.library_row = None; // the user is choosing now
-            }
-            Pane::Tracks => match &mut state.nav.screen {
-                Screen::Artist(page) => {
-                    page.move_rows(state.store.discography(&page.uri), delta, state.nav.artist_cols as usize)
-                }
-                Screen::Tracks(_) => {
-                    if !state.songs().items.is_empty() {
-                        state.nav.set_finding(None); // the user is choosing now
-                        state.pending.song = None;
-                    }
-                    let to = state.rows().moved(state.nav.list_filter(), delta);
-                    state.select_song(to);
-                }
-                Screen::Settings { selected, .. } => *selected = step(*selected, Row::ALL.len(), delta, true),
-            },
-        }
-    }
-    rest_then_page(state, before)
-}
-
-/// The library list on screen's cursor, moved among what its filter shows.
-pub(in crate::app) fn move_library(state: &mut App, delta: i32) {
-    let f = state.nav.lib_filter();
-    let to = match state.nav.lib_mode {
-        LibraryMode::Playlists => state.playlists().moved(f, delta),
-        LibraryMode::Artists => state.artists().moved(f, delta),
-        LibraryMode::Albums => state.albums().moved(f, delta),
-    };
-    state.nav.lib_cursors[state.nav.lib_mode.index()].selected = to;
-}
-
-/// The search is open: its keys never reach the list hidden behind it.
-pub(in crate::app) fn searching(state: &App) -> bool {
-    matches!(state.nav.overlay, Overlay::Search { .. })
-}
-
-/// Which list the keys move, and where it is.
-pub(in crate::app) fn cursor(state: &App) -> (u8, usize) {
-    if let (Overlay::Search { selected, .. }, Loadable::Loaded(_)) = (&state.nav.overlay, &state.store.search.results) {
-        return (0, *selected);
-    }
-    match state.nav.focus {
-        Pane::Library => match state.nav.lib_mode {
-            LibraryMode::Playlists => (1, state.nav.lib_cursors[0].selected),
-            LibraryMode::Artists => (2, state.nav.lib_cursors[1].selected),
-            LibraryMode::Albums => (3, state.nav.lib_cursors[2].selected),
-        },
-        Pane::Tracks => match &state.nav.screen {
-            Screen::Artist(page) => (4, page.selected),
-            Screen::Tracks(_) => (5, state.track_cursor().selected),
-            Screen::Settings { selected, .. } => (6, *selected),
-        },
-    }
-}
-
 /// An artist page as the user left it; its releases are in the store.
 pub struct ArtistPage {
     pub uri: Uri,
@@ -364,6 +260,16 @@ impl<'a> ArtistShown<'a> {
 }
 
 impl ArtistPage {
+    /// An artist opened anew shows everything.
+    pub fn reset(&mut self) {
+        if self.filter != ReleaseFilter::All || !self.name_filter.is_empty() || self.sort.is_some() {
+            self.filter = ReleaseFilter::All;
+            self.name_filter.clear();
+            self.sort = None;
+            self.selected = 0;
+        }
+    }
+
     pub fn new(uri: Uri, name: String) -> Self {
         Self { uri, name, selected: 0, filter: ReleaseFilter::All, name_filter: String::new(), sort: None }
     }

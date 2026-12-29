@@ -2,7 +2,8 @@
 //! address (the one on screen, the one kept for coming back and the one being
 //! edited are the same), releases, search results, covers and what's saved.
 
-use crate::app::model::{Album, Artist, Cover, Loadable, Playlist, SearchResults, Track, Uri};
+use crate::app::filter::plain;
+use crate::app::model::{Album, Artist, Cover, Loadable, Playlist, SearchResults, Track, Uri, LIKED_URI};
 use crate::app::ports::Page;
 pub use listing::{rows_at, step, with_cursor, Cursor, Listing, Paged, Rows};
 use lru::LruCache;
@@ -11,9 +12,7 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
-pub mod edits;
 mod listing;
-pub mod pages;
 mod releases;
 
 /// Covers kept in memory (each ~12 KB), least recently used out first.
@@ -204,6 +203,44 @@ impl<V> Timed<V> {
     pub fn age(&mut self, uri: &str, by: Duration) {
         if let Some((_, at)) = self.map.get_mut(uri) {
             *at -= by;
+        }
+    }
+}
+
+impl Store {
+    /// Whether a song is liked, as far as anything here says: `None` when Liked
+    /// Songs isn't all here, so it could be further down.
+    pub fn liked_says(&self, uri: &str) -> Option<bool> {
+        if let Some(liked) = self.saved.get(uri) {
+            return Some(*liked);
+        }
+        let songs = self.get(LIKED_URI)?;
+        let whole = !songs.loading && !songs.failed && !songs.has_more() && songs.skipped == 0;
+        if songs.items.iter().any(|t| t.uri == uri) {
+            Some(true)
+        } else {
+            whole.then_some(false)
+        }
+    }
+
+    pub fn playlists_where(&self, is: impl Fn(&str) -> bool) -> Vec<Playlist> {
+        self.playlists.items.iter().filter(|p| is(&plain(&p.name))).cloned().collect()
+    }
+
+    /// A fully loaded playlist gives its exact stats for free.
+    pub fn read_whole(&mut self, uri: &Uri, songs: usize, length: Duration) {
+        if let Some(row) = self.playlists.items.iter_mut().find(|p| p.uri == *uri) {
+            row.track_count = songs as u32;
+            self.playlist_lengths.put(uri, Some(length));
+        }
+    }
+
+    /// Release totals found on disk, where none is held yet.
+    pub fn add_release_totals(&mut self, found: Vec<(Uri, u32)>) {
+        for (uri, total) in found {
+            if self.release_totals.get(&uri).is_none() {
+                self.release_totals.put(&uri, total);
+            }
         }
     }
 }

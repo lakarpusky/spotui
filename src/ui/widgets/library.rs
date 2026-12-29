@@ -1,6 +1,7 @@
 //! The library panel.
 
-use crate::app::nav::{LibraryMode, Pane, Screen, Under};
+use crate::app::model::LibraryMode;
+use crate::app::nav::{Pane, Screen, Under};
 use crate::app::store::Rows;
 use crate::app::App;
 use crate::ui::covers::Covers;
@@ -110,7 +111,7 @@ pub(in crate::ui) fn library_pane(
     let divider = || Line::from(Span::styled("─".repeat(list_area.width as usize), theme::divider()));
     let fit = |text: &str| truncate(text, list_area.width as usize);
     // The rows the filter keeps, and where the cursor sits among them.
-    fn rows<T: crate::app::nav::filter::Named>(
+    fn rows<T: crate::app::filter::Named>(
         list: Rows<'_, T>,
         filter: &str,
         offset: &mut usize,

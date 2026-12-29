@@ -4,7 +4,6 @@
 use std::time::Duration;
 
 use super::commands::Intent;
-use super::commands::{Listed, Lookup};
 use super::model::{Album, Artist, Connection, Cover, Playlist, Release, ReleaseKind, SearchCategory, Track, Uri};
 use super::ports::{LengthPage, LikedNow, Page, SearchPage};
 
@@ -270,4 +269,27 @@ pub enum Effect {
         position_ms: u32,
     },
     SetVolume(u8),
+}
+
+#[derive(Debug)]
+pub enum Listed {
+    Albums(Vec<Album>),
+    Artists(Vec<Artist>),
+    Songs(Vec<Track>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Lookup {
+    pub among: Added,
+    /// As typed; it matches a full name, any case and spacing.
+    pub name: String,
+}
+
+/// A list of added things to look through.
+#[derive(Clone, Debug)]
+pub enum Added {
+    Albums,
+    Artists,
+    /// Liked Songs, or a playlist the user owns.
+    Songs(Playlist),
 }

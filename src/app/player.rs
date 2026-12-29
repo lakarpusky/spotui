@@ -5,7 +5,8 @@ use crate::app::model::{RepeatMode, Track, Uri};
 use crate::app::store::Paged;
 use std::time::{Duration, Instant};
 
-pub mod transport;
+/// Tracks that may fail to load in a row before playback stops.
+pub(in crate::app) const MAX_FAILED_IN_ROW: u8 = 3;
 
 /// What the player is doing with the current song. Only a loaded one can be
 /// resumed; an ended or failed one has to be loaded again.
@@ -164,6 +165,131 @@ impl Player {
             Some(t) => p.min(t.duration),
             None => p,
         }
+    }
+
+    /// `t` is the current song from here, asked for and meant to play.
+    pub fn begin(&mut self, t: Track) {
+        self.track = Some(t);
+        self.retried = false;
+        self.transport = Transport::Loading { paused: false };
+        self.progress = Duration::ZERO;
+        self.last_sync = Instant::now();
+        self.upcoming = self.next_songs(10);
+    }
+
+    /// It plays once the stream is back.
+    pub fn wait_for_stream(&mut self) {
+        self.transport.set_playing(false);
+        self.resume_on_reconnect = true;
+    }
+
+    /// The progress bar holds still until the stream is back.
+    pub fn stream_dropped(&mut self) {
+        self.progress = self.display_progress();
+        self.last_sync = Instant::now();
+        self.resume_on_reconnect = self.is_playing();
+        self.transport.set_playing(false);
+    }
+
+    /// The song to load again, if there's one: the new connection has nothing.
+    pub fn stream_back(&mut self) -> Option<Uri> {
+        self.failed_in_row = 0;
+        let play = std::mem::take(&mut self.resume_on_reconnect);
+        let uri = self.track.as_ref()?.uri.clone();
+        self.transport.set_playing(play);
+        Some(uri)
+    }
+
+    /// The current song is asked for again.
+    pub fn load_again(&mut self) {
+        self.transport.load();
+        self.last_sync = Instant::now();
+    }
+
+    /// Passed over from now on.
+    pub fn mark_unavailable(&mut self, uri: &str) {
+        let playing = self.track.iter_mut();
+        playing.chain(&mut self.queue.items).filter(|t| t.uri == uri).for_each(|t| t.playable = false);
+        self.upcoming = self.next_songs(10);
+    }
+
+    /// `list` (from `context`) is the play queue from here; `back` is the Esc
+    /// trail `g` returns with.
+    pub fn take_queue(&mut self, context: Uri, name: Option<String>, list: Paged<Track>, back: Vec<Uri>) {
+        self.failed_in_row = 0;
+        self.pending_album = None;
+        self.back = back;
+        self.name = name;
+        self.context = Some(context);
+        self.play_order = list.sorted().map_or_else(Vec::new, |_| list.matching(""));
+        self.queue = list;
+        if self.shuffle {
+            self.rebuild_shuffle();
+        }
+    }
+
+    /// The queue moves to the song at `at`.
+    pub fn go_to(&mut self, at: usize) -> Option<Track> {
+        let t = self.queue.items.get(at)?.clone();
+        self.queue.selected = at;
+        // A page still on its way for `n` mustn't move on from here.
+        self.pending_advance = false;
+        Some(t)
+    }
+
+    /// The queue index of the `turn`th song, which shuffle now stands on.
+    pub fn take_turn(&mut self, turn: usize) -> Option<usize> {
+        let at = self.queue_index(turn)?;
+        if self.shuffle {
+            self.shuffle_cursor = turn;
+        }
+        Some(at)
+    }
+
+    /// Nothing left to play.
+    pub fn list_ended(&mut self) {
+        self.transport.set_playing(false);
+        self.progress = Duration::ZERO;
+    }
+
+    /// The player holds the song no longer; the bar stays where it got to.
+    pub fn drop_song(&mut self) {
+        self.progress = self.display_progress();
+        self.transport.unload();
+    }
+
+    /// Where the player says it is. False for a song it isn't holding here.
+    pub fn seen_at(&mut self, uri: &str, position: Duration) -> bool {
+        let held = self.track.as_ref().is_some_and(|t| t.uri == uri) && !self.transport.is_empty();
+        if held {
+            self.transport.loaded();
+            self.failed_in_row = 0;
+            self.progress = position;
+            self.last_sync = Instant::now();
+        }
+        held
+    }
+
+    /// The current song's one second try.
+    pub fn retry(&mut self) -> bool {
+        if self.retried || self.track.is_none() {
+            return false;
+        }
+        self.retried = true;
+        self.progress = self.display_progress();
+        true
+    }
+
+    /// Counts a song that couldn't play. False once too many in a row have:
+    /// playback stops there.
+    pub fn may_try_next(&mut self) -> bool {
+        self.failed_in_row += 1;
+        if self.failed_in_row < MAX_FAILED_IN_ROW {
+            return true;
+        }
+        self.failed_in_row = 0;
+        self.transport.set_playing(false);
+        false
     }
 
     /// Shuffle the play queue, the current track first.

@@ -2,8 +2,8 @@
 //! from state. Pure: no mutation of the app.
 
 use crate::app::app::WebLogin;
+use crate::app::filter::{ReleaseFilter, Sort, SortBy};
 use crate::app::model::{Connection, Playlist, Release, ReleaseKind, RepeatMode};
-use crate::app::nav::filter::{ReleaseFilter, Sort, SortBy};
 use crate::app::nav::ArtistShown;
 use crate::app::nav::{Overlay, Pane};
 use crate::app::player::Player;

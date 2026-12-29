@@ -2,15 +2,17 @@
 
 use crate::app::app::fail;
 use crate::app::commands::GoTo;
+use crate::app::loading::{load_releases, request_more_tracks, rest_then_page};
+use crate::app::model::LibraryMode;
 use crate::app::model::{Loadable, SearchResults, Track, Uri};
-use crate::app::nav::search::search_terms;
-use crate::app::nav::searching;
-use crate::app::nav::shown::picked_song;
-use crate::app::nav::{filter, ArtistPage, LibraryMode, Overlay, Pane, Screen, TrackScreen, Under};
-use crate::app::player::transport::{play_album, play_from_view, unavailable};
-use crate::app::store::pages::drop_cut_sort;
-use crate::app::store::{Cursor, Discography, Listing};
-use crate::app::sync::{check_saved, first_page, load_releases, request_more_tracks, send_search, updating};
+use crate::app::nav::{ArtistPage, Overlay, Pane, Screen, TrackScreen, Under};
+use crate::app::playback::{play_album, play_from_view, unavailable};
+use crate::app::replies::drop_cut_sort;
+use crate::app::search::send_search;
+use crate::app::settings::Row;
+use crate::app::store::{step, Cursor, Discography, Listing};
+use crate::app::sync::search_terms;
+use crate::app::sync::{check_saved, first_page};
 use crate::app::{App, Effect};
 
 /// Artist pages kept for instant revisits.
@@ -127,7 +129,7 @@ pub(in crate::app) fn back_to_list(state: &mut App, uri: Uri) -> Vec<Effect> {
     park_view(state);
     drop_cut_sort(state, &uri);
     state.store.show(&uri);
-    let check = check_saved(state, &uri);
+    let check = check_saved(&mut state.sync, &state.store, &uri);
     state.nav.show_list(uri);
     check.into_iter().collect()
 }
@@ -184,15 +186,15 @@ pub(in crate::app) fn open_artist(state: &mut App, uri: Uri, keep_filter: bool) 
     park_view(state);
     let mut page = state.nav.pages.remove(&uri).unwrap_or_else(|| ArtistPage::new(uri.clone(), name));
     if !keep_filter {
-        filter::reset(&mut page);
+        page.reset();
         state.pending.artists.remove(&uri);
     }
     // No track list behind the page, so keys that act on a track find none.
     state.nav.screen = Screen::Artist(page);
     clamp_artist_cursor(state);
-    state.sync.cover_asks.retain(|_, failed| !*failed);
+    state.sync.forget_failed_covers();
     let mut fx = load_releases(state);
-    fx.extend(check_saved(state, &uri));
+    fx.extend(check_saved(&mut state.sync, &state.store, &uri));
     fx
 }
 
@@ -345,9 +347,10 @@ pub(in crate::app) fn open_context(state: &mut App, uri: Uri) -> Vec<Effect> {
     }
     state.nav.show_list(uri.clone());
     state.pending.song = None;
-    let check: Vec<Effect> = check_saved(state, &uri).into_iter().collect();
+    let check: Vec<Effect> = check_saved(&mut state.sync, &state.store, &uri).into_iter().collect();
     // Being updated: what's here will do until then.
-    let kept = if updating(state, &uri) { state.store.held(&uri).is_some() } else { state.store.fresh(&uri).is_some() };
+    let kept =
+        if state.sync.updating(&uri) { state.store.held(&uri).is_some() } else { state.store.fresh(&uri).is_some() };
     if kept {
         state.store.show(&uri);
         // Opened anew: Spotify's order, like the name filter.
@@ -406,5 +409,78 @@ pub(in crate::app) fn go_to_playing(state: &mut App) -> Vec<Effect> {
     if let Some(i) = found {
         state.select_song(i);
     }
-    check_saved(state, &ctx).into_iter().collect()
+    check_saved(&mut state.sync, &state.store, &ctx).into_iter().collect()
+}
+
+pub(in crate::app) fn move_selection(state: &mut App, delta: i32) -> Vec<Effect> {
+    let before = cursor(state);
+    if let Overlay::Search { selected, .. } = &mut state.nav.overlay {
+        let search = &state.store.search;
+        let Loadable::Loaded(res) = &search.results else { return vec![] };
+        *selected = step(*selected, res.len(), delta, search.fetched >= search.total);
+    } else {
+        match state.nav.focus {
+            Pane::Library => {
+                move_library(state, delta);
+                state.pending.library_row = None; // the user is choosing now
+            }
+            Pane::Tracks => match &mut state.nav.screen {
+                Screen::Artist(page) => {
+                    page.move_rows(state.store.discography(&page.uri), delta, state.nav.artist_cols as usize)
+                }
+                Screen::Tracks(_) => {
+                    if !state.songs().items.is_empty() {
+                        state.nav.set_finding(None); // the user is choosing now
+                        state.pending.song = None;
+                    }
+                    let to = state.rows().moved(state.nav.list_filter(), delta);
+                    state.select_song(to);
+                }
+                Screen::Settings { selected, .. } => *selected = step(*selected, Row::ALL.len(), delta, true),
+            },
+        }
+    }
+    rest_then_page(state, before)
+}
+
+/// The library list on screen's cursor, moved among what its filter shows.
+pub(in crate::app) fn move_library(state: &mut App, delta: i32) {
+    let f = state.nav.lib_filter();
+    let to = match state.nav.lib_mode {
+        LibraryMode::Playlists => state.playlists().moved(f, delta),
+        LibraryMode::Artists => state.artists().moved(f, delta),
+        LibraryMode::Albums => state.albums().moved(f, delta),
+    };
+    state.nav.lib_cursors[state.nav.lib_mode.index()].selected = to;
+}
+
+/// The search is open: its keys never reach the list hidden behind it.
+pub(in crate::app) fn searching(state: &App) -> bool {
+    matches!(state.nav.overlay, Overlay::Search { .. })
+}
+
+/// Which list the keys move, and where it is.
+pub(in crate::app) fn cursor(state: &App) -> (u8, usize) {
+    if let (Overlay::Search { selected, .. }, Loadable::Loaded(_)) = (&state.nav.overlay, &state.store.search.results) {
+        return (0, *selected);
+    }
+    match state.nav.focus {
+        Pane::Library => match state.nav.lib_mode {
+            LibraryMode::Playlists => (1, state.nav.lib_cursors[0].selected),
+            LibraryMode::Artists => (2, state.nav.lib_cursors[1].selected),
+            LibraryMode::Albums => (3, state.nav.lib_cursors[2].selected),
+        },
+        Pane::Tracks => match &state.nav.screen {
+            Screen::Artist(page) => (4, page.selected),
+            Screen::Tracks(_) => (5, state.track_cursor().selected),
+            Screen::Settings { selected, .. } => (6, *selected),
+        },
+    }
+}
+
+/// The song under the cursor, with `[2]` focused on a track list.
+pub(in crate::app) fn picked_song(state: &App) -> Option<Track> {
+    (state.nav.focus == Pane::Tracks && matches!(state.nav.screen, Screen::Tracks(_)))
+        .then(|| state.rows().picked(state.nav.list_filter()).cloned())
+        .flatten()
 }

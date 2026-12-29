@@ -2,13 +2,13 @@
 
 use crate::app::action::Edit;
 use crate::app::app::set_notice;
+use crate::app::model::LibraryMode;
 use crate::app::model::Track;
-use crate::app::nav::open::open_list;
-use crate::app::nav::{filter, LibraryMode};
-use crate::app::store::pages::edited_during_recheck;
+use crate::app::open::open_list;
+use crate::app::replies::edited_during_recheck;
 use crate::app::store::{Listing, Paged};
 use crate::app::sync::Update;
-use crate::app::{model, App, Effect};
+use crate::app::{filter, model, App, Effect};
 use std::time::Duration;
 
 pub(in crate::app) fn edit_icon(edit: &Edit) -> &'static str {

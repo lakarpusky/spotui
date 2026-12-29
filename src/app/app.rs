@@ -3,28 +3,35 @@
 //! to perform.
 
 use crate::app::action::Edit;
-use crate::app::commands::perform;
-use crate::app::commands::{change_checked, keep_list, remove_found};
-use crate::app::model::{Connection, Uri};
-use crate::app::nav::cursor;
-use crate::app::nav::search::search_loaded;
-use crate::app::nav::{LibraryMode, Nav};
-use crate::app::player::transport::{
+use crate::app::commands::{change_checked, keep_list, perform, remove_found};
+use crate::app::edits::{add_playlist, already_in, edit_icon, edited};
+use crate::app::filter::Sort;
+use crate::app::loading::page_due;
+use crate::app::loading::{next_background, next_covers, playlist_length_page};
+use crate::app::model::LibraryMode;
+use crate::app::model::Loadable;
+use crate::app::model::{Album, Artist, Connection, Playlist, Track, Uri, LIKED_URI};
+use crate::app::nav::Overlay;
+use crate::app::nav::{Nav, Screen};
+use crate::app::open::artist_page_mut;
+use crate::app::playback::{
     connection_changed, playback_failed, player_at, preload_next, song_unavailable, track_ended,
 };
 use crate::app::player::Player;
-use crate::app::session::{restore, waiting_list, Pending, Session};
-use crate::app::settings::{fit_width, Prefs, Settings};
-use crate::app::store::edits::{add_playlist, already_in, edit_icon, edited};
-use crate::app::store::pages::{
+#[cfg(test)]
+use crate::app::ports::Page;
+use crate::app::replies::{
     albums_loaded, artists_loaded, edited_during_recheck, liked_elsewhere, liked_now, playlists_loaded, rechecked,
     rechecked_list, releases_loaded, releases_peeked, songs_loaded, updated_page,
 };
-use crate::app::store::Store;
-use crate::app::sync::{
-    batch_reply, due_search, next_background, next_covers, next_update, once, page_in, playlist_length_page,
-    read_liked, Sync,
-};
+use crate::app::search::due_search;
+use crate::app::search::search_loaded;
+use crate::app::session::{restore, waiting_list, Pending, Session};
+use crate::app::settings::{fit_width, Prefs, Settings};
+use crate::app::store::Search;
+use crate::app::store::{rows_at, with_cursor, Cursor, Listing, Paged, Rows, Store};
+use crate::app::sync::search_terms;
+use crate::app::sync::{batch_reply, next_update, once, read_liked, Sync};
 use crate::app::{model, sync, Action, Effect};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -190,7 +197,7 @@ pub fn update(state: &mut App, action: Action) -> Vec<Effect> {
     let mut effects = event(state, action);
     // Whatever moved the cursor or changed what's shown.
     effects.extend(next_covers(state));
-    once(state, effects)
+    once(&mut state.sync, effects)
 }
 
 /// A reply, a player or system event, or what the last draw measured.
@@ -225,12 +232,12 @@ pub(in crate::app) fn event(state: &mut App, action: Action) -> Vec<Effect> {
         LikedNow(now) => liked_now(state, *now),
         LoadedPlaylistLengths { uri, offset, page } => playlist_length_page(state, uri, offset, page),
         LoadedCover(url, None) => {
-            batch_reply(state, &url, true);
+            batch_reply(&mut state.sync, &url, true);
             state.sync.cover_asks.insert(url, true);
             vec![]
         }
         LoadedCover(url, Some(cover)) => {
-            batch_reply(state, &url, !cover.from_disk);
+            batch_reply(&mut state.sync, &url, !cover.from_disk);
             state.sync.cover_asks.remove(&url);
             state.store.covers.put(url, cover);
             vec![]
@@ -280,14 +287,9 @@ pub(in crate::app) fn event(state: &mut App, action: Action) -> Vec<Effect> {
                 state.should_quit = true;
             }
             let mut fx = due_search(state);
-            if let Some((_, list)) = state.sync.page_due.take_if(|(due, _)| Instant::now() >= *due) {
-                // Not for another list the keys have moved to since.
-                if list == cursor(state).0 {
-                    fx.extend(page_in(state));
-                }
-            }
-            fx.extend(next_update(state));
-            fx.extend(read_liked(state));
+            fx.extend(page_due(state));
+            fx.extend(next_update(&mut state.sync, state.changing));
+            fx.extend(read_liked(&mut state.sync, state.changing));
             fx.extend(next_background(state));
             fx
         }
@@ -336,7 +338,7 @@ pub(in crate::app) fn event(state: &mut App, action: Action) -> Vec<Effect> {
             vec![]
         }
         PortFailed(effect, msg) => {
-            sync::failed(state, &effect);
+            request_failed(state, &effect);
             set_error(state, msg);
             match effect {
                 Effect::FetchPlaylists { .. } => waiting_list(state),
@@ -351,9 +353,9 @@ pub(in crate::app) fn event(state: &mut App, action: Action) -> Vec<Effect> {
 
 pub fn bootstrap_effects(state: &mut App, saved: Session) -> Vec<Effect> {
     // The playlists always: other library lists only if the last session showed one.
-    let mut effects = sync::library(state, LibraryMode::Playlists);
+    let mut effects = sync::library(&mut state.store, LibraryMode::Playlists);
     effects.extend(restore(state, saved));
-    once(state, effects)
+    once(&mut state.sync, effects)
 }
 
 /// At once, unless a library change is on its way: that would be lost. Asked
@@ -389,4 +391,227 @@ pub(in crate::app) fn set_notice(state: &mut App, icon: &'static str, msg: Strin
 pub(in crate::app) fn fail(state: &mut App, msg: &str) -> Vec<Effect> {
     set_error(state, msg.into());
     vec![]
+}
+
+impl App {
+    pub fn playlists(&self) -> Rows<'_, Playlist> {
+        rows_at(&self.store.playlists, self.nav.lib_cursors[LibraryMode::Playlists.index()])
+    }
+
+    pub fn artists(&self) -> Rows<'_, Artist> {
+        rows_at(&self.store.artists, self.nav.lib_cursors[LibraryMode::Artists.index()])
+    }
+
+    pub fn albums(&self) -> Rows<'_, Album> {
+        rows_at(&self.store.albums, self.nav.lib_cursors[LibraryMode::Albums.index()])
+    }
+
+    /// Change a library list and where its cursor is, together.
+    pub fn edit_playlists<R>(&mut self, change: impl FnOnce(&mut Paged<Playlist>) -> R) -> R {
+        with_cursor(&mut self.store.playlists, &mut self.nav.lib_cursors[LibraryMode::Playlists.index()], change)
+    }
+
+    pub fn edit_artists<R>(&mut self, change: impl FnOnce(&mut Paged<Artist>) -> R) -> R {
+        with_cursor(&mut self.store.artists, &mut self.nav.lib_cursors[LibraryMode::Artists.index()], change)
+    }
+
+    pub fn edit_albums<R>(&mut self, change: impl FnOnce(&mut Paged<Album>) -> R) -> R {
+        with_cursor(&mut self.store.albums, &mut self.nav.lib_cursors[LibraryMode::Albums.index()], change)
+    }
+
+    /// The track list on screen; empty when none is.
+    pub fn songs(&self) -> &Listing<Track> {
+        static NONE: Listing<Track> = Listing::empty();
+        self.nav.list().and_then(|uri| self.store.get(uri)).unwrap_or(&NONE)
+    }
+
+    pub fn songs_mut(&mut self) -> Option<&mut Listing<Track>> {
+        self.store.get_mut(self.nav.list()?)
+    }
+
+    pub fn track_cursor(&self) -> Cursor {
+        self.nav.list().and_then(|uri| self.nav.cursors.get(uri)).copied().unwrap_or_default()
+    }
+
+    fn track_cursor_mut(&mut self) -> Option<&mut Cursor> {
+        let uri = Uri::from(self.nav.list()?);
+        Some(self.nav.cursors.entry(uri).or_default())
+    }
+
+    pub fn select_song(&mut self, at: usize) {
+        if let Some(cursor) = self.track_cursor_mut() {
+            cursor.selected = at;
+        }
+    }
+
+    pub fn sort_songs_by(&mut self, sort: Option<Sort>) {
+        if let Some(cursor) = self.track_cursor_mut() {
+            cursor.sort = sort;
+        }
+    }
+
+    /// A list on screen without a reply; under a stand-in address when none is open.
+    #[cfg(test)]
+    pub fn show_songs(&mut self, page: Page<Track>) {
+        if self.nav.list().is_none() {
+            self.nav.show_list("spotify:playlist:shown".into());
+        }
+        let uri = self.nav.list().expect("just shown").to_string();
+        if self.store.get(&uri).is_none() {
+            self.store.put(&uri, Listing::empty());
+        }
+        self.store.absorb(&uri, page);
+    }
+
+    /// The list on screen as it shows.
+    pub fn rows(&self) -> Rows<'_, Track> {
+        let Cursor { selected, sort } = self.track_cursor();
+        Rows { list: self.songs(), selected, sort }
+    }
+
+    /// Change a list held and where its cursor is, together.
+    pub fn edit_rows<R>(&mut self, uri: &str, change: impl FnOnce(&mut Paged<Track>) -> R) -> Option<R> {
+        let list = self.store.get_mut(uri)?;
+        let cursor = self.nav.cursors.entry(uri.into()).or_default();
+        Some(with_cursor(list, cursor, change))
+    }
+
+    /// What an opened list told us: its song count, and its length once every
+    /// song is loaded. 0 calls.
+    pub fn opened_list_info(&self, uri: &str) -> Option<(u32, Option<Duration>)> {
+        let on_screen = self.nav.list() == Some(uri);
+        let list = if on_screen { self.songs() } else { self.store.held(uri)? };
+        let complete = list.total > 0 && list.items.len() as u32 >= list.total;
+        Some((list.total, complete.then(|| list.length())))
+    }
+
+    /// A list's name for display, from whatever is loaded: Liked Songs, the
+    /// search, a playlist, album or artist. An album opened from search
+    /// falls back to its tracks' album name while it's on screen.
+    pub fn context_name(&self, uri: &str) -> Option<String> {
+        if uri == LIKED_URI {
+            return Some("Liked Songs".into());
+        }
+        if uri == "spotui:search" {
+            return Some(match &self.search_query {
+                Some(q) => format!("search “{q}”"),
+                None => "search".into(),
+            });
+        }
+        let named = |name: &str| Some(name.to_string());
+        if let Some(p) = self.store.playlists.items.iter().find(|p| p.uri == uri) {
+            return named(&p.name);
+        }
+        if let Some(a) = self.store.albums.items.iter().find(|a| a.uri == uri) {
+            return named(&a.name);
+        }
+        if let Some(a) = self.store.artists.items.iter().find(|a| a.uri == uri) {
+            return named(&a.name);
+        }
+        let shown = match &self.nav.screen {
+            Screen::Artist(p) => Some(p),
+            Screen::Tracks(_) | Screen::Settings { .. } => None,
+        };
+        for page in self.nav.pages.values().chain(shown) {
+            if page.uri == uri {
+                return Some(page.name.clone()).filter(|n| !n.is_empty());
+            }
+            if let Some(r) = self.store.discography(&page.uri).release(uri) {
+                return named(&r.name);
+            }
+        }
+        if uri.starts_with("spotify:album:") && self.nav.list() == Some(uri) {
+            return self.songs().items.first().map(|t| t.album.clone()).filter(|a| !a.is_empty());
+        }
+        None
+    }
+
+    /// The library pane's width on screen. A small window shows less than was
+    /// chosen, without forgetting it.
+    pub fn library_width(&self) -> u16 {
+        self.settings.lib_width.min(self.nav.lib_max)
+    }
+
+    /// Wider or narrower than what's shown. Pushing past what the window
+    /// allows changes nothing.
+    pub fn resize_library(&mut self, by: i32) {
+        let shown = self.library_width();
+        let next = fit_width(i32::from(shown) + by).min(self.nav.lib_max);
+        if next != shown {
+            self.settings.lib_width = next;
+        }
+    }
+}
+
+/// Only what waited for this request stops waiting; the rest is still on its way.
+fn request_failed(state: &mut App, effect: &Effect) {
+    match effect {
+        Effect::FetchPlaylists { .. } => state.store.playlists.load_failed(),
+        Effect::RecheckPlaylists | Effect::RecheckList { .. } => state.sync.recheck = None,
+        // Still marked as changed, so `:refresh` or opening it reads it.
+        Effect::UpdateTracks { context, .. } => state.sync.updates.retain(|u| u.uri != *context),
+        Effect::FetchArtists { .. } => state.store.artists.load_failed(),
+        Effect::FetchAlbums { .. } => state.store.albums.load_failed(),
+        Effect::FetchTracks { context, offset } => {
+            state.sync.fetching.remove(&(context.clone(), *offset));
+            if state.nav.list() == Some(context.as_str()) {
+                if let Some(list) = state.songs_mut() {
+                    list.load_failed();
+                }
+                // Read for a sort: don't go on asking.
+                if state.songs().has_more() {
+                    state.sort_songs_by(None);
+                }
+                state.nav.set_finding(None);
+            } else if let Some(list) = state.store.get_mut(context).filter(|l| l.next_offset() == *offset) {
+                list.load_failed();
+            }
+            if state.player.context.as_ref() == Some(context) {
+                state.player.queue.load_failed();
+                // The song ended waiting for this page, so nothing plays now.
+                if std::mem::take(&mut state.player.pending_advance) && state.player.transport.is_empty() {
+                    state.player.transport.set_playing(false);
+                }
+            }
+            state.player.pending_album.take_if(|(uri, _)| uri == context);
+        }
+        Effect::FetchReleases { uri, group, .. } => {
+            if let Some((page, data)) = artist_page_mut(state, uri) {
+                data.stop_loading(*group);
+                // Read for a sort: don't go on asking.
+                if !data.fully_loaded(page.filter) {
+                    page.sort = None;
+                }
+            }
+        }
+        Effect::Search { query: q, cat, .. } => {
+            if let Overlay::Search { category, query, .. } = &state.nav.overlay {
+                let Search { results, loading_more, .. } = &mut state.store.search;
+                if category == cat && search_terms(query) == *q {
+                    *loading_more = false;
+                    if matches!(results, Loadable::Loading) {
+                        *results = Loadable::Failed;
+                    }
+                }
+            }
+        }
+        Effect::ReadLiked { .. } => state.sync.liked_reading = None,
+        Effect::Edit(Edit::Like(track) | Edit::Unlike(track)) => {
+            state.own_likes.remove(&track.uri);
+            state.changing = false;
+        }
+        Effect::Edit(_) | Effect::CreatePlaylist { .. } | Effect::ReadAdded(_) => state.changing = false,
+        Effect::Login => state.web_login = WebLogin::Expired,
+        Effect::FetchCover { url } => {
+            batch_reply(&mut state.sync, url, true);
+            state.sync.cover_asks.insert(url.clone(), true);
+        }
+        Effect::CheckSaved { uri } => {
+            state.sync.checking.remove(uri);
+            if state.pending_check.take_if(|e| e.uri() == uri).is_some() {
+                state.changing = false;
+            }
+        }
+        _ => {}
+    }
 }

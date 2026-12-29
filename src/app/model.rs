@@ -274,3 +274,33 @@ pub enum Connection {
     /// The player itself is gone; only a restart brings it back.
     NoSound,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LibraryMode {
+    #[default]
+    Playlists,
+    Artists,
+    Albums,
+}
+
+impl LibraryMode {
+    const ORDER: [Self; 3] = [Self::Playlists, Self::Artists, Self::Albums];
+
+    /// The list `dir` steps away, wrapping: what `[` and `]` switch to.
+    pub fn step(self, dir: i32) -> Self {
+        let i = Self::ORDER.iter().position(|m| *m == self).unwrap_or(0) as i32;
+        Self::ORDER[(i + dir).rem_euclid(Self::ORDER.len() as i32) as usize]
+    }
+
+    pub fn index(self) -> usize {
+        Self::ORDER.iter().position(|m| *m == self).unwrap_or(0)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Playlists => "Playlists",
+            Self::Artists => "Artists",
+            Self::Albums => "Albums",
+        }
+    }
+}

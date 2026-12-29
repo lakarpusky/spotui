@@ -6,7 +6,7 @@ use crate::adapters::storage::cache::LikedSongs;
 use crate::adapters::web::gate::{BACKGROUND, UPDATE};
 use crate::adapters::web::http::{parse, WebAuth};
 use crate::adapters::web::wire::*;
-use crate::app::commands::{Added, Listed};
+use crate::app::action::{Added, Listed};
 use crate::app::model::{
     Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, SearchResults, Track, Uri, LIKED_URI,
 };

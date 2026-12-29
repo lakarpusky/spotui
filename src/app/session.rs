@@ -2,12 +2,12 @@
 //! library panel. A search isn't kept: it opens on Liked Songs.
 
 use crate::app::commands::{perform, Intent};
+use crate::app::filter::{ReleaseFilter, Sort};
+use crate::app::model::LibraryMode;
 use crate::app::model::{Connection, Track, Uri};
-use crate::app::nav::filter::{ReleaseFilter, Sort};
-use crate::app::nav::open::{open_artist, open_context};
-use crate::app::nav::searching;
-use crate::app::nav::{ArtistPage, LibraryMode, Pane, Screen, Under};
-use crate::app::player::transport::reload;
+use crate::app::nav::{ArtistPage, Pane, Screen, Under};
+use crate::app::open::{open_artist, open_context, searching};
+use crate::app::playback::reload;
 use crate::app::store::{Cursor, Listing, Paged};
 use crate::app::sync::{first_page, want_cover};
 use crate::app::{model, App, Effect};
@@ -255,7 +255,7 @@ pub(in crate::app) fn restore_song(state: &mut App, song: Song) -> Vec<Effect> {
     state.pending.held = true;
     // Still connecting: it loads once the stream is up.
     let mut fx = if state.connection == Connection::Online { reload(state, uri) } else { vec![] };
-    fx.extend(want_cover(state, cover.as_deref()));
+    fx.extend(want_cover(&state.store, cover.as_deref()));
     fx
 }
 

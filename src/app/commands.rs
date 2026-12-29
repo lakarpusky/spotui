@@ -1,24 +1,25 @@
 //! What the user asked for, by a key or a `:` command, and doing it.
 
-use crate::app::action::Edit;
-use crate::app::app::{event, fail, quit, set_notice, WebLogin};
+use crate::app::action::{Added, Edit, Listed, Lookup};
+use crate::app::app::{event, fail, quit, set_error, set_notice, WebLogin};
+use crate::app::edits::{already_in, edit_icon, settled};
+use crate::app::filter::{plain, Command, Named, ReleaseFilter, Sort, SortBy};
+use crate::app::loading::{load_releases, read_to_sort, reload_list, request_more_tracks, rest_then_page};
+use crate::app::model::LibraryMode;
 use crate::app::model::{Album, Artist, Playlist, SearchCategory, Track, Uri, LIKED_URI};
-use crate::app::nav::filter::{plain, sort_releases, sort_songs, sortable, Named, Sort, SortBy};
-use crate::app::nav::open::{
-    activate, back_to_list, close_settings, go_command, go_to_playing, open_artist, open_settings, play_artist_release,
+use crate::app::nav::{Overlay, Pane, Screen, Typing};
+use crate::app::open::{
+    activate, back_to_list, close_settings, cursor, go_command, go_to_playing, move_library, move_selection,
+    open_artist, open_settings, picked_song, play_artist_release,
 };
-use crate::app::nav::search::{close_overlay, open_search, search_edit, set_category, type_query};
-use crate::app::nav::shown::picked_song;
-use crate::app::nav::{cursor, move_selection};
-use crate::app::nav::{filter, LibraryMode, Overlay, Pane, Screen, Typing};
-use crate::app::player::transport::{connection_changed, skip, start_track};
+use crate::app::playback::{connection_changed, skip, start_track};
 use crate::app::player::Transport;
 use crate::app::ports::Page;
+use crate::app::search::{close_overlay, open_search, search_edit, set_category, type_query};
 use crate::app::settings::{Row, ViewMode};
-use crate::app::store::edits::{already_in, edit_icon, settled};
 use crate::app::store::{step, Listing};
-use crate::app::sync::{ask_recheck, check_saved, load_releases, reload_list, rest_then_page, updating};
-use crate::app::{model, sync, Action, App, Effect};
+use crate::app::sync::{ask_recheck, check_saved};
+use crate::app::{filter, model, sync, Action, App, Effect};
 use std::time::{Duration, Instant};
 
 #[derive(Debug)]
@@ -106,7 +107,7 @@ pub(in crate::app) fn perform(state: &mut App, intent: Intent) -> Vec<Effect> {
         SetLibraryMode(mode) => {
             state.nav.focus = Pane::Library;
             state.nav.lib_mode = mode;
-            sync::library(state, mode)
+            sync::library(&mut state.store, mode)
         }
         CyclePane => {
             state.nav.focus = state.nav.focus.next();
@@ -248,7 +249,7 @@ pub(in crate::app) fn perform(state: &mut App, intent: Intent) -> Vec<Effect> {
         Reconnect if !state.needs_reconnect() => vec![],
         Reconnect => reconnect(state),
         Quit => quit(state),
-        Filter(cmd) => filter::apply(state, cmd),
+        Filter(cmd) => apply(state, cmd),
         New(name) => send_change(state, Effect::CreatePlaylist { name }),
         Volume(v) => {
             state.player.volume = v.min(100);
@@ -399,7 +400,7 @@ pub(in crate::app) fn library_command(state: &mut App, cmd: &str) -> Vec<Effect>
     };
     match edit {
         // Liked already, further down the list than what's loaded? Liking it again would miscount.
-        Ok(Edit::Like(t)) if t.uri.starts_with("spotify:track:") && liked_says(state, &t.uri).is_none() => {
+        Ok(Edit::Like(t)) if t.uri.starts_with("spotify:track:") && state.store.liked_says(&t.uri).is_none() => {
             check_first(state, Edit::Like(t))
         }
         Ok(edit) => send_edit(state, edit),
@@ -591,7 +592,7 @@ pub(in crate::app) fn song_out_of(state: &App, open: &str) -> Result<Edit, Strin
 /// Deleting can't be undone here, so part of a name or a shared one isn't enough.
 pub(in crate::app) fn playlist_named(state: &App, name: &str) -> Result<model::Playlist, String> {
     let wanted = plain(name);
-    match &playlists_where(state, |n| n == wanted)[..] {
+    match &state.store.playlists_where(|n| n == wanted)[..] {
         _ if !settled(&state.store.playlists) => Err(NOT_LOADED.into()),
         [] => Err(format!("No playlist named “{name}”.")),
         [p] => Ok(p.clone()),
@@ -607,7 +608,7 @@ pub(in crate::app) fn check_first(state: &mut App, edit: Edit) -> Vec<Effect> {
     state.changing = true;
     state.pending_check = Some(edit);
     // The page may have asked already: then its answer serves.
-    check_saved(state, &uri).into_iter().collect()
+    check_saved(&mut state.sync, &state.store, &uri).into_iter().collect()
 }
 
 /// The check a change waited for is in. Only what was added can be removed, and
@@ -623,21 +624,6 @@ pub(in crate::app) fn change_checked(state: &mut App, uri: &str) -> Vec<Effect> 
         (Edit::Unsave(album), Some(false)) => fail(state, &not_saved(&album.name)),
         (edit, Some(true)) => send_edit(state, edit),
         _ => fail(state, "Couldn't check your library, so nothing was removed. Try again."),
-    }
-}
-
-/// Whether a song is liked, as far as anything here says: `None` when Liked
-/// Songs isn't all here, so it could be further down.
-pub(in crate::app) fn liked_says(state: &App, uri: &str) -> Option<bool> {
-    if let Some(liked) = state.store.saved.get(uri) {
-        return Some(*liked);
-    }
-    let songs = state.store.get(model::LIKED_URI)?;
-    let whole = !songs.loading && !songs.failed && !songs.has_more() && songs.skipped == 0;
-    if songs.items.iter().any(|t| t.uri == uri) {
-        Some(true)
-    } else {
-        whole.then_some(false)
     }
 }
 
@@ -665,10 +651,10 @@ pub(in crate::app) fn add_command(state: &mut App, name: &str) -> Vec<Effect> {
         return fail(state, NOT_LOADED);
     }
     let wanted = plain(name);
-    let mut found = playlists_where(state, |n| n == wanted);
+    let mut found = state.store.playlists_where(|n| n == wanted);
     let exact = !found.is_empty();
     if !exact {
-        found = playlists_where(state, |n| n.starts_with(&wanted));
+        found = state.store.playlists_where(|n| n.starts_with(&wanted));
     }
     // Liked Songs has its own command, so it never stands in another's way.
     if found.len() > 1 {
@@ -688,10 +674,6 @@ pub(in crate::app) fn add_command(state: &mut App, name: &str) -> Vec<Effect> {
 }
 
 pub(in crate::app) const NOT_LOADED: &str = "Your playlists haven't loaded yet.";
-
-pub(in crate::app) fn playlists_where(state: &App, is: impl Fn(&str) -> bool) -> Vec<model::Playlist> {
-    state.store.playlists.items.iter().filter(|p| is(&plain(&p.name))).cloned().collect()
-}
 
 pub(in crate::app) fn send_edit(state: &mut App, edit: Edit) -> Vec<Effect> {
     if let Some(msg) = already_done(state, &edit) {
@@ -769,7 +751,7 @@ pub(in crate::app) fn already_done(state: &App, edit: &Edit) -> Option<String> {
     };
     match edit {
         Edit::Like(t) => {
-            (liked_says(state, &t.uri) == Some(true)).then(|| format!("“{}” is already in Liked Songs", t.title))
+            (state.store.liked_says(&t.uri) == Some(true)).then(|| format!("“{}” is already in Liked Songs", t.title))
         }
         Edit::Save(a) => state.store.in_library(&a.uri).then(|| format!("“{}” is already in your library", a.name)),
         Edit::Follow(a) => state.store.in_library(&a.uri).then(|| format!("Already following {}", a.name)),
@@ -814,29 +796,6 @@ fn parse_song(rest: &str) -> Result<Request<'_>, &'static str> {
         return Err("Usage: :remove song:<name>, or song:<name> in:<playlist>");
     }
     Ok(Request::Song { name, list })
-}
-
-/// A list of added things to look through.
-#[derive(Clone, Debug)]
-pub enum Added {
-    Albums,
-    Artists,
-    /// Liked Songs, or a playlist the user owns.
-    Songs(Playlist),
-}
-
-#[derive(Debug)]
-pub enum Listed {
-    Albums(Vec<Album>),
-    Artists(Vec<Artist>),
-    Songs(Vec<Track>),
-}
-
-#[derive(Clone, Debug)]
-pub struct Lookup {
-    pub among: Added,
-    /// As typed; it matches a full name, any case and spacing.
-    pub name: String,
 }
 
 impl Lookup {
@@ -1010,7 +969,7 @@ pub(in crate::app) fn refresh_command(state: &mut App) -> Vec<Effect> {
         (Some(uri), Screen::Tracks(_)) => uri == model::LIKED_URI || uri.starts_with("spotify:playlist:"),
         _ => false,
     };
-    if loading || songs.as_ref().is_some_and(|uri| updating(state, uri)) || state.sync.recheck.is_some() {
+    if loading || songs.as_ref().is_some_and(|uri| state.sync.updating(uri)) || state.sync.recheck.is_some() {
         return fail(state, "It's still loading.");
     }
     if !failed && recheck && state.changing {
@@ -1024,7 +983,7 @@ pub(in crate::app) fn refresh_command(state: &mut App) -> Vec<Effect> {
     }
     state.sync.refreshed_at = Some(Instant::now());
     if !failed {
-        return ask_recheck(state, songs);
+        return ask_recheck(&mut state.sync, songs);
     }
     match (state.nav.focus, &state.nav.screen) {
         // Switching to a list that failed asks for it again.
@@ -1033,4 +992,102 @@ pub(in crate::app) fn refresh_command(state: &mut App) -> Vec<Effect> {
         (Pane::Tracks, Screen::Tracks(_)) => reload_list(state),
         (Pane::Tracks, Screen::Settings { .. }) => vec![],
     }
+}
+
+/// Apply a parsed command. The name part costs nothing; the type part reads
+/// only what isn't here yet.
+pub fn apply(state: &mut App, cmd: Command) -> Vec<Effect> {
+    match cmd {
+        Command::Name(name) => set_name(state, &name),
+        Command::Release(filter, name) => {
+            // Off the artist page `set_release` refuses, so the name stays as is.
+            if let (Some(name), Screen::Artist(page)) = (name, &mut state.nav.screen) {
+                page.name_filter = name.to_string();
+                page.selected = 0;
+            }
+            set_release(state, filter)
+        }
+    }
+}
+
+/// Only on the artist page itself, not on a release opened from it.
+pub(in crate::app) fn set_release(state: &mut App, filter: ReleaseFilter) -> Vec<Effect> {
+    let Screen::Artist(page) = &mut state.nav.screen else {
+        set_error(state, "Filters work on an artist page.".into());
+        return vec![];
+    };
+    if page.filter == filter {
+        return vec![];
+    }
+    page.filter = filter;
+    page.selected = 0;
+    let mut fx = load_releases(state);
+    fx.extend(read_to_sort(state));
+    fx
+}
+
+/// The focused panel's list by name. No call: more is read only when ↓ asks
+/// at the last match.
+pub(in crate::app) fn set_name(state: &mut App, name: &str) -> Vec<Effect> {
+    match state.nav.focus {
+        Pane::Library => {
+            state.nav.lib_filters[state.nav.lib_mode.index()] = name.to_string();
+            move_library(state, 0);
+        }
+        Pane::Tracks => match &mut state.nav.screen {
+            Screen::Artist(page) => {
+                page.name_filter = name.to_string();
+                page.selected = 0;
+            }
+            Screen::Tracks(_) => {
+                state.nav.set_list_filter(name.to_string());
+                let to = state.rows().moved(name, 0);
+                state.select_song(to);
+            }
+            Screen::Settings { .. } => set_error(state, "There's nothing to filter on this page.".into()),
+        },
+    }
+    vec![]
+}
+
+/// A playlist, an album or Liked Songs; not search results.
+pub(in crate::app) fn sortable(state: &App) -> bool {
+    state
+        .nav
+        .list()
+        .is_some_and(|c| c == model::LIKED_URI || c.starts_with("spotify:playlist:") || c.starts_with("spotify:album:"))
+}
+
+/// 1 call per 50 songs not on disk.
+pub(in crate::app) fn sort_songs(state: &mut App, sort: Option<Sort>) -> Vec<Effect> {
+    if state.track_cursor().sort == sort {
+        return vec![];
+    }
+    state.sort_songs_by(sort);
+    to_top(state);
+    if sort.is_some() && (state.songs().has_more() || state.songs().loading) {
+        set_notice(state, "\u{21bb}", "Reading the rest of the list to sort it.".into());
+        return request_more_tracks(state);
+    }
+    vec![]
+}
+
+pub(in crate::app) fn to_top(state: &mut App) {
+    let first = state.rows().matching(state.nav.list_filter()).first().copied();
+    state.select_song(first.unwrap_or(0));
+}
+
+/// 1 call per 10 releases still missing of what the type filter shows.
+pub(in crate::app) fn sort_releases(state: &mut App, sort: Option<Sort>) -> Vec<Effect> {
+    let Screen::Artist(page) = &mut state.nav.screen else { return vec![] };
+    if page.sort == sort {
+        return vec![];
+    }
+    page.sort = sort;
+    page.selected = 0;
+    if sort.is_some() && !page.with(state.store.discography(&page.uri)).fully_loaded() {
+        set_notice(state, "\u{21bb}", "Reading the rest of the releases to sort them.".into());
+        return read_to_sort(state);
+    }
+    vec![]
 }

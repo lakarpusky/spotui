@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use super::Listing;
+use crate::app::filter::ReleaseFilter;
 use crate::app::model::{Release, ReleaseKind};
-use crate::app::nav::filter::ReleaseFilter;
 use crate::app::ports::Page;
 
 #[derive(Default)]

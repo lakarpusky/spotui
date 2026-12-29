@@ -2,10 +2,11 @@
 
 use crate::app::app::fail;
 use crate::app::model::{Loadable, SearchCategory};
-use crate::app::nav::searching;
 use crate::app::nav::Overlay;
+use crate::app::open::searching;
 use crate::app::ports::SearchPage;
 use crate::app::store::Search;
+use crate::app::sync::search_terms;
 use crate::app::{model, sync, App, Effect};
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,24 @@ pub(in crate::app) const QUERY_MAX: usize = 250;
 
 /// Typing pause after which the query is sent.
 pub(in crate::app) const SEARCH_IDLE: Duration = Duration::from_millis(300);
+
+/// The search box's query, once typing has paused.
+pub(in crate::app) fn due_search(state: &mut App) -> Vec<Effect> {
+    if !state.sync.search_is_due() {
+        return vec![];
+    }
+    send_search(state)
+}
+
+/// Send the pending query now.
+pub(in crate::app) fn send_search(state: &mut App) -> Vec<Effect> {
+    state.sync.search_due = None;
+    clear_search_results(state);
+    match &state.nav.overlay {
+        Overlay::Search { query, category, .. } => sync::first_search(&mut state.store, query, *category),
+        _ => vec![],
+    }
+}
 
 pub(in crate::app) fn open_search(state: &mut App) -> Vec<Effect> {
     state.nav.overlay = Overlay::Search { query: String::new(), category: model::SearchCategory::Songs, selected: 0 };
@@ -85,7 +104,7 @@ pub(in crate::app) fn search_loaded(
         // isn't left waiting at the end.
         if let Loadable::Loaded(loaded) = results {
             if raw > 0 && *fetched < *total && *selected + SEARCH_MARGIN >= loaded.len() {
-                return sync::search_page(state);
+                return sync::search_page(&mut state.store, query, cat);
             }
         }
     }
@@ -114,10 +133,4 @@ pub(in crate::app) fn clear_search_results(state: &mut App) {
         *selected = 0;
         state.store.search = Default::default();
     }
-}
-
-/// The query as Spotify gets it: words split by single spaces, so spacing
-/// alone never makes a new query (or a new cache key).
-pub(in crate::app) fn search_terms(query: &str) -> String {
-    query.split_whitespace().collect::<Vec<_>>().join(" ")
 }
