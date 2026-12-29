@@ -207,9 +207,7 @@ All in `~/.config/spotui`, readable only by you:
 
 ```sh
 cargo run --release
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy -- -D warnings
 ```
 
 Don't run `cargo update`: librespot 0.8 needs `vergen` 9.0.6. If the build fails

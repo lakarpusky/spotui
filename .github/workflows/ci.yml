@@ -1,6 +1,7 @@
 name: CI
 
 # Never on a push to main: a release runs these first.
+# Tests are not in git, so they run on the developer's Mac; without them `cargo fmt --check` can't run either.
 on:
   pull_request:
   workflow_call:
@@ -24,13 +25,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: |
-          rustup toolchain install "$RUST" --profile minimal --component rustfmt,clippy
+          rustup toolchain install "$RUST" --profile minimal --component clippy
           rustup default "$RUST"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
       # --locked: other versions of librespot's build tools don't compile (see vergen in Cargo.toml).
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo clippy --locked -- -D warnings
 
   audit:
     runs-on: macos-latest
