@@ -20,7 +20,7 @@ use crate::adapters::web::endpoints::read_added;
 use crate::adapters::web::gate::{retrying, OnRetry, RateGate, BACKGROUND, LENGTHS, MAX_RETRY_WAIT, ON_RETRY, UPDATE};
 use crate::app::model::{Connection, Uri};
 use crate::app::nav::Overlay;
-use crate::app::ports::{Player, PortError, PortResult, SpotifyApi, PAGE};
+use crate::app::ports::{Player, PortError, PortResult, Relogin, SpotifyApi, PAGE};
 use crate::app::session::Session;
 use crate::app::settings::Settings;
 use crate::app::{bootstrap_effects, snapshot, update, Action, App, Effect, Intent};
@@ -487,7 +487,11 @@ async fn dispatch(effect: &Effect, api: &Arc<dyn SpotifyApi>, player: &Arc<dyn P
         Play { context, track, position_ms, paused } => fire(player.play(context, track, *position_ms, *paused).await),
         Preload { track } => fire(player.preload(track).await),
         Reconnect => fire(player.reconnect().await),
-        Login => api.log_in().await.map(|done| done.then_some(Action::LoggedIn)),
+        Login => api.log_in().await.map(|how| match how {
+            Relogin::CalledOff => None,
+            Relogin::SameAccount => Some(Action::LoggedIn),
+            Relogin::OtherAccount => Some(Action::OtherAccount),
+        }),
         Pause => fire(player.pause().await),
         Resume => fire(player.resume().await),
         Seek { position_ms } => fire(player.seek(*position_ms).await),

@@ -71,6 +71,8 @@ pub enum Action {
     LoginExpired,
     ClientRefused,
     LoggedIn,
+    /// The same, but as someone else: spotui starts over as them.
+    OtherAccount,
     Tick,
     /// The effect that failed, and why.
     PortFailed(Effect, String),

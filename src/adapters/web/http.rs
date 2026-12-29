@@ -7,7 +7,7 @@ use crate::adapters::storage::vault::Vault;
 use crate::adapters::storage::write_whole;
 use crate::adapters::storage::SESSION_FILE;
 use crate::adapters::web::gate::{in_background, retrying, RateGate};
-use crate::app::ports::{PortError, PortResult};
+use crate::app::ports::{PortError, PortResult, Relogin};
 use crate::app::Action;
 use crate::timing;
 use librespot::oauth::OAuthToken;
@@ -295,20 +295,22 @@ impl WebAuth {
         }
     }
 
-    /// R after a refused login: the browser again. `false` when a later R
-    /// called this one off, and answers instead.
-    pub async fn log_in_again(&self) -> PortResult<bool> {
+    /// R after a refused login: the browser again. `CalledOff` when a later R
+    /// takes its place, and answers instead.
+    pub async fn log_in_again(&self) -> PortResult<Relogin> {
         self.login_again.notify_waiters();
         let _one_at_a_time = self.logging_in.lock().await;
         let failed = |why: String| PortError::Other(format!("Couldn't log in to Spotify: {why}"));
         let login = browser_log_in_for_a_while(&self.client_id, WEB_REDIRECT, WEB_SCOPES, &self.login_again).await;
         match login.map_err(|e| failed(e.to_string()))? {
             BrowserLogin::Done(tok) => self.accept(tok).await,
-            BrowserLogin::CalledOff => return Ok(false),
+            BrowserLogin::CalledOff => return Ok(Relogin::CalledOff),
             BrowserLogin::Unanswered => return Err(failed("no answer from the browser".into())),
         }
-        self.drop_other_account().await;
-        Ok(true)
+        Ok(match self.drop_other_account().await {
+            true => Relogin::OtherAccount,
+            false => Relogin::SameAccount,
+        })
     }
 
     /// A new login takes over, and calls go out again.
@@ -390,8 +392,9 @@ impl WebAuth {
     }
 
     /// After a browser login: what's stored goes unless it's the same user's.
-    /// One call (`/me`).
-    pub(in crate::adapters) async fn drop_other_account(&self) {
+    /// One call (`/me`). True when it's known to be another user's: the
+    /// streaming login was theirs too, so it goes as well.
+    pub(in crate::adapters) async fn drop_other_account(&self) -> bool {
         let id = |me: serde_json::Value| me.get("id").and_then(|id| id.as_str()).map(str::to_string);
         let before = self.cached_json("/me", &[], Fresh::For(Duration::MAX)).and_then(id);
         let now = self.get_json("/me", &[], Fresh::Refetch).await.ok().and_then(id);
@@ -399,6 +402,11 @@ impl WebAuth {
             self.disk.clear();
             let _ = std::fs::remove_file(&self.session_file);
         }
+        let another = before.zip(now).is_some_and(|(before, now)| before != now);
+        if another {
+            self.vault.forget_streaming();
+        }
+        another
     }
 
     /// False if there was none.

@@ -140,10 +140,19 @@ pub trait SpotifyApi: Send + Sync {
     async fn remove_from_library(&self, uri: &Uri) -> PortResult<()>;
     /// Whether the user saved this album (or liked, followed…). One call.
     async fn in_library(&self, uri: &Uri) -> PortResult<bool>;
-    /// Log in again in the browser, after `Unauthorized`. `false` when a newer
-    /// call took its place.
-    async fn log_in(&self) -> PortResult<bool>;
+    /// Log in again in the browser, after `Unauthorized`.
+    async fn log_in(&self) -> PortResult<Relogin>;
     async fn cover(&self, url: &Uri) -> PortResult<Cover>;
+}
+
+/// How a browser login asked for while running ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relogin {
+    /// A newer call took its place.
+    CalledOff,
+    SameAccount,
+    /// What's loaded and the streaming login are someone else's.
+    OtherAccount,
 }
 
 /// Playback control of the in-process player. Track order (next/previous,

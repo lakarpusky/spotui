@@ -88,7 +88,10 @@ fn run() -> Result<()> {
     // Until the process ends.
     let _only_one = adapters::storage::lock(&adapters::storage::config_dir()?)?;
     install_panic_hook();
-    // Again only when the kept login turns out refused (`Action::SavedLoginRefused`).
+    // One for the process: starting over mustn't start a new call budget.
+    let gate = Arc::new(adapters::web::gate::RateGate::new());
+    // Again only when the kept login turns out refused (`Action::SavedLoginRefused`)
+    // or R logged in another account (`Action::OtherAccount`).
     loop {
         let startup = timing::start("startup, until the first screen");
         let tokio = tokio::runtime::Runtime::new()?;
@@ -96,7 +99,6 @@ fn run() -> Result<()> {
         let (tx, rx) = mpsc::unbounded_channel();
         // Build the backend before touching the terminal, so any browser login
         // prompt isn't hidden behind the alternate screen.
-        let gate = Arc::new(adapters::web::gate::RateGate::new());
         let settings = adapters::storage::load_settings(&adapters::storage::settings_path()?);
         let (api, player, vault, connection) = tokio.block_on(build_backend(tx.clone(), gate.clone(), &settings))?;
         // After the login: another account's is deleted there.
@@ -110,7 +112,7 @@ fn run() -> Result<()> {
             setup_terminal()?
         };
 
-        let runtime = Runtime::new(api, player, tx, gate, settings, connection);
+        let runtime = Runtime::new(api, player, tx, gate.clone(), settings, connection);
         let (mut logout, mut again) = (false, false);
         let result = tokio.block_on(runtime.run(&mut terminal, rx, last, &mut logout, &mut again, startup));
 

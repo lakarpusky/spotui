@@ -11,7 +11,7 @@ use crate::app::model::{
     Album, Artist, Cover, Playlist, Release, ReleaseKind, SearchCategory, SearchResults, Track, Uri, LIKED_URI,
 };
 use crate::app::ports::{
-    LengthPage, LikedNow, Page, PortError, PortResult, SearchPage, SpotifyApi, LENGTH_MAX_TRACKS, PAGE,
+    LengthPage, LikedNow, Page, PortError, PortResult, Relogin, SearchPage, SpotifyApi, LENGTH_MAX_TRACKS, PAGE,
 };
 use async_trait::async_trait;
 use reqwest::Method;
@@ -438,7 +438,7 @@ impl LiveApi {
 
 #[async_trait]
 impl SpotifyApi for LiveApi {
-    async fn log_in(&self) -> PortResult<bool> {
+    async fn log_in(&self) -> PortResult<Relogin> {
         self.auth.log_in_again().await
     }
 

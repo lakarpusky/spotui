@@ -267,6 +267,11 @@ pub(in crate::app) fn event(state: &mut App, action: Action) -> Vec<Effect> {
             state.should_quit = true;
             vec![]
         }
+        // Mid-song too: what plays is the other account's.
+        OtherAccount => {
+            state.start_over = true;
+            quit(state)
+        }
         StartFailed(why) => {
             state.start_failed = Some(why);
             quit(state)

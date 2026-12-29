@@ -170,6 +170,11 @@ impl Vault {
         self.change(|login| login.streaming = Some(credentials));
     }
 
+    /// The next start logs streaming in again in the browser.
+    pub fn forget_streaming(&self) {
+        self.change(|login| login.streaming = None);
+    }
+
     /// False if the keychain doesn't have it. Never written to a file instead.
     fn change(&self, edit: impl FnOnce(&mut Login)) -> bool {
         let Ok(mut login) = self.login.lock() else { return false };
